@@ -56,7 +56,7 @@
   const day = (iso) => (iso ? new Date(iso).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" }) : "—");
 
   const TONES = {
-    active: "good", paid: "good", ok: "good", generated: "good", credited: "good", charged: "info", part_b_pending: "warn", created: "warn", pending: "warn", held: "warn",
+    active: "good", approved: "good", paid: "good", ok: "good", generated: "good", credited: "good", charged: "info", part_b_pending: "warn", created: "warn", pending: "warn", held: "warn",
     expired: "warn", unknown: "warn", cancelled: "", refunded: "", rejected: "bad", timeout: "bad", network: "bad", provider_down: "bad", auth: "bad", rate_limited: "warn", quota: "bad", error: "bad", not_found: "warn",
     high: "bad", medium: "warn", low: "info", suspended: "bad", verified: "good", unverified: "warn",
   };
@@ -120,7 +120,13 @@
         save(); onChange();
       } }, PRESET_LABELS[key]));
     }
-    wrap.append(seg);
+    // The same choices as a select, shown instead of the buttons on phones (admin.css).
+    const choose = h("select", { class: "input range-select", "aria-label": "Date range", onchange: (e) => {
+      range = { ...range, preset: e.target.value };
+      if (range.preset === "custom" && !range.fromDate) { const [from, to] = PRESETS["30d"](); range.fromDate = from; range.toDate = to; }
+      save(); onChange();
+    } }, Object.entries(PRESET_LABELS).map(([key, label]) => h("option", { value: key, selected: range.preset === key }, label)));
+    wrap.append(seg, choose);
     if (range.preset === "custom") {
       const from = h("input", { class: "input", type: "date", value: range.fromDate, "aria-label": "From", onchange: (e) => { range.fromDate = e.target.value; save(); onChange(); } });
       const to = h("input", { class: "input", type: "date", value: range.toDate, "aria-label": "To", onchange: (e) => { range.toDate = e.target.value; save(); onChange(); } });
@@ -230,7 +236,8 @@
     return h("div", { class: "table-wrap" }, h("table", {},
       h("thead", {}, h("tr", {}, columns.map((column) => h("th", { class: column.num ? "num" : "", scope: "col" }, column.label)))),
       h("tbody", {}, rows.map((row) => h("tr", { class: onRow ? "link" : "", tabindex: onRow ? "0" : null, onclick: onRow ? () => onRow(row) : null, onkeydown: onRow ? (e) => { if (e.key === "Enter") onRow(row); } : null },
-        columns.map((column) => h("td", { class: [column.num ? "num" : "", column.wrap ? "wrap" : "", column.mono ? "mono" : ""].join(" ") }, column.render ? column.render(row) : row[column.key] ?? "—")))))));
+        // data-label: on phones each row becomes a card of "label: value" pairs (admin.css).
+        columns.map((column) => h("td", { class: [column.num ? "num" : "", column.wrap ? "wrap" : "", column.mono ? "mono" : ""].join(" "), "data-label": typeof column.label === "string" && column.label ? column.label : null }, column.render ? column.render(row) : row[column.key] ?? "—")))))));
   }
 
   function pager(result, go) {
@@ -299,15 +306,22 @@
   /* ---------- Pages ---------- */
 
   const NAV = [
+    { group: "Intelligence", feature: "bi" },
+    { id: "bi-overview", label: "Business Overview", permission: "bi", feature: "bi" },
+    { id: "bi-api", label: "API Setup Conversion", permission: "bi", feature: "bi" },
+    { id: "bi-repeat", label: "Repeat Customers", permission: "bi", feature: "bi" },
+    { id: "bi-revenue", label: "Revenue Intelligence", permission: ["bi", "payments", "bi.revenue"], feature: "bi" },
     { group: "Monitor" },
     { id: "overview", label: "Overview", permission: "overview" },
     { id: "activity", label: "Active users", permission: "users" },
     { id: "users", label: "Users & businesses", permission: "users" },
     { id: "support", label: "Support", permission: "support" },
+    { id: "logins", label: "Portal login checks", permission: "users" },
     { id: "ewbs", label: "E-way bills", permission: "ewbs" },
     { id: "api", label: "API usage & quota", permission: "api" },
     { group: "Money" },
     { id: "payments", label: "Payments", permission: "payments" },
+    { id: "upi", label: "UPI payments", permission: "payments" },
     { id: "credits", label: "Application credits", permission: "credits" },
     { id: "reconciliation", label: "Reconciliation", permission: "reconcile" },
     { group: "Admin" },
@@ -316,20 +330,205 @@
     { id: "settings", label: "Settings & health", permission: "health" },
     { id: "admins", label: "Admins & roles", permission: "admins" },
   ];
-  const canDo = (permission) => me && me.permissions.includes(permission);
+  const canDo = (permission) => Boolean(me) && (Array.isArray(permission) ? permission.every((one) => me.permissions.includes(one)) : me.permissions.includes(permission));
+  /** A NAV entry this admin may open: its permission(s), and its feature switched on by the server. */
+  const navAllowed = (item) => (!item.feature || (me && me.features && me.features[item.feature] !== false)) && (!item.id || canDo(item.permission));
+
+  // Portal login checks: the portal only ever says "Invalid login credentials (108)", so each row shows what
+  // the user changed since the previous try, the password shape, and (once a later login works) which field was wrong.
+  const passwordShape = (p) => p ? [`${p.length} chars`, p.upper ? "A-Z" : null, p.lower ? "a-z" : null, p.digit ? "0-9" : null, p.special ? "SPECIAL CHARS" : null].filter(Boolean).join(" · ") : "—";
+  const changedText = (c) => !c ? "first try" : c.username && c.password ? "both changed" : c.username ? "username changed" : c.password ? "password changed" : "NOTHING changed (same login again)";
+  const loginColumns = (withUser) => [
+    { label: "Time", render: (r) => when(r.at) },
+    ...(withUser ? [{ label: "Business", wrap: true, render: (r) => r.businessName || r.uid.slice(0, 8) }] : []),
+    { label: "GSTIN", mono: true, key: "gstin" },
+    { label: "API username", mono: true, key: "username" },
+    { label: "Password", wrap: true, render: (r) => passwordShape(r.password) },
+    { label: "Vs previous try", wrap: true, render: (r) => changedText(r.changed) },
+    { label: "Result", render: (r) => badge(r.outcome === "valid" ? "active" : r.outcome.startsWith("refused") || r.outcome === "blocked_input" ? "suspended" : "unknown", r.outcome) },
+    { label: "Portal said", wrap: true, render: (r) => r.portal || "—" },
+    { label: "What was wrong", wrap: true, render: (r) => r.verdict || (r.outcome.startsWith("refused") ? "not known yet (portal does not say; shows once a later login works)" : "") },
+  ];
 
   const pages = {
+    /* ---------- Intelligence (docs/admin-intelligence) ---------- */
+
+    async "bi-overview"(view) {
+      view.append(head("Business Overview", "New accounts, activation, successful e-way bills and paying customers, compared with the period before.", rangePicker(render)));
+      const body = h("div", {}, loading());
+      view.append(body);
+      const d = await api(`/bi/overview?${rangeQuery()}`);
+      const k = d.kpis;
+      put(body,
+        h("div", { class: "note", style: "margin:-8px 0 12px" }, `${rangeText()} · compared with ${day(d.previousRange.from)} – ${day(d.previousRange.to)}`),
+        h("div", { class: "grid kpis" },
+          deltaTile("New accounts", num(k.newAccounts.value), k.newAccounts),
+          deltaTile("Activated (API login verified)", num(k.activated.value), k.activated, `${num(k.activated.total)} activated in all`),
+          deltaTile("Successful e-way bills", num(k.ewbsGenerated.value), k.ewbsGenerated),
+          deltaTile("Generation success rate", pct(k.successRate.value), k.successRate, `${num(k.successRate.rejected)} rejected · ${num(k.successRate.unknown)} unknown`, "points"),
+          deltaTile("Paying customers", num(k.payingCustomers.value), k.payingCustomers, `${num(k.payingCustomers.ever)} ever`),
+          k.revenue ? deltaTile("Revenue", inr(k.revenue.value), k.revenue, `${num(k.revenue.paidCount)} payments`, inr) : null,
+          tile("Credits outstanding", num(k.creditsOutstanding.value), k.creditsOutstanding.liabilityPaise !== undefined ? `≈ ${inr(k.creditsOutstanding.liabilityPaise)} at list price` : "in wallets now")),
+        h("div", { class: "grid three section" },
+          dayChart("New accounts per day", d.series.newAccounts),
+          dayChart("Successful e-way bills per day", d.series.ewbsGenerated),
+          dayChart("Activations per day", d.series.activated),
+          d.series.revenue ? dayChart("Revenue per day", d.series.revenue, inr) : null),
+        h("div", { class: "card section" }, h("h2", {}, "Why submissions failed (rejected / unknown)"),
+          table([{ label: "Code", mono: true, key: "code" }, { label: "Submissions", num: true, render: (r) => num(r.count) }], d.topErrors, { empty: "No failed submissions in this period." })),
+        biFooter(d));
+    },
+
+    async "bi-api"(view) {
+      const state = biState("bi-api", { cohort: "all" });
+      view.append(head("API Setup Conversion", "Where accounts stop on the way from sign-up to a working e-way bill API login, why logins are refused, and who to help next.",
+        h("div", { class: "filters", style: "margin:0" }, select("Accounts", state.cohort, [["all", "All accounts"], ["range", "Signed up in period"]], (value) => { state.cohort = value; render(); }), rangePicker(render))));
+      const body = h("div", {}, loading());
+      view.append(body);
+      const d = await api(`/bi/api-setup?${rangeQuery()}&cohort=${encodeURIComponent(state.cohort)}`);
+      const step = (key) => d.funnel.find((item) => item.key === key) || { count: 0 };
+      const lists = [
+        ["GSTIN set, never tried API login", d.lists.gstinNoTry],
+        ["Refused, not retried in 48 h", d.lists.refusedNotRetried],
+        ["Verified, no e-way bill yet", d.lists.verifiedNoEwb],
+      ];
+      const columns = [
+        { label: "Business", wrap: true, render: (r) => h("div", {}, h("div", { style: "font-weight:600" }, r.businessName || "—"), h("div", { class: "note mono", style: "margin:0" }, r.uid.slice(0, 10))) },
+        { label: "GSTIN", mono: true, render: (r) => r.gstin || "—" },
+        ...(d.pii ? [{ label: "Email", render: (r) => r.email || "—" }, { label: "Phone", mono: true, render: (r) => r.phone || "—" }] : []),
+        { label: "Last activity", render: (r) => when(r.lastActivityAt) },
+        { label: "Attempts", num: true, render: (r) => num(r.attempts) },
+        { label: "Last try", render: (r) => when(r.lastAttemptAt) },
+      ];
+      const tabBar = h("div", { class: "tabs", role: "tablist" });
+      const panel = h("div", { role: "tabpanel" });
+      const show = (index) => {
+        [...tabBar.children].forEach((button, i) => button.setAttribute("aria-selected", i === index ? "true" : "false"));
+        const [label, list] = lists[index];
+        const copy = d.pii && list.rows.length ? h("button", { class: "btn small", type: "button", onclick: () => {
+          const text = list.rows.map((r) => [r.businessName || "", r.phone || "", r.email || ""].join("\t")).join("\n");
+          navigator.clipboard?.writeText(text).then(() => toast(`${num(list.rows.length)} rows copied`), () => toast("Could not copy"));
+        } }, "Copy phone/email list") : null;
+        put(panel, h("div", { class: "filters" }, h("span", { class: "note", style: "margin:0" }, `${num(list.total)} account${list.total === 1 ? "" : "s"}${list.capped ? ` · showing the ${num(list.rows.length)} most recently active` : ""}`), copy),
+          table(columns, list.rows, { onRow: (r) => go(`users/${encodeURIComponent(r.uid)}`), empty: `Nobody in “${label}”.` }));
+      };
+      lists.forEach(([label, list], index) => tabBar.append(h("button", { role: "tab", type: "button", onclick: () => show(index) }, `${label} (${num(list.total)})`)));
+      show(0);
+      const reasons = d.reasons.map((r) => ({ label: r.label, value: r.attempts, sub: `${num(r.accounts)} account${r.accounts === 1 ? "" : "s"}` }));
+      put(body,
+        h("div", { class: "grid kpis" },
+          tile("GSTIN set", num(step("gstin").count), `of ${num(step("accounts").count)} accounts`),
+          tile("Tried an API login", num(step("apiStarted").count), `${num(d.attemptsInRange.total)} checks in period`),
+          tile("Activated", num(step("activated").count), `${num(d.activatedInRange)} in period${d.activatedDateUnknown ? ` · ${num(d.activatedDateUnknown)} date unknown` : ""}`),
+          tile("Refused in period", num(d.attemptsInRange.refused), `${num(d.attemptsInRange.accepted)} accepted`),
+          tile("Sign-up → verified (median)", d.medianHoursSignupToVerified === null ? "—" : hoursText(d.medianHoursSignupToVerified), "where both dates are known")),
+        h("div", { class: "grid two section" },
+          h("div", { class: "card" }, h("h2", {}, "Funnel"), funnelChart(d.funnel)),
+          h("div", { class: "card" }, h("h2", {}, "Why logins were refused (in period)"), hbars(reasons), h("p", { class: "note" }, "One refused attempt can match several reasons."))),
+        h("div", { class: "card section" }, h("h2", {}, "Who to help next"), tabBar, panel),
+        biFooter(d));
+    },
+
+    async "bi-repeat"(view) {
+      const state = biState("bi-repeat", { scope: "range" });
+      view.append(head("Repeat Customers", "Accounts that come back: e-way bills on two or more India days, or two or more real purchases.",
+        h("div", { class: "filters", style: "margin:0" }, select("Scope", state.scope, [["range", "In period"], ["all", "All time"]], (value) => { state.scope = value; render(); }), rangePicker(render))));
+      const body = h("div", {}, loading());
+      view.append(body);
+      const d = await api(`/bi/repeat-customers?${rangeQuery()}&scope=${encodeURIComponent(state.scope)}`);
+      const c = d.counts;
+      put(body,
+        h("div", { class: "grid kpis" },
+          tile("Repeat", num(c.repeat), `${pct(c.repeatShare)} of customers with activity`),
+          tile("One-time", num(c.oneTime), "1 bill day, at most 1 purchase"),
+          tile("Never", num(c.never), "no bill and no purchase"),
+          tile("Repeat by bill days", num(c.repeatByEwbDays), `${num(c.repeatByPurchases)} by purchases`)),
+        h("div", { class: "card section" }, h("h2", {}, `Customers by value (${num(d.customers.total)})`),
+          d.customers.capped ? h("p", { class: "note", style: "margin-top:0" }, `Showing the top ${num(d.customers.rows.length)}.`) : null,
+          table([
+            { label: "Business", wrap: true, render: (r) => h("div", {}, h("div", { style: "font-weight:600" }, r.businessName || "—"), h("div", { class: "note", style: "margin:0" }, r.email || r.uid)) },
+            { label: "Segment", render: (r) => badge(r.segment === "repeat" ? "active" : "pending", r.segment === "repeat" ? "repeat" : "one-time") },
+            { label: "EWB days", num: true, render: (r) => num(r.ewbDays) },
+            { label: "EWBs", num: true, render: (r) => num(r.ewbCount) },
+            { label: "Purchases", num: true, render: (r) => num(r.purchases) },
+            { label: "Paid", num: true, render: (r) => (r.paidPaise === null ? "—" : inr(r.paidPaise)) },
+            { label: "Last EWB", render: (r) => when(r.lastEwbAt) },
+            { label: "Days since activity", num: true, render: (r) => num(r.daysSinceActivity) },
+          ], d.customers.rows, { onRow: (r) => go(`users/${encodeURIComponent(r.uid)}`), empty: "No bills or purchases in this period." })),
+        biFooter(d));
+    },
+
+    async "bi-revenue"(view) {
+      view.append(head("Revenue Intelligence", "Real money in: Razorpay, approved UPI and Google Play. Sandbox is never counted.", rangePicker(render)));
+      const body = h("div", {}, loading());
+      view.append(body);
+      const d = await api(`/bi/revenue?${rangeQuery()}`);
+      const k = d.kpis;
+      const providerName = { razorpay: "Razorpay", upi: "UPI (approved)", play: "Google Play" };
+      put(body,
+        d.pendingUpi.count ? h("div", { class: "notice warn" }, `${num(d.pendingUpi.count)} UPI claim${d.pendingUpi.count === 1 ? "" : "s"} (${inr(d.pendingUpi.paise)}) waiting for approval, oldest ${num(d.pendingUpi.oldestAgeHours)} h. Not counted as revenue. `, canDo("payments") ? h("button", { class: "btn small", onclick: () => go("upi") }, "Review") : null) : null,
+        h("div", { class: "grid kpis" },
+          deltaTile("Revenue", inr(k.revenue.value), k.revenue, `${num(k.creditsSold.value)} credits sold`, inr),
+          deltaTile("Payments", num(k.paidCount.value), k.paidCount),
+          deltaTile("Paying customers", num(k.payingCustomers.value), k.payingCustomers),
+          deltaTile("ARPPU", inr(k.arppu.value), k.arppu, "revenue per paying customer", inr),
+          tile("Trailing 30 days", inr(d.trailing30Paise), "not recurring"),
+          tile("MRR", "—", "pay-as-you-go: no recurring plans"),
+          tile("Credit liability", inr(d.liability.paise), `${num(d.liability.credits)} credits in wallets`)),
+        h("div", { class: "grid two section" },
+          dayChart("Revenue per day", d.series.total, inr),
+          h("div", { class: "card" }, h("h2", {}, "By provider"), table([
+            { label: "Provider", render: (r) => providerName[r.provider] || r.provider },
+            { label: "Revenue", num: true, render: (r) => inr(r.paise) },
+            { label: "Payments", num: true, render: (r) => num(r.count) },
+            { label: "Credits", num: true, render: (r) => num(r.credits) },
+            { label: "Note", wrap: true, render: (r) => (r.listPrice ? "list price, before Google's fee/GST" : "gross, incl. GST") },
+          ], d.byProvider))),
+        h("div", { class: "grid two section" },
+          h("div", { class: "card" }, h("h2", {}, "First vs repeat purchases"), h("div", { class: "grid kpis" },
+            tile("First purchase", inr(d.firstPurchase.paise), `${num(d.firstPurchase.count)} payments`), tile("Repeat purchase", inr(d.repeatPurchase.paise), `${num(d.repeatPurchase.count)} payments`))),
+          h("div", { class: "card" }, h("h2", {}, "Pack mix"), table([{ label: "Pack", render: (r) => `${num(r.credits)} credits` }, { label: "Bought", num: true, render: (r) => num(r.count) }, { label: "Revenue", num: true, render: (r) => inr(r.paise) }], d.packMix, { empty: "No purchases in this period." }))),
+        h("div", { class: "grid kpis section" },
+          tile("Razorpay links created", num(d.razorpayLinks.created), `${num(d.razorpayLinks.paid)} paid · ${num(d.razorpayLinks.open)} open`),
+          tile("Links expired / cancelled", num(d.razorpayLinks.expired + d.razorpayLinks.cancelled)),
+          tile("Sandbox (excluded)", inr(d.sandboxExcluded.paise), `${num(d.sandboxExcluded.count)} test purchases`),
+          tile("Refunds", "Not tracked", "no refund flow yet")),
+        biFooter(d));
+    },
+
+    async logins(view) {
+      view.append(head("Portal login checks", "Every e-way bill API login check, newest first. The portal answers every wrong login with code 108 and never names the field; \"What was wrong\" is worked out once the same GSTIN logs in successfully."));
+      const body = h("div", {}, loading());
+      view.append(body);
+      const d = await api("/login-checks?days=30");
+      put(body, h("div", { class: "card" }, table(loginColumns(true), d.rows, { onRow: (r) => go(`users/${encodeURIComponent(r.uid)}`), empty: "No login checks in the last 30 days." })));
+    },
     async overview(view) {
       view.append(head("Overview", "Live totals from accounts, wallets, e-way bills and API logs.", rangePicker(render)));
       const body = h("div", {}, loading());
       view.append(body);
+      const upiNotice = h("div", {});
+      if (canDo("payments")) {
+        api("/upi-claims").then((d) => {
+          const waiting = (d.claims || []).filter((c) => c.status === "pending").length;
+          if (waiting) put(upiNotice, h("div", { class: "notice warn" }, `${num(waiting)} UPI payment${waiting === 1 ? "" : "s"} waiting for approval. `, h("button", { class: "btn small", onclick: () => go("upi") }, "Review")));
+        }).catch(() => {});
+      }
       const o = await api(`/overview?${rangeQuery()}`);
-      put(body, 
+      put(body,
+        upiNotice,
         notesFor(o),
         h("h3", {}, "Users"),
         h("div", { class: "grid kpis" }, tile("Registered users", num(o.users.total), `${num(o.users.newInRange)} new in period`), tile("Verified email", num(o.users.verified), `${num(o.users.unverified)} unverified`),
           tile("New today", num(o.users.newToday), `${num(o.users.new7d)} in 7 days · ${num(o.users.new30d)} in 30`), tile("Signed in during period", num(o.users.signedInInRange), "by last sign-in"),
           tile("Suspended", num(o.users.suspended)), tile("Never made a bill", num(o.users.neverGenerated))),
+        o.clients ? [h("h3", { class: "section" }, "Mobile app vs website"), h("div", { class: "grid kpis" },
+          tile("📱 Mobile app only", num(o.clients.accounts.mobileOnly), "accounts (incl. those from before the website)"),
+          tile("🖥 Website only", num(o.clients.accounts.webOnly), "accounts"),
+          tile("📱🖥 Both", num(o.clients.accounts.both), "accounts using app and website"),
+          tile("Sign-ups in period", `${num(o.clients.signups.android + o.clients.signups.legacy)} / ${num(o.clients.signups.web)}`, `mobile / website${o.clients.signups.legacy ? ` · ${num(o.clients.signups.legacy)} mobile before website launch` : ""}${o.clients.signups.capped ? " · first 5,000" : ""}`),
+          tile("Active on mobile in period", num(o.clients.active.mobile), `${num(o.clients.active.mobileOnly)} mobile only`),
+          tile("Active on website in period", num(o.clients.active.web), `${num(o.clients.active.webOnly)} website only · ${num(o.clients.active.both)} both${o.clients.active.capped ? " · latest 50,000 opens" : ""}`))] : null,
         o.invoices ? [h("h3", { class: "section" }, "Invoices made in the app"), h("div", { class: "grid kpis" },
           tile("Users making invoices", num(o.invoices.usersMaking), `of ${num(o.users.total)} users`),
           tile("Made invoices in last 30 days", num(o.invoices.usersLast30), "different accounts"),
@@ -424,13 +623,74 @@
         ], d.threads, { onRow: (r) => go(`support/${r.uid}`), empty: state.status === "open" ? "No one is waiting for a reply." : "No messages here." }));
     },
 
+    async upi(view) {
+      const state = { status: "pending", ...(pages.upi.state || {}) };
+      pages.upi.state = state;
+      view.append(head("UPI payments", "Users paid to your UPI ID and sent the UTR. Check your bank / Google Pay for a credit of this amount with this UTR, then approve. Approving adds the credits, e-mails the invoice and notifies the user."));
+      const body = h("div", {}, loading());
+      view.append(body);
+      let d;
+      try { d = await api("/upi-claims"); } catch (error) { return put(body, errorBox(error, render)); }
+      const all = d.claims || [];
+      const pending = all.filter((c) => c.status === "pending");
+      const rows = state.status === "pending" ? pending : [...pending, ...all.filter((c) => c.status !== "pending")];
+      const seg = h("div", { class: "seg", role: "group", "aria-label": "Status" });
+      for (const [value, label] of [["pending", `Pending (${pending.length})`], ["", `All (${all.length})`]]) {
+        seg.append(h("button", { type: "button", "aria-pressed": state.status === value ? "true" : "false", onclick: () => { state.status = value; render(); } }, label));
+      }
+      const canDecide = canDo("credits.adjust");
+      const copy = (text) => (e) => {
+        e.stopPropagation();
+        navigator.clipboard?.writeText(text).then(() => toast("UTR copied"), () => toast("Could not copy"));
+      };
+      put(body, h("div", { class: "filters" }, seg),
+        table([
+          { label: "Time", render: (r) => when(r.createdAt) },
+          { label: "Business", wrap: true, render: (r) => h("a", { href: `#/users/${encodeURIComponent(r.uid)}` }, r.businessName || r.uid.slice(0, 8)) },
+          { label: "UTR", render: (r) => h("span", { style: "white-space:nowrap" }, h("span", { class: "mono" }, r.utr), " ", h("button", { class: "btn small", type: "button", title: "Copy UTR", onclick: copy(r.utr) }, "Copy")) },
+          { label: "Credits", num: true, render: (r) => num(r.credits) },
+          { label: "Amount (₹)", num: true, render: (r) => inr(r.amountPaise) },
+          { label: "Status", render: (r) => badge(r.status) },
+          { label: "Decided", wrap: true, render: (r) => (r.decidedAt ? h("div", {}, h("div", {}, r.decidedBy || "—"), h("div", { class: "note", style: "margin:0" }, when(r.decidedAt)), r.note ? h("div", { class: "note", style: "margin:0" }, r.note) : null) : "—") },
+          { label: "Actions", render: (r) => (r.status === "pending" && canDecide ? h("span", { style: "white-space:nowrap" },
+            h("button", { class: "btn small primary", type: "button", onclick: (e) => { e.stopPropagation(); approve(r); } }, "Approve"), " ",
+            h("button", { class: "btn small danger", type: "button", onclick: (e) => { e.stopPropagation(); reject(r); } }, "Reject")) : "") },
+        ], rows, { empty: state.status === "pending" ? "No UPI payments waiting for approval." : "No UPI payments yet." }));
+
+      async function approve(r) {
+        if (!(await confirmDialog({ title: `Approve ${num(r.credits)} credits?`, body: `Only approve if ${inr(r.amountPaise)} with UTR ${r.utr} is in your account. ${r.businessName || r.uid} gets ${num(r.credits)} credits, the invoice by e-mail and a notification.`, confirm: "Approve" }))) return;
+        try {
+          const result = await api(`/upi-claims/${encodeURIComponent(r.utr)}/approve`, { body: {} });
+          toast(result.credited ? `Approved: ${num(r.credits)} credits added.` : "Approved.");
+          render();
+        } catch (error) { if (error.code !== "reauth_cancelled") toast(error.message); }
+      }
+      async function reject(r) {
+        const values = await formDialog({ title: "Reject this UPI payment?", intro: `${inr(r.amountPaise)} · UTR ${r.utr}. The user sees the reason.`, danger: true, submit: "Reject", fields: [{ name: "reason", label: "Reason (shown to the user)", minlength: 5, placeholder: "e.g. No payment with this UTR found" }] });
+        if (!values) return;
+        const reason = values.reason.trim();
+        if (reason.length < 5 || reason.length > 200) return toast("Give a reason of 5 to 200 characters.");
+        try {
+          await api(`/upi-claims/${encodeURIComponent(r.utr)}/reject`, { body: { reason } });
+          toast("Rejected. The user has been told.");
+          render();
+        } catch (error) { if (error.code !== "reauth_cancelled") toast(error.message); }
+      }
+    },
+
     async users(view, params) {
       if (params[0]) return userDetail(view, params[0]);
-      const state = { q: "", status: "", verified: "", paid: "", bills: "", invoices: "", credits: "", sort: "createdAt", page: 1, ...(pages.users.state || {}) };
+      const state = { q: "", client: "", status: "", verified: "", paid: "", bills: "", invoices: "", credits: "", sort: "createdAt", page: 1, ...(pages.users.state || {}) };
       pages.users.state = state;
       view.append(head("Users & businesses", "Every registered account, with its business, bills, credits and payments.", canDo("export") ? h("button", { class: "btn", onclick: () => download(`/export/users?${filterQuery(state)}`, "users.csv") }, "Export CSV") : null));
       const list = h("div", {}, loading());
       const reload = () => { state.page = 1; state.cursors = [""]; load(); };
+      // Which app the account uses: chips (stay visible on phones, unlike .seg).
+      const chips = h("div", { class: "chips", role: "group", "aria-label": "App used" });
+      const paintChips = () => put(chips, ...[["", "All"], ["mobile", "📱 Mobile"], ["web", "🖥 Website"], ["both", "Both"]].map(([value, label]) =>
+        h("button", { type: "button", class: "chip", "aria-pressed": state.client === value ? "true" : "false", onclick: () => { state.client = value; paintChips(); reload(); } }, label)));
+      paintChips();
+      view.append(chips);
       view.append(h("div", { class: "filters" },
         h("input", { class: "input", type: "search", placeholder: "Search name, email, user ID, business, GSTIN, bill no., payment ID", value: state.q, "aria-label": "Search users", onchange: (e) => { state.q = e.target.value; reload(); } }),
         select("Status", state.status, [["", "Any status"], ["active", "Active"], ["suspended", "Suspended"]], (v) => { state.status = v; reload(); }),
@@ -457,6 +717,7 @@
           put(list, table([
             { label: "Name / email", wrap: true, render: (r) => h("div", {}, h("div", { style: "font-weight:600" }, r.name || "—"), h("div", { class: "note", style: "margin:0" }, r.email || r.uid)) },
             { label: "Status", render: (r) => h("div", { class: "filters", style: "margin:0;gap:4px" }, badge(r.suspended || r.disabled ? "suspended" : "active", r.suspended || r.disabled ? "suspended" : "active"), badge(r.emailVerified ? "verified" : "unverified")) },
+            { label: "Uses", render: (r) => clientBadges(r) },
             { label: "Business", wrap: true, render: (r) => h("div", {}, r.businessName || "—", r.gstin ? h("div", { class: "note mono", style: "margin:0" }, r.gstin) : null) },
             { label: "Registered", render: (r) => day(r.createdAt) },
             { label: "Last sign-in", render: (r) => when(r.lastSignInAt) },
@@ -469,7 +730,7 @@
             { label: "Plan", render: (r) => `${r.planId} · ${r.planState}` },
           ], result.items, { onRow: (r) => go(`users/${r.uid}`), empty: "No users match these filters." }),
             result.paged === "cursor" ? cursorPager(result) : pager(result, (p) => { state.page = p; load(); }),
-            h("div", { class: "note" }, result.paged === "cursor" ? "From the user index (50 per page). One filter at a time; search finds an exact user ID, email or GSTIN." : `Data as of ${when(result.builtAt)} (refreshed every minute).`));
+            h("div", { class: "note" }, result.paged === "cursor" ? "From the user index (50 per page). One filter at a time (the app chip wins); search finds an exact user ID, email or GSTIN." : `Data as of ${when(result.builtAt)} (refreshed every minute).`));
         } catch (error) { put(list, errorBox(error, load)); }
       }
       await load();
@@ -779,7 +1040,8 @@
       ["Profile", () => h("div", { class: "grid two" },
         h("div", { class: "card" }, h("h2", {}, "Account"), h("dl", { class: "kv" }, h("dt", {}, "User ID"), h("dd", { class: "mono" }, u.uid), h("dt", {}, "Email"), h("dd", {}, u.email || "—", " ", badge(u.emailVerified ? "verified" : "unverified")),
           h("dt", {}, "Registered"), h("dd", {}, when(u.createdAt)), h("dt", {}, "Last sign-in"), h("dd", {}, when(u.lastSignInAt)), h("dt", {}, "Status"), h("dd", {}, badge(suspended ? "suspended" : "active", suspended ? "suspended" : "active")),
-          h("dt", {}, "Admin role"), h("dd", {}, u.adminRole || "none"))),
+          h("dt", {}, "Admin role"), h("dd", {}, u.adminRole || "none"),
+          h("dt", {}, "Uses"), h("dd", {}, usesText(u, d.clientsSeen)))),
         h("div", { class: "card" }, h("h2", {}, "Business"), d.business ? h("dl", { class: "kv" }, h("dt", {}, "Name"), h("dd", {}, d.business.name || "—"), h("dt", {}, "GSTIN"), h("dd", { class: "mono" }, d.business.gstin || "—"),
           h("dt", {}, "State"), h("dd", {}, d.business.state || "—"), h("dt", {}, "Address"), h("dd", {}, [d.business.address, d.business.pincode].filter(Boolean).join(" ") || "—"), h("dt", {}, "Phone"), h("dd", {}, d.business.phone || "—"),
           h("dt", {}, "Portal logins"), h("dd", {}, d.portalLogins.length ? d.portalLogins.map((login) => `${login.gstin} (saved ${day(login.updatedAt)})`).join(", ") : "none")) : h("p", { class: "note" }, u.businessName ? `${u.businessName}` : "Business details are not available to your role, or not set up yet.")),
@@ -788,6 +1050,7 @@
       ["Usage", () => h("div", {}, h("div", { class: "grid kpis" }, tile("Sales invoices", num(u.invoiceCount), `${num(u.invoicesLast30)} in last 30 days · last ${day(u.lastInvoiceAt)}`), tile("Purchase bills", num(u.purchaseCount), `${num(u.draftCount)} drafts`), tile("Bills generated", num(u.ewbTotal), `${num(u.ewbActive)} active · ${num(u.ewbCancelled)} cancelled`), tile("Submissions rejected", num(d.attempts.rejected)), tile("Outcome unknown", num(d.attempts.unknown)), tile("Still pending", num(d.attempts.pending)),
         d.api ? tile("API calls (90 days)", num(d.api.total), `${num(d.api.failed)} failed`) : null, tile("Last activity", day(u.lastActivityAt))),
         d.api ? h("div", { class: "card section" }, h("h2", {}, "API calls by operation (90 days)"), table([{ label: "Operation", key: "name", mono: true }, { label: "Requests", num: true, key: "total" }, { label: "Failed", num: true, key: "failed" }, { label: "Avg time", num: true, render: (r) => ms(r.avgMs) }], d.api.byOperation, { empty: "No API calls." })) : null)],
+      d.loginAttempts ? ["Login checks", () => h("div", { class: "card" }, h("p", { class: "note" }, "The portal answers every wrong login with code 108 and never names the field. \"What was wrong\" appears once a later login for the same GSTIN works."), table(loginColumns(false), d.loginAttempts, { empty: "No portal login checks yet." }))] : null,
       d.wallet ? ["Credits", () => h("div", {}, h("div", { class: "grid kpis" }, tile("Balance", num(d.wallet.balance)), tile("Bought", num(u.purchasedCredits)), tile("Welcome", num(u.grantedCredits)), tile("Adjusted", num(u.adjustedCredits)), tile("Consumed", num(u.consumedCredits)), tile("Held now", num(u.heldCredits))),
         h("div", { class: "section" }, table([{ label: "Time", render: (r) => when(r.at) }, { label: "Type", key: "kind" }, { label: "Credits", num: true, render: (r) => (r.credits > 0 ? `+${r.credits}` : r.credits) }, { label: "State", render: (r) => badge(r.status) }, { label: "Bill / purchase", mono: true, render: (r) => r.ewbNumber || r.targetId || "" }, { label: "Note", wrap: true, render: (r) => [r.note, r.actor ? ` · by ${r.actor}` : ""].join("") }, { label: "Entry ID", mono: true, key: "id" }], d.wallet.ledger, { empty: "No credit movements." })))] : null,
       d.purchases ? ["Payments", () => table([{ label: "Link / order", mono: true, key: "id" }, { label: "Payment ID", mono: true, render: (r) => r.paymentId || "—" }, { label: "Credits", num: true, key: "credits" }, { label: "Amount", num: true, render: (r) => inr(r.amountPaise) }, { label: "Created", render: (r) => when(r.createdAt) }, { label: "Paid", render: (r) => when(r.paidAt) }, { label: "Status", render: (r) => badge(r.status) }, { label: "Gateway", key: "provider" }], d.purchases, { onRow: (r) => go(`payments/${uid}/${r.id}`), empty: "No payments." })] : null,
@@ -941,6 +1204,22 @@
   function select(label, value, options, onChange) {
     return h("select", { class: "input", "aria-label": label, onchange: (e) => onChange(e.target.value) }, options.map(([v, l]) => h("option", { value: v, selected: v === value }, l)));
   }
+  /* Which apps an account uses: badges for the Users list, and a line for the user page. */
+  function clientBadges(r) {
+    const kinds = r.clients && r.clients.length ? r.clients : ["android"];
+    return h("div", { class: "filters", style: "margin:0;gap:4px" },
+      kinds.includes("android") ? h("span", { class: "badge client", title: r.androidLastAt ? `Mobile app, last ${when(r.androidLastAt)}` : "Mobile app" }, "📱 Mobile") : null,
+      kinds.includes("web") ? h("span", { class: "badge client info", title: r.webLastAt ? `Website, last ${when(r.webLastAt)}` : "Website" }, "🖥 Website") : null);
+  }
+  function usesText(u, seen) {
+    const kinds = u.clients && u.clients.length ? u.clients : ["android"];
+    const last = (at) => (at ? ` (last ${when(at)})` : "");
+    const parts = [];
+    if (kinds.includes("android")) parts.push(`Mobile app${last(seen?.android?.lastAt ?? u.androidLastAt)}`);
+    if (kinds.includes("web")) parts.push(`Website${last(seen?.web?.lastAt ?? u.webLastAt)}`);
+    const signup = u.signupLegacy !== false && u.signupClient !== "web" ? "mobile (before website launch)" : u.signupClient === "web" ? "website" : "mobile app";
+    return `${parts.join(", ")} · signed up on ${signup}`;
+  }
   function filterQuery(state) {
     return Object.entries(state).filter(([key, value]) => key !== "page" && value !== "" && value !== undefined).map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&");
   }
@@ -952,6 +1231,46 @@
     if (o.api?.capped) notes.push("API totals cover the latest 20,000 calls in this period.");
     if (o.credits?.ledgerTrimmed) notes.push("Some wallets keep only their last 1,000 credit entries, so older movements are missing from credit totals.");
     return notes.length ? h("div", { class: "notice warn" }, notes.join(" ")) : h("div", { class: "note", style: "margin:-8px 0 12px" }, `${rangeText()} · data as of ${when(o.builtAt)}`);
+  }
+  /* Intelligence parts: KPI tile with the change against the previous period, footer, funnel and bars. */
+  const biStates = {};
+  /** Per-page filter choices (kept while the panel is open). */
+  function biState(page, defaults) { return (biStates[page] ??= { ...defaults }); }
+  function deltaTile(label, value, kpi, sub, format) {
+    let text = null;
+    let tone = "";
+    if (kpi && kpi.change !== null && kpi.change !== undefined) {
+      const sign = kpi.change > 0 ? "▲" : kpi.change < 0 ? "▼" : "";
+      const amount = format === "points" ? `${Math.abs(kpi.change * 100).toFixed(1)} pts` : kpi.pct !== null && kpi.pct !== undefined ? `${Math.abs(kpi.pct * 100).toFixed(0)}%` : typeof format === "function" ? format(Math.abs(kpi.change)) : num(Math.abs(kpi.change));
+      text = `${sign} ${amount} vs previous`.trim();
+      tone = kpi.change > 0 ? "good" : kpi.change < 0 ? "bad" : "";
+    } else if (kpi && "previous" in kpi) {
+      text = "no previous data";
+    }
+    return h("div", { class: "tile" }, h("div", { class: "label" }, label), h("div", { class: "value" }, value),
+      text ? h("div", { class: `delta ${tone}` }, text) : null, sub ? h("div", { class: "sub" }, sub) : null);
+  }
+  function biFooter(d) {
+    const time = d.builtAt ? new Date(d.builtAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" }) : "—";
+    return h("div", { class: "bi-footer section" }, h("div", {}, `As of ${time} · source: ${d.source || "—"} · limitations:`),
+      h("ul", {}, (d.limitations || []).map((text) => h("li", {}, text))));
+  }
+  function hoursText(hours) { return hours < 48 ? `${hours.toFixed(1)} h` : `${(hours / 24).toFixed(1)} days`; }
+  /** Horizontal bars: label, bar, value (and a small note under the label). */
+  function hbars(items, format) {
+    const max = Math.max(1, ...items.map((item) => item.value));
+    return h("div", { class: "hbars" }, items.map((item) => h("div", { class: "hbar" },
+      h("div", { class: "hbar-label" }, item.label, item.sub ? h("span", { class: "note", style: "margin:0" }, ` · ${item.sub}`) : null),
+      h("div", { class: "hbar-track", role: "img", "aria-label": `${item.label}: ${format ? format(item.value) : num(item.value)}` }, h("div", { class: "hbar-fill", style: `width:${(item.value / max) * 100}%` })),
+      h("div", { class: "hbar-value" }, format ? format(item.value) : num(item.value)))));
+  }
+  /** Funnel as horizontal bars, each with its % of the step before and how many dropped off. */
+  function funnelChart(steps) {
+    const first = Math.max(1, steps[0]?.count || 0);
+    return h("div", { class: "hbars" }, steps.map((step, index) => h("div", { class: "hbar" },
+      h("div", { class: "hbar-label" }, step.label, index ? h("span", { class: "note", style: "margin:0" }, ` · ${pct(step.fromPrevious)} of previous · −${num(step.dropOff)}`) : null),
+      h("div", { class: "hbar-track", role: "img", "aria-label": `${step.label}: ${num(step.count)}` }, h("div", { class: "hbar-fill", style: `width:${(step.count / first) * 100}%` })),
+      h("div", { class: "hbar-value" }, num(step.count)))));
   }
   function auditTable(items) {
     return table([{ label: "Time", render: (r) => when(r.at) }, { label: "Admin", render: (r) => r.adminEmail || "—" }, { label: "Action", mono: true, key: "action" }, { label: "Target", mono: true, render: (r) => r.target || "" }, { label: "Outcome", key: "outcome" }, { label: "Reason", wrap: true, render: (r) => r.reason || "" }], items, { empty: "No admin activity." });
@@ -969,10 +1288,11 @@
   async function render() {
     if (!me) return;
     const { id, params } = route();
-    const allowed = NAV.filter((item) => item.id && canDo(item.permission));
-    const current = allowed.find((item) => item.id === id) || allowed[0];
+    const allowed = NAV.filter((item) => item.id && navAllowed(item));
+    // Without a route, open the usual Overview (Intelligence pages are first in the menu, not the default).
+    const current = allowed.find((item) => item.id === id) || allowed.find((item) => item.id === "overview") || allowed[0];
     const shell = h("div", { class: "shell" });
-    const nav = h("nav", { class: "nav", "aria-label": "Admin sections" }, NAV.filter((item) => !item.id || canDo(item.permission)).map((item) => item.id
+    const nav = h("nav", { class: "nav", "aria-label": "Admin sections" }, NAV.filter(navAllowed).map((item) => item.id
       ? h("a", { href: `#/${item.id}`, "aria-current": item.id === current?.id ? "page" : null, onclick: () => shell.classList.remove("nav-open") }, item.label)
       : h("div", { class: "group" }, item.group)));
     const view = h("main", { class: "content", id: "main" });

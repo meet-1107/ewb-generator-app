@@ -170,3 +170,63 @@ dialog label { display: grid; gap: 4px; font-size: 13px; color: var(--text-2); }
 .chat .text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat .at { font-size: 11px; color: var(--muted); margin-top: 4px; text-align: right; }
 textarea.input { width: 100%; resize: vertical; font: inherit; min-height: 90px; }
+
+/* Intelligence pages */
+.tile .delta { font-size: 12px; font-weight: 600; margin-top: 2px; color: var(--muted); }
+.tile .delta.good { color: var(--good); }
+.tile .delta.bad { color: var(--bad); }
+.hbars { display: grid; gap: 10px; }
+.hbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "label value" "track track"; gap: 4px 10px; align-items: baseline; }
+.hbar-label { grid-area: label; font-size: 13px; overflow-wrap: anywhere; }
+.hbar-value { grid-area: value; font-weight: 700; font-variant-numeric: tabular-nums; }
+.hbar-track { grid-area: track; height: 10px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
+.hbar-fill { height: 100%; border-radius: 99px; background: var(--chart); min-width: 2px; }
+.bi-footer { color: var(--muted); font-size: 12px; border-top: 1px solid var(--border); padding-top: 10px; }
+.bi-footer ul { margin: 4px 0 0; padding-left: 18px; }
+.range-select { display: none; }
+
+/* Phones: tiles two per row, tables as stacked cards, 44 px tap targets, no sideways page scroll. */
+@media (max-width: 600px) {
+  html, body { overflow-x: hidden; }
+  .content { padding: 12px 12px 40px; }
+  .topbar { padding: 8px 12px; gap: 8px; }
+  .topbar strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .grid.kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .tile { padding: 10px 12px; min-width: 0; }
+  .tile .value { font-size: 18px; overflow-wrap: anywhere; }
+  .page-head { align-items: stretch; }
+  .page-head > * { min-width: 0; max-width: 100%; }
+  .page-head .filters { width: 100%; }
+  .filters .input, .filters select.input { flex: 1 1 140px; }
+  .seg { display: none; }
+  .range-select { display: block; }
+  .btn, .input, select.input, .nav a, .tabs button { min-height: 44px; }
+  .btn.small { min-height: 44px; padding: 6px 12px; }
+  .card { padding: 12px; }
+  .tabs button { padding: 10px 12px; }
+  .grid.two, .grid.three { grid-template-columns: minmax(0, 1fr); }
+  .kv { grid-template-columns: minmax(0, 1fr); }
+  .kv dd { margin-bottom: 6px; }
+  /* Tables: each row is a card of "label: value" pairs (data-label set by table()). */
+  .table-wrap { border: 0; background: none; overflow-x: visible; }
+  .table-wrap table, .table-wrap tbody, .table-wrap tr, .table-wrap td { display: block; width: 100%; }
+  .table-wrap thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .table-wrap tr { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 6px 12px; margin-bottom: 10px; }
+  .table-wrap tbody tr.link { min-height: 44px; }
+  .table-wrap td { display: grid; grid-template-columns: minmax(84px, 38%) minmax(0, 1fr); gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--border); white-space: normal; overflow-wrap: anywhere; text-align: left; min-width: 0; }
+  .table-wrap td.wrap { min-width: 0; }
+  .table-wrap tr td:last-child { border-bottom: 0; }
+  .table-wrap td::before { content: attr(data-label); color: var(--muted); font: 600 12px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .table-wrap td:not([data-label]) { grid-template-columns: minmax(0, 1fr); }
+  .table-wrap td:not([data-label])::before { content: none; }
+  .chat .bubble { max-width: 92%; }
+}
+
+/* Users page: which app the account uses (chips stay visible on phones). */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.chip { border: 1px solid var(--border); background: var(--surface); color: var(--text-2); border-radius: 99px; padding: 5px 12px; cursor: pointer; font: inherit; font-size: 13px; }
+.chip[aria-pressed="true"] { background: var(--primary-soft); color: var(--primary); border-color: var(--primary); font-weight: 650; }
+.badge.client::before { content: none; }
+@media (max-width: 600px) {
+  .chip { min-height: 44px; flex: 1 1 auto; }
+}
