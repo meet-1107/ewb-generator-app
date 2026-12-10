@@ -1,5 +1,16 @@
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Keyboard, Pressable, StyleSheet, TextInput, View } from 'react-native';
+
+/**
+ * Drops focus from the invoice field typed in last (e.g. the invoice number) before a sheet
+ * opens: otherwise Android hands focus back to it when the sheet closes and the form scrolls
+ * up to that field, away from the products the user was adding.
+ */
+function releaseFocus() {
+  const focused = TextInput.State.currentlyFocusedInput();
+  if (focused) TextInput.State.blurTextInput(focused);
+  Keyboard.dismiss();
+}
 import { Feather } from '@expo/vector-icons';
 import { Button, Card, Checkbox, Field, MoneyField, Notice, Segmented, SelectField, SelectSheet, Sheet, TextBlock } from '@/components/AppUI';
 import { useColors } from '@/hooks/useColors';
@@ -24,12 +35,17 @@ type Draft = {
   discountPercent: string;
   /** A line read from a PDF without a rate keeps its taxable value until the rate is changed. */
   keepTaxable?: number;
+  /** Taxable value printed on the PDF the line came from. */
+  printedTaxable?: number;
 };
 
 function amounts(draft: Draft) {
   const gross = Math.round((Number(draft.quantity) || 0) * draft.ratePaise);
   const discount = draft.discountMode === 'percent' ? Math.round((gross * (Number(draft.discountPercent) || 0)) / 100) : draft.discountPaise;
-  const taxable = draft.keepTaxable ?? lineTaxable(draft.quantity, draft.ratePaise, discount);
+  const computed = lineTaxable(draft.quantity, draft.ratePaise, discount);
+  // A rounded rate (3 × 33.33 = 99.99) should not change the PDF's printed 100.00: keep it within ₹1.
+  const printed = draft.printedTaxable && computed > 0 && Math.abs(computed - draft.printedTaxable) <= 100 ? draft.printedTaxable : undefined;
+  const taxable = draft.keepTaxable ?? printed ?? computed;
   return { gross, discount: draft.keepTaxable === undefined ? Math.min(discount, gross) : 0, taxable, tax: Math.round((taxable * draft.taxRate) / 100) };
 }
 
@@ -72,6 +88,7 @@ export function InvoiceProducts({ lines, products, error, lineError, onChange, o
       lineId: line.id, details: true, saveToList: false, description: line.description, hsn: line.hsn, unit: line.unit, taxRate: line.taxRate,
       quantity: line.quantity, ratePaise: line.unitPricePaise ?? 0, discountMode: 'amount', discountPaise: line.discountPaise ?? 0, discountPercent: '',
       keepTaxable: line.unitPricePaise ? undefined : line.taxablePaise,
+      printedTaxable: line.printedTaxablePaise,
     });
   };
 
@@ -95,6 +112,7 @@ export function InvoiceProducts({ lines, products, error, lineError, onChange, o
       unitPricePaise: draft.ratePaise || undefined,
       discountPaise: discount || undefined,
       taxablePaise: taxable,
+      ...(draft.printedTaxable ? { printedTaxablePaise: draft.printedTaxable } : {}),
       taxRate: draft.taxRate,
     };
     onChange(draft.lineId ? lines.map((item) => (item.id === draft.lineId ? line : item)) : [...lines.filter((item) => !isBlank(item)), line]);
@@ -116,7 +134,7 @@ export function InvoiceProducts({ lines, products, error, lineError, onChange, o
       {filled.map((line, index) => {
         const problem = lineError(line.id);
         return (
-          <Pressable key={line.id} onPress={() => editLine(line)} accessibilityRole="button" accessibilityLabel={`${line.description}, ${line.quantity} ${line.unit}, ${formatInr(line.taxablePaise + lineTax(line))}. Tap to change`} testID={`line-${index}`}>
+          <Pressable key={line.id} onPress={() => { releaseFocus(); editLine(line); }} accessibilityRole="button" accessibilityLabel={`${line.description}, ${line.quantity} ${line.unit}, ${formatInr(line.taxablePaise + lineTax(line))}. Tap to change`} testID={`line-${index}`}>
             {({ pressed }) => (
               <View style={[styles.line, { borderColor: problem ? colors.destructive : colors.border, backgroundColor: colors.card, opacity: pressed ? 0.85 : 1 }]}>
                 <View style={[styles.lineNo, { backgroundColor: colors.accent }]}><TextBlock size={12} weight="bold" color={colors.primary}>{index + 1}</TextBlock></View>
@@ -141,7 +159,7 @@ export function InvoiceProducts({ lines, products, error, lineError, onChange, o
           <TextBlock size={13} color={colors.mutedForeground}>No products yet. Add them from your product list.</TextBlock>
         </Card>
       ) : null}
-      <Button title={filled.length ? 'Add another product' : 'Add product'} icon="plus" variant={filled.length ? 'outline' : 'primary'} onPress={() => (products.length ? setPicking(true) : newProduct())} testID="add-product" />
+      <Button title={filled.length ? 'Add another product' : 'Add product'} icon="plus" variant={filled.length ? 'outline' : 'primary'} onPress={() => { releaseFocus(); if (products.length) setPicking(true); else newProduct(); }} testID="add-product" />
 
       <SelectSheet
         visible={picking}
@@ -182,15 +200,16 @@ export function InvoiceProducts({ lines, products, error, lineError, onChange, o
               </>
             ) : null}
             <View style={styles.row}>
-              <View style={{ flex: 1 }}><Field label={`Quantity (${draft.unit})`} required value={draft.quantity} onChangeText={(quantity) => setDraft({ ...draft, quantity: quantity.replace(/[^0-9.]/g, '') })} error={errors.quantity} keyboardType="decimal-pad" testID="line-qty" /></View>
+              <View style={{ flex: 1 }}><Field label={`Quantity (${draft.unit})`} required value={draft.quantity} onChangeText={(quantity) => setDraft({ ...draft, quantity: quantity.replace(/[^0-9.]/g, ''), keepTaxable: undefined })} error={errors.quantity} keyboardType="decimal-pad" testID="line-qty" /></View>
               <View style={{ flex: 1 }}><MoneyField label="Rate per unit" required paise={draft.ratePaise} onChange={(ratePaise) => setDraft({ ...draft, ratePaise, keepTaxable: undefined })} error={errors.rate} hint={draft.keepTaxable !== undefined ? 'Add a rate to recalculate' : undefined} /></View>
             </View>
             <View style={{ gap: 7 }}>
               <TextBlock size={13} weight="semibold">Discount</TextBlock>
               <Segmented options={[{ label: '₹ Amount', value: 'amount' }, { label: '% Percent', value: 'percent' }]} value={draft.discountMode} onChange={(discountMode) => setDraft({ ...draft, discountMode })} />
+              {/* Quantity and discount edits recalculate too: a kept PDF taxable value would otherwise ignore them. */}
               {draft.discountMode === 'amount'
-                ? <MoneyField label="Discount amount" paise={draft.discountPaise} onChange={(discountPaise) => setDraft({ ...draft, discountPaise })} error={errors.discount} hint="Leave 0 for no discount" />
-                : <Field label="Discount %" value={draft.discountPercent} onChangeText={(discountPercent) => setDraft({ ...draft, discountPercent: discountPercent.replace(/[^0-9.]/g, '').slice(0, 5) })} error={errors.discount} keyboardType="decimal-pad" placeholder="0" />}
+                ? <MoneyField label="Discount amount" paise={draft.discountPaise} onChange={(discountPaise) => setDraft({ ...draft, discountPaise, keepTaxable: undefined })} error={errors.discount} hint="Leave 0 for no discount" />
+                : <Field label="Discount %" value={draft.discountPercent} onChangeText={(discountPercent) => setDraft({ ...draft, discountPercent: discountPercent.replace(/[^0-9.]/g, '').slice(0, 5), keepTaxable: undefined })} error={errors.discount} keyboardType="decimal-pad" placeholder="0" />}
             </View>
             {draft.details && !draft.lineId ? <Checkbox checked={draft.saveToList} onToggle={() => setDraft({ ...draft, saveToList: !draft.saveToList })} label="Save to my product list" /> : null}
             <View style={[styles.summary, { backgroundColor: colors.muted }]}>

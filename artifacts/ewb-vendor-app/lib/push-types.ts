@@ -1,5 +1,8 @@
 /** Where a notification opens: the wallet, or one e-way bill. */
-export type PushData = { route: 'wallet' | 'ewb' | 'support'; targetId?: string; noticeId?: string };
+/** home / setup (portal login) / invoice (new invoice) come from reminders to come back. */
+export type NoticeRoute = 'wallet' | 'ewb' | 'support' | 'home' | 'setup' | 'invoice';
+export const NOTICE_ROUTES: NoticeRoute[] = ['wallet', 'ewb', 'support', 'home', 'setup', 'invoice'];
+export type PushData = { route: NoticeRoute; targetId?: string; noticeId?: string };
 
 export type PushClient = {
   /** Asks for permission and sends this phone's token to the server. False when the user said no. */

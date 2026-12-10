@@ -36,7 +36,7 @@ export function InvoicePreview({ invoice, signature }: { invoice: Invoice; signa
         <View style={{ flex: 1, gap: 2 }}>
           <TextBlock size={16} weight="bold" color={colors.primary}>{invoice.sellerName || 'Your business'}</TextBlock>
           {invoice.sellerAddress ? <TextBlock size={11} color={muted}>{invoice.sellerAddress}</TextBlock> : null}
-          <TextBlock size={11} color={muted}>{invoice.sellerState} {invoice.sellerPincode} · GSTIN {invoice.sellerGstin}</TextBlock>
+          <TextBlock size={11} color={muted}>{invoice.sellerState} {invoice.sellerPincode}{invoice.sellerGstin.trim() ? ` · GSTIN ${invoice.sellerGstin}` : ''}</TextBlock>
           {hasDispatch(invoice) ? <TextBlock size={11} color={muted}>Dispatch from: {invoice.dispatchFrom || invoice.sellerAddress}, {invoice.dispatchState} {invoice.dispatchPincode}</TextBlock> : null}
         </View>
         <View style={{ alignItems: 'flex-end', gap: 3 }}>
@@ -48,7 +48,7 @@ export function InvoicePreview({ invoice, signature }: { invoice: Invoice; signa
 
       <View style={styles.parties}>
         {party('BILL TO', invoice.buyerName, invoice.buyerGstin, invoice.buyerAddress, invoice.buyerState, invoice.buyerPincode)}
-        {party('SHIP TO', invoice.buyerName, invoice.buyerGstin, shipTo ? invoice.shipTo || invoice.buyerAddress : invoice.buyerAddress, shipTo ? invoice.shipToState : invoice.buyerState, shipTo ? invoice.shipToPincode : invoice.buyerPincode)}
+        {party('SHIP TO', (shipTo && invoice.shipToName?.trim()) || invoice.buyerName, (shipTo && invoice.shipToGstin?.trim()) || invoice.buyerGstin, shipTo ? invoice.shipTo || invoice.buyerAddress : invoice.buyerAddress, shipTo ? invoice.shipToState : invoice.buyerState, shipTo ? invoice.shipToPincode : invoice.buyerPincode)}
       </View>
       <TextBlock size={11} color={muted}>
         Place of supply: <TextBlock size={11} weight="semibold">{invoice.placeOfSupply || invoice.buyerState || '—'}</TextBlock> · {invoice.supplyType === 'intra' ? 'CGST + SGST' : 'IGST'}

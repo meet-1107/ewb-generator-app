@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Linking, StyleSheet, View } from 'react-native';
+import { Linking, Pressable, StyleSheet, View } from 'react-native';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -10,7 +10,9 @@ import { EWB_PORTAL_URL, EwbLoginSteps, useTutorialVideo } from '@/components/Ew
 import { useColors } from '@/hooks/useColors';
 import { api, ApiError, type EwbCredential } from '@/lib/api';
 import { formatDate, gstinProblem } from '@/lib/domain';
-import { saveEwbLogin } from '@/lib/ewb-credential';
+import { credentialError, looksLikeApiUsername, passwordHint, saveEwbLogin, usernameHint } from '@/lib/ewb-credential';
+import { ShowPasswordButton } from '@/components/ShowPasswordButton';
+import { ApiLoginHero, ApiLoginWorkflow } from '@/components/ApiLoginIntro';
 import { useAppStore } from '@/state/app-store';
 
 /**
@@ -24,6 +26,7 @@ export default function EwbLoginScreen() {
   const store = useAppStore();
   const dialog = useDialog();
   const [saved, setSaved] = useState<EwbCredential[]>([]);
+  const [showPassword, setShowPassword] = useState(false);
   const [required, setRequired] = useState(true);
   const [provider, setProvider] = useState<'live' | 'test' | 'none' | undefined>();
   const [canStore, setCanStore] = useState(true);
@@ -35,6 +38,7 @@ export default function EwbLoginScreen() {
   const [busy, setBusy] = useState(false);
   const [savedOk, setSavedOk] = useState(false);
   const video = useTutorialVideo();
+  const [showHow, setShowHow] = useState(false);
 
   const gstins = useMemo(() => {
     const list = new Set<string>();
@@ -80,6 +84,13 @@ export default function EwbLoginScreen() {
     const gstin = editing === 'new' ? newGstin.trim().toUpperCase() : editing;
     if (gstinProblem(gstin)) return dialog.toast(gstinProblem(gstin)!, 'danger');
     if (!username.trim() || !password) return dialog.toast('Enter the API username and password.', 'danger');
+    // Only 3 portal checks every 15 minutes: ask before spending one on a username without _API_.
+    if (!looksLikeApiUsername(username)) {
+      const send = await dialog.confirm({ title: 'Is this the full API username?', message: `"${username.trim()}" does not contain _API_. Every API username that worked in E-Way Easy has it: the portal shows a grey part (your login + _API_) and you add 3 letters, e.g. ABC@2020_API_XYZ.
+
+Your normal portal login or GSTIN will be refused.`, confirmLabel: 'Check it anyway', cancelLabel: 'Fix username', tone: 'danger', icon: 'alert-triangle' });
+      if (!send) return;
+    }
     setBusy(true);
     setSavedOk(false);
     try {
@@ -90,8 +101,11 @@ export default function EwbLoginScreen() {
         if (result.balance !== undefined) store.setWalletBalance(result.balance);
         void store.refreshWallet();
         await dialog.alert({ title: `${result.welcomeCredits} free credits added`, message: 'Your portal login is saved. Use the free credits to generate your first e-way bills and see how E-Way Easy works.', tone: 'success', icon: 'gift' });
+      } else if (result.checked) {
+        dialog.toast('Credentials verified successfully. You can now generate e-way bills.', 'success');
       } else {
-        dialog.toast(result.checked ? 'Login checked with the portal and saved' : result.message || 'Login saved securely', result.checked ? 'success' : 'default');
+        // Saved without a check (the government allows 3 per GSTIN every 15 minutes): say so plainly.
+        await dialog.alert({ title: result.rateLimited ? 'Saved, not verified yet' : 'Saved, not checked yet', message: result.message || 'Your login is saved and will be checked on your first e-way bill.', tone: 'warning' });
       }
       setEditing(null);
       setNewGstin('');
@@ -99,7 +113,7 @@ export default function EwbLoginScreen() {
       if (params.from === 'ewb' && router.canGoBack()) return router.back();
       await load();
     } catch (error) {
-      dialog.toast(error instanceof ApiError ? error.message : 'Could not save', 'danger');
+      await dialog.alert({ title: error instanceof ApiError && error.code === 'credentials_invalid' ? 'Login not accepted' : 'Could not verify', message: credentialError(error), tone: 'danger' });
     } finally {
       setBusy(false);
     }
@@ -126,6 +140,11 @@ export default function EwbLoginScreen() {
         {loaded && provider !== 'none' && !required ? <Notice title="Not needed right now" body="The server is using the sandbox provider, which does not need a portal login." /> : null}
         {loaded && provider === 'test' && required ? <Notice tone="warning" title="Test mode" body="Bills are checked by gstinapi.in but not filed with NIC. Ask the app owner to switch to live mode." /> : null}
         {!canStore ? <Notice tone="warning" title="Server setup needed" body="The server cannot store passwords securely yet (EWB_CREDENTIALS_SECRET is not set)." /> : null}
+        <ApiLoginHero
+          done={loaded && gstins.length > 0 && gstins.every((gstin) => saved.some((item) => item.gstin === gstin && item.status === 'verified'))}
+          onShowHow={() => setShowHow(true)}
+          onEnter={() => open(gstins.find((gstin) => !saved.some((item) => item.gstin === gstin)) ?? gstins[0] ?? 'new')}
+        />
         <Card style={{ gap: 14 }}>
           <TextBlock size={15} weight="semibold">How to create the API login</TextBlock>
           <TextBlock size={12} color={colors.mutedForeground}>One-time setup for each GSTIN. The API login is different from your normal portal login.</TextBlock>
@@ -145,8 +164,8 @@ export default function EwbLoginScreen() {
                 <ListRow
                   icon="key"
                   title={gstin}
-                  detail={credential ? `${credential.username} · saved ${formatDate(credential.updatedAt)}` : 'No login saved'}
-                  right={<StatusPill label={credential ? 'Saved' : 'Missing'} tone={credential ? 'green' : 'amber'} />}
+                  detail={credential ? `${credential.username} · ${credential.status === 'refused' ? 'refused by the portal (error 108) · tap to fix' : credential.status === 'unchecked' ? 'saved, not verified yet' : credential.status === 'verified' ? `verified ${formatDate(credential.verifiedAt ?? credential.updatedAt)}` : `saved ${formatDate(credential.updatedAt)}`}` : 'No login saved'}
+                  right={<StatusPill label={!credential ? 'Missing' : credential.status === 'refused' ? 'Fix login' : credential.status === 'unchecked' ? 'Not verified' : credential.status === 'verified' ? 'Verified' : 'Saved'} tone={!credential || credential.status === 'unchecked' ? 'amber' : credential.status === 'refused' ? 'red' : 'green'} />}
                   onPress={() => open(gstin)}
                 />
               </React.Fragment>
@@ -167,15 +186,22 @@ export default function EwbLoginScreen() {
         </View>}
       >
         {busy ? <CredentialProgress done={savedOk} /> : <View style={{ paddingHorizontal: 18, gap: 12 }}>
+          <View style={[styles.formHead, { backgroundColor: colors.muted }]}>
+            <TextBlock size={14} weight="bold">To generate e-way bills, this one-time setup is required</TextBlock>
+            <TextBlock size={12} color={colors.mutedForeground} style={{ lineHeight: 17 }}>Enter the API username and password you created on the e-way bill portal under Registration → For GSP. Not your normal portal login.</TextBlock>
+            <Pressable onPress={() => { setEditing(null); setShowHow(true); }} accessibilityRole="button"><TextBlock size={13} weight="semibold" color={colors.primary}>Don't have it yet? See how in 1 minute →</TextBlock></Pressable>
+          </View>
           {editing === 'new' ? <Field label="GSTIN" required value={newGstin} onChangeText={(value) => setNewGstin(value.toUpperCase().replace(/\s/g, ''))} autoCapitalize="characters" maxLength={15} /> : null}
-          <Field label="API username" required value={username} onChangeText={setUsername} autoCapitalize="none" />
-          <Field label="API password" required value={password} onChangeText={setPassword} secureTextEntry hint="Stored encrypted on the server; never shown again." />
+          <Field label="API username" required value={username} onChangeText={setUsername} autoCapitalize="none" hint={usernameHint(username)} />
+          <Field label="API password" required value={password} onChangeText={setPassword} secureTextEntry={!showPassword} autoCapitalize="none" hint={passwordHint(password)} right={<ShowPasswordButton shown={showPassword} onToggle={() => setShowPassword(!showPassword)} />} />
         </View>}
       </Sheet>
+      <ApiLoginWorkflow visible={showHow} onClose={() => setShowHow(false)} onEnter={() => open(gstins.find((gstin) => !saved.some((item) => item.gstin === gstin)) ?? gstins[0] ?? 'new')} />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   body: { padding: 16, gap: 14, maxWidth: 720, width: '100%', alignSelf: 'center' },
+  formHead: { borderRadius: 12, padding: 12, gap: 6 },
 });

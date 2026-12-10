@@ -7,6 +7,7 @@ import { useLoadMore } from '@/hooks/useLoadMore';
 import { formatDate, formatInr, today } from '@/lib/domain';
 import { partySummaries, scopedEntries } from '@/lib/ledger';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
+import { useFinancialYear } from '@/state/financial-year';
 
 type Filter = 'all' | 'receive' | 'pay' | 'settled';
 const PAGE = 30;
@@ -18,8 +19,11 @@ export default function PartyLedgerScreen() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const list = useLoadMore(PAGE);
+  const fy = useFinancialYear();
+  // Balances as at the end of the selected year (today, for the current year): each closing is the next year's opening.
+  const asOf = fy.isCurrent ? today() : fy.range.to;
 
-  const parties = useMemo(() => partySummaries([...invoices, ...purchases], scopedEntries(store.entries, store.activeGstin)), [invoices, purchases, store.entries, store.activeGstin]);
+  const parties = useMemo(() => partySummaries([...invoices, ...purchases], scopedEntries(store.entries, store.activeGstin), fy.range.to), [invoices, purchases, store.entries, store.activeGstin, fy.range.to]);
   const toReceive = parties.reduce((sum, party) => sum + Math.max(0, party.balance), 0);
   const toPay = parties.reduce((sum, party) => sum + Math.max(0, -party.balance), 0);
   const query = search.trim().toLowerCase();
@@ -33,8 +37,8 @@ export default function PartyLedgerScreen() {
   return (
     <Page contentStyle={styles.page} tab={false} onRefresh={() => void store.syncNow()} refreshing={store.syncState === 'syncing'} onEndReached={() => list.more(shown.length)}>
       <View style={styles.top}><IconButton icon="arrow-left" accessibilityLabel="Go back" onPress={() => (router.canGoBack() ? router.back() : router.replace('/account'))} /></View>
-      <Heading eyebrow="My business" title="Party ledger" subtitle={`${parties.length} part${parties.length === 1 ? 'y' : 'ies'}`} />
-      <BalanceHero label={`Outstanding · as on ${formatDate(today())}`} split={[{ label: 'To receive', value: formatInr(toReceive) }, { label: 'To pay', value: formatInr(toPay) }]} testID="ledger-total" />
+      <Heading eyebrow="My business" title="Party ledger" subtitle={`${fy.range.label} · ${parties.length} part${parties.length === 1 ? 'y' : 'ies'}`} />
+      <BalanceHero label={`Outstanding · as on ${formatDate(asOf)}`} split={[{ label: 'To receive', value: formatInr(toReceive) }, { label: 'To pay', value: formatInr(toPay) }]} testID="ledger-total" />
       <SearchBar value={search} onChangeText={(value) => { setSearch(value); list.reset(); }} placeholder="Party name or GSTIN" testID="ledger-search" />
       <ChipRow>
         {([['all', 'All'], ['receive', 'To receive'], ['pay', 'To pay'], ['settled', 'Settled']] as const).map(([value, label]) => (

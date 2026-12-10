@@ -6,12 +6,14 @@ import Constants from 'expo-constants';
 import { useColors } from '@/hooks/useColors';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
 import { useAuth } from '@/state/auth';
-import { defaultBank, formatRupees, gstinProblem, stateForGstin, templates } from '@/lib/domain';
+import { useFinancialYear } from '@/state/financial-year';
+import { defaultBank, firmFor, formatRupees, gstinProblem, stateForGstin, templates, type GstRegistration } from '@/lib/domain';
 import { accountBook, accountLabel, CASH, inPeriod, partySummaries, periodRange, scopedEntries } from '@/lib/ledger';
 import { Button, Card, Divider, Heading, ListRow, Notice, Page, SectionTitle, StatusPill, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { BrandBar } from '@/components/Brand';
 import { SUPPORT_EMAIL } from '@/lib/api';
+import { fetchFirmDetails, withFirm } from '@/lib/gstin-firm';
 import { openPlayStore } from '@/lib/play-store';
 import { pushClient } from '@/lib/push';
 
@@ -20,6 +22,7 @@ export default function AccountScreen() {
   const auth = useAuth();
   const store = useAppStore();
   const records = useScopedRecords();
+  const fy = useFinancialYear();
   const dialog = useDialog();
 
   useEffect(() => {
@@ -31,11 +34,13 @@ export default function AccountScreen() {
   const registrations = business?.gstRegistrations ?? [];
   // One-line summaries for the Bank entry, Cash entry, Expenses and Party ledger rows.
   const books = useMemo(() => {
-    const entries = scopedEntries(store.entries, store.activeGstin);
+    // Balances as at the end of the financial year selected on the dashboard (its closing = next year's opening).
+    const entries = scopedEntries(store.entries, store.activeGstin).filter((entry) => entry.date <= fy.range.to);
     const banks = business?.bankAccounts ?? [];
     const bank = banks.find((item) => item.id === business?.defaultBankId) ?? banks[0];
-    const month = periodRange('month');
-    const parties = partySummaries([...records.invoices, ...records.purchases], entries);
+    // This month's expenses; for a past year, that year's.
+    const month = fy.isCurrent ? periodRange('month') : fy.range;
+    const parties = partySummaries([...records.invoices, ...records.purchases], entries, fy.range.to);
     return {
       bankDetail: bank ? `${accountLabel(bank.id, banks)} · ${(() => { const b = accountBook(entries, bank.id).balance; return `${b < 0 ? '−' : ''}${formatRupees(Math.abs(b))}`; })()}` : 'Add a bank account to start',
       cash: accountBook(entries, CASH).balance,
@@ -43,7 +48,7 @@ export default function AccountScreen() {
       receive: parties.reduce((sum, party) => sum + Math.max(0, party.balance), 0),
       pay: parties.reduce((sum, party) => sum + Math.max(0, -party.balance), 0),
     };
-  }, [store.entries, store.activeGstin, business, records.invoices, records.purchases]);
+  }, [store.entries, store.activeGstin, business, records.invoices, records.purchases, fy.range, fy.isCurrent]);
   const name = auth.user?.displayName || (auth.previewMode ? 'Preview workspace' : auth.user?.email) || 'Your account';
   const initials = name.split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase();
 
@@ -66,8 +71,53 @@ export default function AccountScreen() {
     if (!result) return;
     const gstin = result.text.toUpperCase();
     const state = stateForGstin(gstin)?.name ?? '';
-    await store.saveBusiness({ ...business, gstRegistrations: [...registrations, { gstin, displayName: `${business.name} · ${state}`, state, isDefault: false }] });
-    dialog.toast(`${gstin} added`, 'success');
+    // Another GSTIN can be another firm: its name and address come from the GST record.
+    // Only when the record cannot be fetched does the user type them.
+    const found = await fetchFirmDetails(gstin);
+    const firm = found ? await confirmFirm(gstin, found) : await askFirm(gstin, { name: '', address: '', pincode: '' });
+    if (!firm) return;
+    await store.saveBusiness({ ...business, gstRegistrations: [...registrations, { gstin, displayName: firm.name, state, isDefault: false, ...firm }] });
+    dialog.toast(`${gstin} added as ${firm.name}`, 'success');
+  };
+
+  /** Shows the firm fetched from the GST record for confirmation; Edit lets the user correct it. */
+  const confirmFirm = async (gstin: string, found: { name: string; address: string; pincode: string }) => {
+    const ok = await dialog.confirm({ title: 'Is this the firm for this GSTIN?', message: `${gstin}
+
+${found.name}
+${found.address}${found.pincode ? ` - ${found.pincode}` : ''}
+
+From the GST record. It is printed on sales and purchases made with this GSTIN.`, confirmLabel: 'Yes, save', cancelLabel: 'Edit', icon: 'check-circle' });
+    return ok ? found : askFirm(gstin, found, true);
+  };
+
+  /** Asks for the firm name, address and PIN of a GSTIN (prefilled); null when cancelled. */
+  const askFirm = async (gstin: string, current: { name: string; address: string; pincode: string }, fromRecord = false) => {
+    const name = await dialog.prompt({ title: `Firm for ${gstin}`, message: fromRecord ? 'Filled from the GST record. This name is printed on sales and purchases made with this GSTIN.' : 'This name is printed on sales and purchases made with this GSTIN.', inputLabel: 'Firm name', defaultValue: current.name, autoCapitalize: 'characters', requireInput: true, confirmLabel: 'Next' });
+    if (!name) return null;
+    const address = await dialog.prompt({ title: `Address for ${gstin}`, message: 'The place of business registered with this GSTIN.', inputLabel: 'Address', defaultValue: current.address, requireInput: true, confirmLabel: 'Next' });
+    if (!address) return null;
+    const pin = await dialog.prompt({ title: `PIN code for ${gstin}`, inputLabel: 'PIN code', defaultValue: current.pincode, requireInput: true, confirmLabel: 'Save', validate: ({ text }) => (/^[1-9]\d{5}$/.test(text.trim()) ? null : 'PIN code is 6 digits.') });
+    if (!pin) return null;
+    return { name: name.text.trim(), address: address.text.trim(), pincode: pin.text.trim() };
+  };
+
+  const refreshFirm = async (registration: GstRegistration) => {
+    if (!business) return;
+    const found = await fetchFirmDetails(registration.gstin);
+    if (!found) return dialog.toast('Could not fetch the GST record right now. Try again, or edit the details yourself.', 'danger');
+    const firm = await confirmFirm(registration.gstin, found);
+    if (!firm) return;
+    await store.saveBusiness(withFirm(business, registration.gstin, firm));
+    dialog.toast(`${registration.gstin}: ${firm.name}`, 'success');
+  };
+
+  const editFirm = async (registration: GstRegistration) => {
+    if (!business) return;
+    const firm = await askFirm(registration.gstin, firmFor(business, registration.gstin));
+    if (!firm) return;
+    await store.saveBusiness({ ...business, gstRegistrations: registrations.map((item) => (item.gstin === registration.gstin ? { ...item, ...firm, displayName: firm.name } : item)) });
+    dialog.toast(`Firm details saved for ${registration.gstin}`, 'success');
   };
 
   const registrationActions = async (gstin: string) => {
@@ -75,15 +125,17 @@ export default function AccountScreen() {
     const registration = registrations.find((item) => item.gstin === gstin)!;
     const choices = [
       ...(store.activeGstin !== gstin ? ['Switch dashboard to this GSTIN'] : []),
+      'Fetch firm details from GST record',
+      'Edit firm name and address',
       ...(!registration.isDefault ? ['Make default for new invoices', 'Remove registration'] : []),
     ];
-    if (!choices.length) {
-      await dialog.alert({ title: gstin, message: 'This is your default and active registration. Add another registration to switch between them.' });
-      return;
-    }
-    const result = await dialog.prompt({ title: gstin, message: `${registration.state} · Format checked, not verified with the GST portal.`, choices });
+    const result = await dialog.prompt({ title: gstin, message: `${firmFor(business, gstin).name} · ${registration.state}`, choices });
     if (!result) return;
-    if (result.choice.startsWith('Switch')) {
+    if (result.choice.startsWith('Fetch firm')) {
+      await refreshFirm(registration);
+    } else if (result.choice.startsWith('Edit firm')) {
+      await editFirm(registration);
+    } else if (result.choice.startsWith('Switch')) {
       await store.setActiveGstin(gstin);
       dialog.toast(`Showing ${gstin}`);
     } else if (result.choice.startsWith('Make default')) {
@@ -209,7 +261,7 @@ export default function AccountScreen() {
             <ListRow
               icon="shield"
               title={registration.gstin}
-              detail={`${registration.state || 'State not set'} · ${business?.verified && registration.gstin === business.gstin ? `verified · ${business.verified.status}` : 'format checked'}`}
+              detail={`${firmFor(business!, registration.gstin).name} · ${registration.state || 'State not set'} · ${business?.verified && registration.gstin === business.gstin ? `verified · ${business.verified.status}` : 'format checked'}`}
               onPress={() => void registrationActions(registration.gstin)}
               right={<View style={{ gap: 4, alignItems: 'flex-end' }}>
                 {registration.isDefault ? <StatusPill label="Default" tone="green" /> : null}
@@ -228,9 +280,9 @@ export default function AccountScreen() {
         <Divider inset={64} />
         <ListRow icon="credit-card" title="Bank entry" detail={books.bankDetail} onPress={() => router.push('/bank-entry')} testID="my-business-bank" />
         <Divider inset={64} />
-        <ListRow icon="dollar-sign" title="Cash entry" detail={`Cash in hand ${books.cash < 0 ? '−' : ''}${formatRupees(Math.abs(books.cash))}`} onPress={() => router.push('/cash-entry')} testID="my-business-cash" />
+        <ListRow icon="dollar-sign" title="Cash entry" detail={`${fy.isCurrent ? '' : `${fy.range.label} closing · `}Cash in hand ${books.cash < 0 ? '−' : ''}${formatRupees(Math.abs(books.cash))}`} onPress={() => router.push('/cash-entry')} testID="my-business-cash" />
         <Divider inset={64} />
-        <ListRow icon="file-minus" title="Expenses" detail={`${formatRupees(books.expenses)} this month`} onPress={() => router.push('/expenses')} testID="my-business-expenses" />
+        <ListRow icon="file-minus" title="Expenses" detail={`${formatRupees(books.expenses)} ${fy.isCurrent ? 'this month' : fy.range.label}`} onPress={() => router.push('/expenses')} testID="my-business-expenses" />
         <Divider inset={64} />
         <ListRow icon="book-open" title="Party ledger" detail={`To receive ${formatRupees(books.receive)} · To pay ${formatRupees(books.pay)}`} onPress={() => router.push('/ledger')} testID="my-business-ledger" />
       </Card>

@@ -4,11 +4,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, Card, Chip, ChipRow, Divider, Field, KeyValue, ScreenHeader, SectionTitle, Segmented, SelectSheet, TextBlock } from '@/components/AppUI';
 import { useColors } from '@/hooks/useColors';
 import { usePdfActions } from '@/hooks/usePdfActions';
-import { DOCUMENT_TYPES, formatInr, formatRupees } from '@/lib/domain';
+import { businessForGstin, DOCUMENT_TYPES, formatInr, formatRupees } from '@/lib/domain';
 import { partyOf, reportEwbs, reportHtml, reportInvoices, salesSummary, type ReportFilter } from '@/lib/reports';
 import { accountsReportCount, accountsReportHtml, bookFor, type AccountsReportKind } from '@/lib/account-reports';
 import { accountLabel, CASH, partySummaries, scopedEntries } from '@/lib/ledger';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
+import { useFinancialYear } from '@/state/financial-year';
 
 /** India-time calendar date, YYYY-MM-DD. */
 const today = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
@@ -52,10 +53,12 @@ export default function ReportsScreen() {
   const { invoices: sales, purchases, ewbs } = useScopedRecords();
   const pdf = usePdfActions();
   const [kind, setKind] = useState<ReportFilter['kind']>('both');
-  const [mode, setMode] = useState<'month' | 'range'>('month');
-  const [month, setMonth] = useState(today().slice(0, 7));
-  const [from, setFrom] = useState(financialYear(today())[0]);
-  const [to, setTo] = useState(today());
+  // A past financial year selected on the dashboard opens as that whole year.
+  const fy = useFinancialYear();
+  const [mode, setMode] = useState<'month' | 'range'>(fy.isCurrent ? 'month' : 'range');
+  const [month, setMonth] = useState((fy.isCurrent ? today() : fy.range.to).slice(0, 7));
+  const [from, setFrom] = useState(fy.range.from);
+  const [to, setTo] = useState(fy.isCurrent ? today() : fy.range.to);
   const [party, setParty] = useState('');
   const [picker, setPicker] = useState(false);
   /** One document type ('' = every type); tax invoices unless the user picks another. */
@@ -118,8 +121,8 @@ export default function ReportsScreen() {
     setBusy(action);
     try {
       const html = accounts
-        ? accountsReportHtml(store.business, entries, [...sales, ...purchases], accountsFilter, periodLabel)
-        : reportHtml(store.business, chosenInvoices, chosenEwbs, filter, periodLabel);
+        ? accountsReportHtml(businessForGstin(store.business, store.activeGstin), entries, [...sales, ...purchases], accountsFilter, periodLabel)
+        : reportHtml(businessForGstin(store.business, store.activeGstin), chosenInvoices, chosenEwbs, filter, periodLabel);
       await pdf[action](html, fileLabel());
     } finally {
       setBusy(null);

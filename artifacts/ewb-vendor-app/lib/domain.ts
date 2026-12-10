@@ -18,6 +18,8 @@ export type InvoiceLine = {
   /** Discount on this line, already taken off `taxablePaise`. */
   discountPaise?: number;
   taxablePaise: number;
+  /** Taxable value printed on the PDF this line was read from (kept over quantity × rate when within ₹1). */
+  printedTaxablePaise?: number;
   taxRate: number;
 };
 
@@ -28,6 +30,10 @@ export type Invoice = {
   invoiceNumber: string;
   invoiceDate: string;
   documentType: string;
+  /** Delivery challan: why the goods move, as the e-way bill portal lists it (CHALLAN_TYPES). */
+  challanType?: string;
+  /** Delivery challan of type Others: what it is. */
+  challanDesc?: string;
   sellerName: string;
   sellerGstin: string;
   sellerAddress: string;
@@ -46,6 +52,9 @@ export type Invoice = {
   shipTo: string;
   shipToState: string;
   shipToPincode: string;
+  /** Consignee at the delivery place, when not the buyer (printed only; blank = the buyer). */
+  shipToName?: string;
+  shipToGstin?: string;
   /** PIN pair ("411001-560001") the distance was looked up for; a change looks it up again. */
   distanceFor?: string;
   placeOfSupply: string;
@@ -93,7 +102,33 @@ export type GstRegistration = {
   displayName: string;
   state: string;
   isDefault: boolean;
+  /**
+   * The firm this GSTIN belongs to (another PAN is another firm). Printed as the seller on
+   * sales and as the buyer on purchases, and shown on the dashboard, while this GSTIN is selected.
+   * Absent on registrations added before it was recorded: the business profile is used.
+   */
+  name?: string;
+  address?: string;
+  pincode?: string;
 };
+
+/** The business profile as the firm of `gstin` (its name, address, state and PIN), for headers and reports. */
+export function businessForGstin<T extends Business | null>(business: T, gstin: string): T {
+  return (business ? { ...business, ...firmFor(business, gstin), gstin: gstin || business.gstin } : business) as T;
+}
+
+/** Name, address, state and PIN of the firm behind `gstin` (its own details, else the business profile). */
+export function firmFor(business: Business, gstin: string) {
+  const key = gstin.trim().toUpperCase();
+  const registration = business.gstRegistrations?.find((item) => item.gstin.toUpperCase() === key);
+  const primary = !key || key === business.gstin.trim().toUpperCase();
+  return {
+    name: registration?.name?.trim() || business.name,
+    address: registration?.address?.trim() || (primary ? business.address : registration?.address ?? business.address),
+    state: registration?.state || business.state,
+    pincode: registration?.pincode?.trim() || business.pincode || '',
+  };
+}
 
 /**
  * The authorised signatory's signature, saved once and printed on every invoice:
@@ -239,6 +274,7 @@ export type EwbRecord = {
   extensionCount: number;
   /** Recorded by the server for the printed bill (EWB-01); absent on older bills. */
   documentType?: string;
+  challanType?: string;
   transactionType?: number;
   dispatch?: { place: string; state: string; pincode: string };
   delivery?: { place: string; state: string; pincode: string };
@@ -355,6 +391,8 @@ export function newInvoice(templateId = 'classic'): Invoice {
     shipTo: '',
     shipToState: '',
     shipToPincode: '',
+    shipToName: '',
+    shipToGstin: '',
     placeOfSupply: '',
     supplyType: 'intra',
     lines: [newLine(templateId)],
@@ -478,10 +516,14 @@ export function invoiceTotals(invoice: Pick<Invoice, 'lines' | 'supplyType'>) {
   };
 }
 
-/** Same-state seller and receiver means CGST + SGST; otherwise IGST. */
-export function expectedSupplyType(invoice: Pick<Invoice, 'sellerState' | 'buyerState'>): SupplyType | null {
+/**
+ * Supplier and place of supply in the same state means CGST + SGST; otherwise IGST.
+ * The place of supply (where the goods are delivered) decides, not the buyer's address;
+ * without one it is the buyer's state.
+ */
+export function expectedSupplyType(invoice: Pick<Invoice, 'sellerState' | 'buyerState'> & { placeOfSupply?: string }): SupplyType | null {
   const seller = stateByName(invoice.sellerState);
-  const buyer = stateByName(invoice.buyerState);
+  const buyer = stateByName(invoice.placeOfSupply || invoice.buyerState);
   if (!seller || !buyer) return null;
   return seller.code === buyer.code ? 'intra' : 'inter';
 }
@@ -491,13 +533,29 @@ export type Section = 'seller' | 'buyer' | 'invoice' | 'items' | 'transport';
 export type Issue = { field: string; section: Section; message: string };
 
 /** Invoice completeness (needed to save as "Ready"). */
+/**
+ * Same seller: same GSTIN. Unregistered sellers (blank GSTIN, e.g. two parties on
+ * purchases) are told apart by name, so their bill numbers do not clash.
+ */
+function sameSellerParty(a: Invoice, b: Invoice) {
+  if (a.sellerGstin.trim().toUpperCase() !== b.sellerGstin.trim().toUpperCase()) return false;
+  return Boolean(a.sellerGstin.trim()) || a.sellerName.trim().toLowerCase() === b.sellerName.trim().toLowerCase();
+}
+
+/** Same Indian financial year (1 April – 31 March) by invoice date: GST numbers need be unique only within one. */
+function sameFinancialYear(a: Pick<Invoice, 'invoiceDate'>, b: Pick<Invoice, 'invoiceDate'>) {
+  if (!/^\d{4}-\d{2}/.test(a.invoiceDate) || !/^\d{4}-\d{2}/.test(b.invoiceDate)) return true;
+  return financialYear(a.invoiceDate).from === financialYear(b.invoiceDate).from;
+}
+
 /** Another saved invoice with this number for the same buyer, even one whose number was released. */
 function sameBuyerAndNumber(invoice: Invoice, others: Invoice[]) {
   const number = invoice.invoiceNumber.trim().toLowerCase();
   const buyer = invoice.buyerName.trim().toLowerCase();
   if (!number || !buyer) return false;
   return others.some((other) => other.id !== invoice.id && !other.unsaved
-    && other.sellerGstin.toUpperCase() === invoice.sellerGstin.toUpperCase()
+    && sameSellerParty(other, invoice)
+    && (isPurchase(invoice) || sameFinancialYear(other, invoice))
     && other.invoiceNumber.trim().toLowerCase() === number
     && other.buyerName.trim().toLowerCase() === buyer);
 }
@@ -545,14 +603,15 @@ export function invoiceIssues(invoice: Invoice, all: Invoice[] = [], released: S
       ? `Bill ${invoice.invoiceNumber.trim()} from ${invoice.sellerName.trim()} is already saved. Open it from the purchase list instead.`
       : `Invoice ${invoice.invoiceNumber.trim()} for ${invoice.buyerName.trim()} already exists. Open it from the invoice list instead.`);
   }
-  else if (others.some((other) => other.id !== invoice.id && !other.unsaved && !released.has(other.id) && other.invoiceNumber.trim().toLowerCase() === invoice.invoiceNumber.trim().toLowerCase() && other.sellerGstin.toUpperCase() === invoice.sellerGstin.toUpperCase())) {
+  // Sales numbers repeat only within a financial year; a purchase keeps the party's number whatever the year.
+  else if (others.some((other) => other.id !== invoice.id && !other.unsaved && !released.has(other.id) && other.invoiceNumber.trim().toLowerCase() === invoice.invoiceNumber.trim().toLowerCase() && sameSellerParty(other, invoice) && (purchase || sameFinancialYear(other, invoice)))) {
     add('invoice', 'invoiceNumber', purchase ? 'A purchase with this bill number from this party is already saved.' : `This number is already used for a ${invoice.documentType.toLowerCase()} of this GSTIN.`);
   }
   const validDate = /^\d{4}-\d{2}-\d{2}$/.test(invoice.invoiceDate) && !Number.isNaN(Date.parse(invoice.invoiceDate)) && new Date(`${invoice.invoiceDate}T00:00:00Z`).toISOString().slice(0, 10) === invoice.invoiceDate;
   if (!validDate) add('invoice', 'invoiceDate', 'Use the format YYYY-MM-DD.');
   else if (invoice.invoiceDate > today()) add('invoice', 'invoiceDate', 'Invoice date cannot be in the future.');
   const expected = expectedSupplyType(invoice);
-  if (expected && expected !== invoice.supplyType) add('invoice', 'supplyType', expected === 'intra' ? 'Same state — use Within state.' : 'Different states — use Inter-state.');
+  if (expected && expected !== invoice.supplyType) add('invoice', 'supplyType', expected === 'intra' ? 'Supplier and place of supply in the same state — use Within state.' : 'Place of supply is in another state — use Inter-state.');
 
   const filled = invoice.lines.filter((line) => line.description.trim() || line.taxablePaise > 0);
   if (!filled.some((line) => line.description.trim() && line.taxablePaise > 0)) add('items', 'lines', 'Add at least one product with a value.');
@@ -609,7 +668,10 @@ export function toEwbInput(invoice: Invoice) {
     invoiceNumber: invoice.invoiceNumber.trim(),
     invoiceDate: invoice.invoiceDate,
     documentType: invoice.documentType,
+    ...(invoice.challanType ? { challanType: invoice.challanType } : {}),
+    ...(invoice.challanDesc?.trim() ? { challanDesc: invoice.challanDesc.trim() } : {}),
     supplyType: invoice.supplyType,
+    ...(invoice.placeOfSupply?.trim() ? { placeOfSupply: invoice.placeOfSupply.trim() } : {}),
     seller: { name: invoice.sellerName.trim(), gstin: invoice.sellerGstin.trim(), address: invoice.sellerAddress.trim(), state: invoice.sellerState, pincode: invoice.sellerPincode.trim() },
     buyer: { name: invoice.buyerName.trim(), gstin: invoice.buyerGstin.trim(), address: invoice.buyerAddress.trim(), state: invoice.buyerState, pincode: invoice.buyerPincode.trim() },
     ...(hasDispatch(invoice) ? { dispatch: { address: invoice.dispatchFrom.trim() || invoice.sellerAddress.trim(), state: invoice.dispatchState, pincode: invoice.dispatchPincode.trim() } } : {}),
@@ -646,7 +708,9 @@ export function ewbStatusMeta(status: EwbStatus | string): { label: string; tone
 /** Status computed locally from cached data; labelled as cached by the UI. */
 export function liveEwbStatus(ewb: EwbRecord, now = Date.now()): EwbStatus {
   if (ewb.status === 'cancelled') return 'cancelled';
-  if (now > Date.parse(ewb.validUntil)) return 'expired';
+  // A Part-A-only bill waits up to 15 days for Part-B; its validity starts only then (as on the portal).
+  const end = ewb.status === 'part_b_pending' ? Math.max(Date.parse(ewb.validUntil), Date.parse(ewb.generatedAt) + 15 * 86_400_000) : Date.parse(ewb.validUntil);
+  if (now > end) return 'expired';
   return ewb.status;
 }
 
@@ -714,6 +778,9 @@ function seriesOf(invoiceNumber: string) {
   return match ? `${match[1]!.toLowerCase()}#${match[3]!.toLowerCase()}` : null;
 }
 
+/** Why goods move on a delivery challan; the e-way bill portal allows a challan only for these. */
+export const CHALLAN_TYPES = ["Job work", "SKD/CKD/Lots", "For own use", "Exhibition or fairs", "Line sales", "Recipient not known", "Others"];
+
 export const DOCUMENT_TYPES = ['Tax invoice', 'Bill of supply', 'Delivery challan', 'Credit note', 'Debit note'];
 
 /** Same document type (Tax invoice, Bill of supply, …), ignoring case; older invoices without one are tax invoices. */
@@ -732,12 +799,12 @@ export function invoiceSeriesProblem(invoice: Invoice, others: Invoice[], releas
   if ((invoice.sourceFileName && !imported) || isPurchase(invoice)) return null;
   // Started a new series on purpose (FY26-27/305 → FY27-28/001).
   if (invoice.newSeriesNumber && invoice.newSeriesNumber === invoice.invoiceNumber) return null;
-  const counted = others.filter((other) => other.id !== invoice.id && !isPurchase(other) && sameDocumentType(other, invoice.documentType) && !other.unsaved && !released.has(other.id) && other.invoiceNumber.trim() && sameSeller(other, invoice.sellerGstin));
+  const counted = ofFinancialYear(others.filter((other) => other.id !== invoice.id && !isPurchase(other) && sameDocumentType(other, invoice.documentType) && !other.unsaved && !released.has(other.id) && other.invoiceNumber.trim() && sameSeller(other, invoice.sellerGstin)), invoice.invoiceDate);
   const latest = latestOfSeries(counted);
   if (!latest || !invoice.invoiceNumber.trim()) return null;
   const expected = seriesOf(latest.invoiceNumber);
   if (!expected || seriesOf(invoice.invoiceNumber) === expected) return null;
-  const next = nextInvoiceNumber(counted);
+  const next = nextInvoiceNumber(counted, new Set(), invoice.invoiceDate);
   const type = invoice.documentType.toLowerCase();
   return { next, latest: latest.invoiceNumber, message: `Number does not follow your last ${type} ${latest.invoiceNumber}. The next number is ${next}.` };
 }
@@ -751,8 +818,54 @@ export function invoiceEwbMeta(invoice: Invoice): { label: string; tone: 'green'
   return { label: 'EWB pending', tone: 'amber', icon: 'file-text' };
 }
 
-export function nextInvoiceNumber(invoices: Invoice[], released: Set<string> = new Set()) {
-  const counted = invoices.filter((invoice) => invoice.invoiceNumber.trim() && !invoice.unsaved && !released.has(invoice.id));
+/**
+ * Invoices of the financial year containing `date`: numbers need be unique only within
+ * one, and each year's series starts again from 1 (see `nextInvoiceNumber`).
+ */
+function ofFinancialYear(invoices: Invoice[], date?: string) {
+  if (!date) return invoices;
+  return invoices.filter((invoice) => sameFinancialYear(invoice, { invoiceDate: date }));
+}
+
+/** A financial year written in a number ("26-27", "2026-27", "2026-2027", "FY26/27"): two consecutive years. */
+const YEAR_PAIR = /(^|\D)(\d{2}|\d{4})([-/_])(\d{2}|\d{4})(?=\D|$)/g;
+
+/** `text` with any financial year in it moved to the year starting in `start` (same style: 26-27 → 27-28). */
+function withFinancialYear(text: string, start: number) {
+  return text.replace(YEAR_PAIR, (all, before: string, first: string, separator: string, second: string) => {
+    if ((Number(first) + 1) % 100 !== Number(second) % 100) return all;
+    if (first.length === 4 && !/^(19|20)/.test(first)) return all;
+    const write = (year: number, digits: number) => (digits === 4 ? String(year) : String(year % 100).padStart(2, '0'));
+    return `${before}${write(start, first.length)}${separator}${write(start + 1, second.length)}`;
+  });
+}
+
+/**
+ * First number of a new financial year in the series of `number`: the counter back to 1
+ * (INV-250 → INV-001, GR/12 → GR/1: zero-padded numbers and ones of 3+ digits keep their
+ * width), and a year written in it moved to the new one (FY25-26/305 → FY26-27/001).
+ */
+export function restartedNumber(number: string, start: number) {
+  const match = NUMBERED.exec(number.trim());
+  if (!match) return '';
+  const [, prefix, digits, suffix] = match as unknown as [string, string, string, string];
+  const width = digits.startsWith('0') || digits.length >= 3 ? digits.length : 1;
+  return `${withFinancialYear(prefix, start)}${'1'.padStart(width, '0')}${withFinancialYear(suffix, start)}`;
+}
+
+/**
+ * `date`: the new invoice's date; the number continues that financial year's invoices.
+ * The first invoice of a year restarts the latest series of the earlier years at 1.
+ */
+export function nextInvoiceNumber(invoices: Invoice[], released: Set<string> = new Set(), date?: string) {
+  const usable = invoices.filter((invoice) => invoice.invoiceNumber.trim() && !invoice.unsaved && !released.has(invoice.id));
+  const counted = ofFinancialYear(usable, date);
+  if (date && !counted.length) {
+    const fy = financialYear(date);
+    const earlier = usable.filter((invoice) => invoice.invoiceDate < fy.from);
+    const previous = latestOfSeries(earlier.length ? earlier : usable);
+    return previous ? restartedNumber(previous.invoiceNumber, Number(fy.from.slice(0, 4))) : '';
+  }
   const latest = latestOfSeries(counted);
   const match = latest ? NUMBERED.exec(latest.invoiceNumber.trim()) : null;
   if (!match) return '';
@@ -771,9 +884,9 @@ function sameSeller(invoice: Invoice, gstin: string) {
 }
 
 /** Number for the next invoice of one GSTIN and document type, continuing that series. */
-export function nextNumberForSeller(invoices: Invoice[], gstin: string, ewbs: EwbRecord[] = [], documentType = 'Tax invoice') {
+export function nextNumberForSeller(invoices: Invoice[], gstin: string, ewbs: EwbRecord[] = [], documentType = 'Tax invoice', date = today()) {
   const sellerInvoices = invoices.filter((invoice) => !isPurchase(invoice) && sameDocumentType(invoice, documentType) && sameSeller(invoice, gstin));
-  return nextInvoiceNumber(sellerInvoices, releasedInvoiceIds(sellerInvoices, ewbs));
+  return nextInvoiceNumber(sellerInvoices, releasedInvoiceIds(sellerInvoices, ewbs), date);
 }
 
 /** Return period for GST: `YYYY-MM`. Returns are filed for the previous month. */
@@ -807,36 +920,41 @@ export const GST_STATUS_META: Record<GstSnapshot['providerStatus'], { label: str
 };
 
 /** New draft prefilled with seller details for the selected GST registration. */
-export function draftForBusiness(business: Business, activeGstin: string, invoices: Invoice[], templateId?: string, ewbs: EwbRecord[] = []): Invoice {
+export function draftForBusiness(business: Business, activeGstin: string, invoices: Invoice[], templateId?: string, ewbs: EwbRecord[] = [], invoiceDate = today()): Invoice {
   const template = templates.some((item) => item.id === templateId) ? templateId! : business.defaultTemplateId ?? 'classic';
   const gstin = activeGstin || business.gstin;
-  const registration = business.gstRegistrations?.find((item) => item.gstin === gstin);
+  // The selected GSTIN's own firm is the seller (another GSTIN can be another firm).
+  const firm = firmFor(business, gstin);
   return {
     ...newInvoice(template),
-    invoiceNumber: nextNumberForSeller(invoices, gstin, ewbs),
-    sellerName: business.name,
+    // A past financial year open in the app: the invoice is dated in it and numbered in its series.
+    invoiceDate,
+    invoiceNumber: nextNumberForSeller(invoices, gstin, ewbs, 'Tax invoice', invoiceDate),
+    sellerName: firm.name,
     sellerGstin: gstin,
-    sellerAddress: business.address,
-    sellerState: registration?.state || business.state,
-    sellerPincode: business.pincode ?? '',
+    sellerAddress: firm.address,
+    sellerState: firm.state,
+    sellerPincode: firm.pincode,
     bank: defaultBank(business) ? invoiceBank(defaultBank(business)!) : null,
     unsaved: true,
   };
 }
 
 /** New purchase entry: the party is the seller (filled in by the user), you are the buyer. */
-export function purchaseDraft(business: Business, activeGstin: string): Invoice {
+export function purchaseDraft(business: Business, activeGstin: string, invoiceDate = today()): Invoice {
   const gstin = activeGstin || business.gstin;
-  const registration = business.gstRegistrations?.find((item) => item.gstin === gstin);
-  const state = registration?.state || business.state;
+  // You buy as the firm of the selected GSTIN.
+  const firm = firmFor(business, gstin);
+  const state = firm.state;
   return {
     ...newInvoice('classic'),
+    invoiceDate,
     kind: 'purchase',
-    buyerName: business.name,
+    buyerName: firm.name,
     buyerGstin: gstin,
-    buyerAddress: business.address,
+    buyerAddress: firm.address,
     buyerState: state,
-    buyerPincode: business.pincode ?? '',
+    buyerPincode: firm.pincode,
     placeOfSupply: state,
     bank: null,
     ewbRequired: false,

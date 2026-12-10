@@ -23,6 +23,7 @@ import {
   type EwbRecord,
 } from '@/lib/domain';
 import { ewbHtml, printHtml } from '@/lib/documents';
+import { effectiveEnd, effectiveEndIso } from '@/lib/ewb-status';
 import { usePdfActions } from '@/hooks/usePdfActions';
 import { useAppStore } from '@/state/app-store';
 
@@ -38,8 +39,10 @@ export default function EwbDetailScreen() {
   const credits = useCredits();
   const cached = store.ewbs.find((item) => item.id === id) ?? null;
   const [fetched, setEwb] = useState<EwbRecord | null>(null);
-  // Prefer the freshest copy: server response, else the device cache (which hydrates after first render).
-  const ewb = fetched ?? cached;
+  // Prefer the freshest copy: the server response, or the device cache when it moved on since
+  // (a change made on another screen, e.g. consolidation, lands in the cache first).
+  const newer = (a: EwbRecord, b: EwbRecord) => a.history.length !== b.history.length ? a.history.length > b.history.length : (a.lastVerifiedAt ?? '') > (b.lastVerifiedAt ?? '');
+  const ewb = fetched && cached ? (newer(cached, fetched) ? cached : fetched) : fetched ?? cached;
   const [refreshing, setRefreshing] = useState(false);
   const [fresh, setFresh] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -47,6 +50,17 @@ export default function EwbDetailScreen() {
   const [preview, setPreview] = useState(false);
   // Lets the E-way bills tab open a bill straight into Part-B or cancel (?action=part_b|cancel).
   const actions = useRef<Record<string, () => void>>({});
+  // One bill action at a time: a second tap while prompts are open must not queue a second charge.
+  const inFlight = useRef(false);
+  const once = (run: () => Promise<void>) => async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    try {
+      await run();
+    } finally {
+      inFlight.current = false;
+    }
+  };
   const actionDone = useRef(false);
 
   const refresh = useCallback(async (announce = false) => {
@@ -97,12 +111,15 @@ export default function EwbDetailScreen() {
   const meta = ewbStatusMeta(status);
   const sandbox = ewb.provider === 'sandbox';
   const now = Date.now();
-  const validUntil = Date.parse(ewb.validUntil);
+  // A Part-A-only bill (no vehicle yet) may get Part-B for 15 days; its validity only starts then.
+  const waitingPartB = ewb.status === 'part_b_pending';
+  const validUntil = effectiveEnd(ewb);
+  const validUntilIso = effectiveEndIso(ewb);
   const generatedAt = Date.parse(ewb.generatedAt);
   const totalSpan = validUntil - generatedAt;
-  const progress = Math.min(1, Math.max(0, (now - generatedAt) / totalSpan));
+  const progress = totalSpan > 0 ? Math.min(1, Math.max(0, (now - generatedAt) / totalSpan)) : 1;
   const canCancel = status !== 'cancelled' && now - generatedAt <= 24 * HOUR;
-  const canExtend = status !== 'cancelled' && Math.abs(now - validUntil) <= 8 * HOUR;
+  const canExtend = status !== 'cancelled' && !waitingPartB && Math.abs(now - validUntil) <= 8 * HOUR;
   const canUpdateVehicle = (status === 'active' || status === 'part_b_pending') && !ewb.consolidatedInto;
   const invoice = store.invoices.find((item) => item.id === ewb.invoiceId);
 
@@ -159,6 +176,10 @@ export default function EwbDetailScreen() {
   };
 
   const extend = async () => {
+    if (waitingPartB) {
+      dialog.toast('Add Part-B (vehicle) first. Validity starts only after Part-B.', 'danger');
+      return;
+    }
     const result = await dialog.prompt({
       title: 'Extend validity',
       message: 'Allowed within 8 hours before or after expiry, when goods are still in transit.',
@@ -216,7 +237,7 @@ export default function EwbDetailScreen() {
 
   const shareText = async () => {
     await Share.share({
-      message: `E-way bill ${ewb.ewbNumber}${sandbox ? ' (SANDBOX — not valid)' : ''}\nInvoice ${ewb.invoiceNumber} · ${formatInr(ewb.totals.total)}\nFrom ${ewb.sellerName} (${ewb.fromState}) to ${ewb.buyerName} (${ewb.toState})\n${ewb.transport.vehicleNumber ? `Vehicle ${ewb.transport.vehicleNumber} · ` : ''}Valid until ${formatDate(ewb.validUntil, true)}`,
+      message: `E-way bill ${ewb.ewbNumber}${sandbox ? ' (SANDBOX — not valid)' : ''}\nInvoice ${ewb.invoiceNumber} · ${formatInr(ewb.totals.total)}\nFrom ${ewb.sellerName} (${ewb.fromState}) to ${ewb.buyerName} (${ewb.toState})\n${ewb.transport.vehicleNumber ? `Vehicle ${ewb.transport.vehicleNumber} · ` : ''}${ewb.status === 'part_b_pending' ? `Waiting for Part-B · add vehicle by ${formatDate(effectiveEndIso(ewb), true)}` : `Valid until ${formatDate(ewb.validUntil, true)}`}`,
     }).catch(() => undefined);
   };
 
@@ -228,7 +249,7 @@ export default function EwbDetailScreen() {
     }
   };
 
-  actions.current = { part_b: () => void updateVehicle(), cancel: () => void cancel(), extend: () => void extend() };
+  actions.current = { part_b: () => void once(updateVehicle)(), cancel: () => void once(cancel)(), extend: () => void once(extend)() };
   const consolidate = () => router.push({ pathname: '/ewb/consolidate', params: { ids: ewb.id } });
 
   return (
@@ -254,7 +275,9 @@ export default function EwbDetailScreen() {
               <View style={styles.trackLabels}>
                 <TextBlock size={11} color={colors.mutedForeground}>{formatDate(ewb.generatedAt, true)}</TextBlock>
                 <TextBlock size={11} weight="semibold" color={status === 'expired' ? colors.mutedForeground : validUntil - now < 8 * HOUR ? colors.dangerForeground : colors.foreground}>
-                  {status === 'expired' ? `Expired ${relativeTime(ewb.validUntil)}` : `Expires ${relativeTime(ewb.validUntil)}`}
+                  {status === 'expired'
+                    ? waitingPartB ? `Part-B window closed ${relativeTime(validUntilIso)}` : `Expired ${relativeTime(validUntilIso)}`
+                    : waitingPartB ? `Waiting for Part-B · add vehicle by ${formatDate(validUntilIso, true)}` : `Expires ${relativeTime(validUntilIso)}`}
                 </TextBlock>
               </View>
             </View>
@@ -266,7 +289,7 @@ export default function EwbDetailScreen() {
           {Platform.OS !== 'web' ? <ActionCard icon="share-2" title="Share" detail="WhatsApp, email and more" onPress={() => void pdf.share(ewbHtml(ewb, sandbox, invoice), `EWB ${ewb.ewbNumber}`)} testID="ewb-share-pdf" /> : null}
           <ActionCard icon="printer" title="Print" detail="Print a paper copy" onPress={() => void docAction('print')} testID="ewb-print" />
           <ActionCard icon="eye" title="Preview" detail="See the bill as it prints" onPress={() => setPreview(true)} testID="ewb-preview" />
-          <ActionCard icon="x-octagon" title="Cancel" danger detail={status === 'cancelled' ? 'Already cancelled' : canCancel ? `${credits.costs.cancel} credits · within 24 h` : '24-hour window closed'} disabled={!canCancel} busy={busy === 'Cancel'} onPress={() => void cancel()} testID="ewb-cancel" />
+          <ActionCard icon="x-octagon" title="Cancel" danger detail={status === 'cancelled' ? 'Already cancelled' : canCancel ? `${credits.costs.cancel} credits · within 24 h` : '24-hour window closed'} disabled={!canCancel} busy={busy === 'Cancel'} onPress={() => void once(cancel)()} testID="ewb-cancel" />
         </ActionGrid>
 
 
@@ -326,9 +349,9 @@ export default function EwbDetailScreen() {
               <TextBlock size={12} color={colors.mutedForeground}>{credits.balance !== null ? `${credits.balance} credits` : ''}</TextBlock>
             </View>
             <ActionGrid>
-              <ActionCard icon="truck" title="Part-B" detail={ewb.consolidatedInto ? `In consolidated bill ${ewb.consolidatedInto}` : canUpdateVehicle ? `Update vehicle · ${credits.costs.part_b} credits` : 'Not on an expired bill'} disabled={!canUpdateVehicle} busy={busy === 'Update vehicle'} onPress={() => void updateVehicle()} testID="ewb-partb" />
-              <ActionCard icon="layers" title="Consolidate" detail={ewb.consolidatedInto ? 'Already consolidated' : `With other bills · ${credits.costs.consolidate} credits`} disabled={Boolean(ewb.consolidatedInto) || status === 'expired'} onPress={consolidate} testID="ewb-consolidate" />
-              <ActionCard icon="clock" title="Extend" detail={canExtend ? `Window open · ${credits.costs.extend} credits` : `From ${formatDate(new Date(validUntil - 8 * HOUR).toISOString(), true)}`} disabled={!canExtend} busy={busy === 'Extend validity'} onPress={() => void extend()} testID="ewb-extend" />
+              <ActionCard icon="truck" title="Part-B" detail={ewb.consolidatedInto ? `In consolidated bill ${ewb.consolidatedInto}` : canUpdateVehicle ? `Update vehicle · ${credits.costs.part_b} credits` : 'Bill has expired'} disabled={!canUpdateVehicle} busy={busy === 'Update vehicle'} onPress={() => void once(updateVehicle)()} testID="ewb-partb" />
+              <ActionCard icon="layers" title="Consolidate" detail={ewb.consolidatedInto ? 'Already consolidated' : status === 'expired' ? 'Bill has expired' : `With other bills · ${credits.costs.consolidate} credits`} disabled={Boolean(ewb.consolidatedInto) || status === 'expired'} onPress={consolidate} testID="ewb-consolidate" />
+              <ActionCard icon="clock" title="Extend" detail={waitingPartB ? 'Add Part-B first' : canExtend ? `Window open · ${credits.costs.extend} credits` : `From ${formatDate(new Date(validUntil - 8 * HOUR).toISOString(), true)}`} disabled={!canExtend} busy={busy === 'Extend validity'} onPress={() => void once(extend)()} testID="ewb-extend" />
               <ActionCard icon="refresh-cw" title="Refresh" detail={refreshing ? 'Checking…' : 'Reload status'} busy={refreshing} onPress={() => void refresh(true)} />
             </ActionGrid>
           </View>

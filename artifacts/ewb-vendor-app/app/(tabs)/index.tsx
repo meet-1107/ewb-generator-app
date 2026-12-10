@@ -7,10 +7,12 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useColors } from '@/hooks/useColors';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
 import { useNotices } from '@/state/notices';
+import { useDialog } from '@/components/Dialog';
+import { fetchFirmDetails, withFirm } from '@/lib/gstin-firm';
+import { useFinancialYear } from '@/state/financial-year';
 import { ledgerSign } from '@/lib/ledger';
 import {
   ewbStatusMeta,
-  financialYear,
   formatDate,
   formatRupees,
   invoiceTotals,
@@ -18,6 +20,7 @@ import {
   liveEwbStatus,
   relativeTime,
   today,
+  firmFor,
 } from '@/lib/domain';
 import { Card, IconButton, Notice, Page, SectionTitle, StatusPill, TextBlock, SelectSheet } from '@/components/AppUI';
 import InvoiceCard from '@/components/InvoiceCard';
@@ -28,16 +31,47 @@ export default function DashboardScreen() {
   const colors = useColors();
   const store = useAppStore();
   const notices = useNotices();
+  const dialog = useDialog();
   const [menuOpen, setMenuOpen] = useState(false);
   // credited=N: just back from a successful credit purchase.
   const { credited } = useLocalSearchParams<{ credited?: string }>();
   const { invoices, purchases, ewbs } = useScopedRecords();
   const [refreshing, setRefreshing] = useState(false);
   const [gstinPicker, setGstinPicker] = useState(false);
-  const fy = financialYear();
+  const [fyPicker, setFyPicker] = useState(false);
+  // The financial year chosen here is the one every book and list opens in.
+  const year = useFinancialYear();
+  const fy = year.range;
+  const fyEnd = year.isCurrent ? today() : fy.to;
   const registrations = store.business?.gstRegistrations ?? [];
+  // The firm of the selected GSTIN (another GSTIN can be another firm).
+  const firmName = store.business ? firmFor(store.business, store.activeGstin).name : '';
+  // A second GSTIN added before firms were recorded still borrows the main business name.
+  const activeRegistration = registrations.find((item) => item.gstin.toUpperCase() === store.activeGstin.toUpperCase());
+  // Fetches the firm behind the selected GSTIN, shows it for confirmation, then saves it.
+  const fetchFirm = async () => {
+    const business = store.business;
+    const gstin = store.activeGstin;
+    if (!business || !gstin) return;
+    const found = await fetchFirmDetails(gstin);
+    if (!found) {
+      const edit = await dialog.confirm({ title: 'Could not fetch the GST record', message: 'Try again in a moment, or enter the firm name and address yourself in Account → GST registrations.', confirmLabel: 'Open Account', cancelLabel: 'Close' });
+      if (edit) router.push('/account');
+      return;
+    }
+    const ok = await dialog.confirm({ title: 'Is this the firm for this GSTIN?', message: `${gstin}
 
-  // Current financial year (1 April – 31 March). Drafts are not sales yet.
+${found.name}
+${found.address}${found.pincode ? ` - ${found.pincode}` : ''}
+
+From the GST record. It is printed on sales and purchases made with this GSTIN.`, confirmLabel: 'Yes, save', cancelLabel: 'Edit', icon: 'check-circle' });
+    if (!ok) return router.push('/account');
+    await store.saveBusiness(withFirm(business, gstin, found));
+    dialog.toast(`Now showing ${found.name}`, 'success');
+  };
+  const needsFirm = Boolean(store.business && activeRegistration && !activeRegistration.name && store.activeGstin.toUpperCase() !== store.business.gstin.toUpperCase());
+
+  // Selected financial year (1 April – 31 March). Drafts are not sales yet.
   const stats = useMemo(() => {
     const inYear = (date: string) => date >= fy.from && date <= fy.to;
     const fyInvoices = invoices.filter((invoice) => inYear(invoice.invoiceDate));
@@ -56,7 +90,7 @@ export default function DashboardScreen() {
       drafts: fyInvoices.length - issued.length,
       ewbCount: fyEwbs.filter((ewb) => liveEwbStatus(ewb) !== 'cancelled').length,
       cancelled: fyEwbs.filter((ewb) => liveEwbStatus(ewb) === 'cancelled').length,
-      expiringSoon: live.filter(({ status, ewb }) => (status === 'active' || status === 'part_b_pending') && Date.parse(ewb.validUntil) - Date.now() < 8 * 3_600_000),
+      expiringSoon: live.filter(({ status, ewb }) => status === 'active' && Date.parse(ewb.validUntil) - Date.now() < 8 * 3_600_000),
     };
   }, [invoices, purchases, ewbs, fy.from, fy.to]);
   const difference = stats.sales - stats.purchases;
@@ -111,15 +145,32 @@ export default function DashboardScreen() {
           onPress={() => registrations.length > 1 && setGstinPicker(true)}
           style={{ flex: 1, gap: 3 }}
           accessibilityRole={registrations.length > 1 ? 'button' : undefined}
-          accessibilityLabel={`Business ${store.business?.name}, GSTIN ${store.activeGstin}${registrations.length > 1 ? '. Tap to switch registration' : ''}`}
+          accessibilityLabel={`Business ${firmName}, GSTIN ${store.activeGstin}${registrations.length > 1 ? '. Tap to switch registration' : ''}`}
         >
-          <TextBlock size={16} weight="bold" numberOfLines={1}>{store.business?.name || 'Your business'}</TextBlock>
+          <TextBlock size={16} weight="bold" numberOfLines={1}>{firmName || 'Your business'}</TextBlock>
           <View style={styles.gstinRow}>
             <TextBlock size={12} color={colors.mutedForeground} style={{ letterSpacing: 0.4 }}>{store.activeGstin || 'GSTIN not added'}</TextBlock>
             {registrations.length > 1 ? <Feather name="chevron-down" size={14} color={colors.mutedForeground} /> : null}
           </View>
         </Pressable>
+        <Pressable
+          onPress={() => setFyPicker(true)}
+          accessibilityRole="button"
+          accessibilityLabel={`Financial year ${fy.label}. Tap to switch year`}
+          testID="dashboard-fy"
+          hitSlop={6}
+          style={({ pressed }) => [styles.fyChip, { backgroundColor: year.isCurrent ? colors.card : colors.warmAccentSoft, borderColor: colors.border, opacity: pressed ? 0.7 : 1 }]}
+        >
+          <TextBlock size={12} weight="semibold">{fy.label}</TextBlock>
+          <Feather name="chevron-down" size={14} color={colors.mutedForeground} />
+        </Pressable>
       </View>
+      {year.isCurrent ? null : (
+        <Pressable onPress={() => year.setStart(year.current)} accessibilityRole="button" testID="dashboard-fy-back">
+          <TextBlock size={12} color={colors.mutedForeground}>Viewing {fy.label} · <TextBlock size={12} weight="semibold" color={colors.primary}>tap to go back to the current year</TextBlock></TextBlock>
+        </Pressable>
+      )}
+      {needsFirm ? <Notice tone="warning" title="Set the firm for this GSTIN" body={`${store.activeGstin} still shows ${firmName}. Fetch this GSTIN's firm name and address from the GST record so sales and purchases print the right firm.`} action="Fetch from GST record" onAction={() => void fetchFirm()} /> : null}
 
       <View style={{ gap: 3 }}>
         <View style={styles.syncRow}>
@@ -161,7 +212,7 @@ export default function DashboardScreen() {
         <View style={styles.heroDecor} />
         <TextBlock size={11} weight="bold" color={colors.heroMuted} style={{ letterSpacing: 1 }}>TOTAL SALES · {fy.label}</TextBlock>
         <TextBlock size={32} weight="bold" color={colors.heroText} style={{ letterSpacing: -1 }} fit>{formatRupees(stats.sales)}</TextBlock>
-        <TextBlock size={12} color={colors.heroMuted}>{formatDate(fy.from)} – {formatDate(today())} · {stats.issuedCount} invoice{stats.issuedCount === 1 ? '' : 's'}{stats.drafts ? ` · ${stats.drafts} draft${stats.drafts === 1 ? '' : 's'} not counted` : ''}</TextBlock>
+        <TextBlock size={12} color={colors.heroMuted}>{formatDate(fy.from)} – {formatDate(fyEnd)} · {stats.issuedCount} invoice{stats.issuedCount === 1 ? '' : 's'}{stats.drafts ? ` · ${stats.drafts} draft${stats.drafts === 1 ? '' : 's'} not counted` : ''}</TextBlock>
         <View style={styles.heroActions}>
           <Pressable onPress={() => router.push('/invoice/new')} style={({ pressed }) => [styles.heroButton, { backgroundColor: colors.warmAccent, opacity: pressed ? 0.85 : 1 }]} accessibilityRole="button" testID="dashboard-new-invoice">
             <Feather name="plus" size={17} color="#1b1206" />
@@ -187,7 +238,7 @@ export default function DashboardScreen() {
 
       <View style={styles.stats}>
         <MoneyCard label="Total invoices" value={String(stats.invoiceCount)} hint={fy.label} onPress={() => router.push({ pathname: '/(tabs)/invoices', params: { from: fy.from, to: fy.to } })} testID="stat-invoices" />
-        <MoneyCard label="Total e-way bills" value={String(stats.ewbCount)} hint={stats.cancelled ? `${fy.label} · ${stats.cancelled} cancelled` : fy.label} onPress={() => router.push({ pathname: '/(tabs)/ewbs', params: { status: 'all' } })} testID="stat-ewbs" />
+        <MoneyCard label="Total e-way bills" value={String(stats.ewbCount)} hint={stats.cancelled ? `${fy.label} · ${stats.cancelled} cancelled` : fy.label} onPress={() => router.push({ pathname: '/(tabs)/ewbs', params: { status: 'all', period: '', from: fy.from, to: fy.to } })} testID="stat-ewbs" />
       </View>
 
       {sandbox ? <Notice title="Sandbox mode" body="E-way bills come from a test provider. Nothing is sent to the government portal — use test data only." tone="warning" /> : null}
@@ -238,6 +289,15 @@ export default function DashboardScreen() {
         options={registrations.map((registration) => ({ value: registration.gstin, label: registration.displayName || registration.gstin, detail: `${registration.gstin} · ${registration.state || 'State not set'}` }))}
         onSelect={(gstin) => void store.setActiveGstin(gstin)}
       />
+      <SelectSheet
+        visible={fyPicker}
+        onClose={() => setFyPicker(false)}
+        title="Financial year"
+        searchable={false}
+        value={String(year.start)}
+        options={year.options.map((option) => ({ value: String(option.start), label: option.label, detail: `${formatDate(option.from)} – ${formatDate(option.to)}${option.start === year.current ? " · current year" : ""}` }))}
+        onSelect={(start) => year.setStart(Number(start))}
+      />
       <SideMenu visible={menuOpen} onClose={() => setMenuOpen(false)} />
     </Page>
   );
@@ -280,6 +340,7 @@ const styles = StyleSheet.create({
   bellBadge: { position: 'absolute', top: -4, right: -4, minWidth: 18, height: 18, borderRadius: 9, borderWidth: 2, paddingHorizontal: 3, alignItems: 'center', justifyContent: 'center' },
   page: { gap: 16 },
   topline: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  fyChip: { flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 6 },
   gstinRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   syncRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   syncDot: { width: 7, height: 7, borderRadius: 4 },

@@ -94,6 +94,20 @@ export function accountBook(entries: Entry[], account: string | string[]) {
   return { rows: rows.reverse(), balance };
 }
 
+export type DateRange = { from: string; to: string };
+
+/**
+ * The book for one period: the balance brought forward from before `range.from`, the
+ * period's rows (newest first, running balance continuing from the opening) and the
+ * closing balance at `range.to`. Later entries are left out.
+ */
+export function accountBookForRange(entries: Entry[], account: string | string[], range: DateRange) {
+  const all = accountBook(entries.filter((entry) => entry.date <= range.to), account);
+  const rows = all.rows.filter((row) => row.entry.date >= range.from);
+  const before = all.rows.find((row) => row.entry.date < range.from);
+  return { opening: before?.balance ?? 0, rows, closing: all.balance };
+}
+
 export type Period = 'month' | 'last' | 'fy' | 'all';
 
 export const PERIODS: { value: Period; label: string }[] = [
@@ -207,13 +221,14 @@ function partyLines(invoices: Invoice[], entries: Entry[]) {
   return map;
 }
 
-/** Every party with its balance: positive = to receive, negative = to pay. */
-export function partySummaries(invoices: Invoice[], entries: Entry[]): PartySummary[] {
-  return [...partyLines(invoices, entries).entries()].map(([key, party]) => ({
+/** Every party with its balance: positive = to receive, negative = to pay. `upTo`: as at the end of that day. */
+export function partySummaries(invoices: Invoice[], entries: Entry[], upTo?: string): PartySummary[] {
+  // A party first dealt with after `upTo` did not exist yet then.
+  return [...partyLines(invoices, entries).entries()].filter(([, party]) => !upTo || party.lines.some((line) => line.date <= upTo)).map(([key, party]) => ({
     key,
     name: party.name,
     gstin: party.gstin,
-    balance: party.lines.reduce((sum, line) => sum + line.debit - line.credit, 0),
+    balance: party.lines.filter((line) => !upTo || line.date <= upTo).reduce((sum, line) => sum + line.debit - line.credit, 0),
     invoices: party.invoices,
     bills: party.bills,
     lastDate: party.lines.reduce((latest, line) => (line.date > latest ? line.date : latest), ''),
@@ -231,6 +246,16 @@ export function partyStatement(invoices: Invoice[], entries: Entry[], key: strin
     return { ...line, balance };
   });
   return { name: party.name, gstin: party.gstin, rows, balance };
+}
+
+/** One party's statement for a period: opening balance b/f (all lines before `range.from`), the period's lines, the closing at `range.to`. */
+export function partyStatementForRange(invoices: Invoice[], entries: Entry[], key: string, range: DateRange) {
+  const statement = partyStatement(invoices, entries, key);
+  if (!statement) return null;
+  const upTo = statement.rows.filter((row) => row.date <= range.to);
+  const before = upTo.filter((row) => row.date < range.from);
+  const opening = before.length ? before[before.length - 1]!.balance : 0;
+  return { name: statement.name, gstin: statement.gstin, opening, rows: upTo.filter((row) => row.date >= range.from), balance: upTo.length ? upTo[upTo.length - 1]!.balance : 0 };
 }
 
 /** What is still unpaid on an invoice or purchase bill after the payments made against it. */

@@ -6,7 +6,9 @@ import { useLoadMore } from '@/hooks/useLoadMore';
 import { useDeleteInvoice } from '@/hooks/useDeleteInvoice';
 import { formatRupees, invoiceTotals, type Invoice } from '@/lib/domain';
 import { invoiceHtml, invoicePdfLabel, printHtml, shareHtmlAsPdf } from '@/lib/documents';
+import { inPeriod } from '@/lib/ledger';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
+import { useFinancialYear } from '@/state/financial-year';
 import { Button, Card, Chip, ChipRow, EmptyState, Heading, IconButton, LoadMore, Page, SearchBar, SectionTitle, SelectSheet, TextBlock, TotalBanner } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import InvoiceCard from '@/components/InvoiceCard';
@@ -18,7 +20,11 @@ export default function PurchasesScreen() {
   const colors = useColors();
   const store = useAppStore();
   const dialog = useDialog();
-  const { purchases } = useScopedRecords();
+  const { purchases: everyPurchase } = useScopedRecords();
+  // Bills of the financial year selected on the dashboard, unless All years is chosen.
+  const fy = useFinancialYear();
+  const [allYears, setAllYears] = useState(false);
+  const purchases = useMemo(() => (allYears ? everyPurchase : everyPurchase.filter((purchase) => inPeriod(purchase.invoiceDate, fy.range))), [everyPurchase, allYears, fy.range]);
   const [search, setSearch] = useState('');
   /** Party (seller) name to show purchases for ('' = every party). */
   const [party, setParty] = useState('');
@@ -82,7 +88,7 @@ export default function PurchasesScreen() {
       <Heading
         eyebrow="My business"
         title="Purchase"
-        subtitle={`${purchases.length} purchase bill${purchases.length === 1 ? '' : 's'}`}
+        subtitle={`${allYears ? 'All years' : fy.range.label} · ${purchases.length} purchase bill${purchases.length === 1 ? '' : 's'}`}
       />
       <TotalBanner
         label="Total purchase"
@@ -92,6 +98,8 @@ export default function PurchasesScreen() {
       />
       <SearchBar value={search} onChangeText={(value) => { setSearch(value); list.reset(); }} placeholder="Bill no., party, GSTIN or date" testID="purchase-search" />
       <ChipRow>
+        <Chip label={fy.range.label} icon="calendar" selected={!allYears} onPress={() => { setAllYears(false); list.reset(); }} />
+        <Chip label="All years" selected={allYears} onPress={() => { setAllYears(true); list.reset(); }} />
         <Chip label={party || 'Filter by party'} icon="users" selected={Boolean(party)} onPress={() => setPartyPicker(true)} />
         {party ? <Chip label="All parties" icon="x" selected={false} onPress={() => setParty('')} /> : null}
       </ChipRow>

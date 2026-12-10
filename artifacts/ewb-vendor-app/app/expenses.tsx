@@ -8,9 +8,10 @@ import { useDialog } from '@/components/Dialog';
 import { BalanceHero, MoneyRow, RowsCard } from '@/components/LedgerUI';
 import { useColors } from '@/hooks/useColors';
 import { useLoadMore } from '@/hooks/useLoadMore';
-import { formatDate, formatInr, today } from '@/lib/domain';
+import { formatDate, formatInr } from '@/lib/domain';
 import { accountLabel, CASH, categoryIcon, EXPENSE_CATEGORIES, gstIncluded, inPeriod, periodRange, PERIODS, scopedEntries, type Entry, type Period } from '@/lib/ledger';
 import { useAppStore } from '@/state/app-store';
+import { useFinancialYear } from '@/state/financial-year';
 
 const PAGE = 30;
 const GST_OPTIONS = [{ value: '0', label: 'No GST' }, { value: '5', label: 'GST 5% included' }, { value: '12', label: 'GST 12% included' }, { value: '18', label: 'GST 18% included' }, { value: '28', label: 'GST 28% included' }];
@@ -35,14 +36,16 @@ export default function ExpensesScreen() {
   const dialog = useDialog();
   const params = useLocalSearchParams<{ edit?: string }>();
   const banks = store.business?.bankAccounts ?? [];
-  const [period, setPeriod] = useState<Period>('all');
+  // 'fy' = the financial year selected on the dashboard.
+  const [period, setPeriod] = useState<Period>('fy');
+  const fy = useFinancialYear();
   const [category, setCategory] = useState('');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const list = useLoadMore(PAGE);
 
   const expenses = useMemo(() => scopedEntries(store.entries, store.activeGstin).filter((entry) => entry.kind === 'expense').sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)), [store.entries, store.activeGstin]);
-  const range = periodRange(period);
+  const range = period === 'fy' ? fy.range : periodRange(period);
   const inRange = expenses.filter((entry) => inPeriod(entry.date, range));
   const shown = category ? inRange.filter((entry) => (entry.category || 'Other') === category) : inRange;
   const total = inRange.reduce((sum, entry) => sum + entry.amountPaise, 0);
@@ -56,7 +59,7 @@ export default function ExpensesScreen() {
   const usedCustom = useMemo(() => [...new Set(expenses.map((entry) => entry.category ?? '').filter((name) => name && !BUILT_IN.has(name) && name !== 'Other'))].slice(0, 12), [expenses]);
   const accounts = [{ value: CASH, label: 'Cash' }, ...banks.map((bank) => ({ value: bank.id, label: accountLabel(bank.id, banks) }))];
 
-  const openNew = () => { setErrors({}); setDraft({ category: '', customCategory: '', amountPaise: 0, date: today(), gstRate: '0', account: CASH, note: '', reference: '' }); };
+  const openNew = () => { setErrors({}); setDraft({ category: '', customCategory: '', amountPaise: 0, date: fy.documentDate, gstRate: '0', account: CASH, note: '', reference: '' }); };
   const openEdit = (entry: Entry) => {
     setErrors({});
     const typed = entry.category && !BUILT_IN.has(entry.category) && entry.category !== 'Other' ? entry.category : '';
@@ -117,7 +120,7 @@ export default function ExpensesScreen() {
       <View style={styles.top}><IconButton icon="arrow-left" accessibilityLabel="Go back" onPress={() => (router.canGoBack() ? router.back() : router.replace('/account'))} /></View>
       <Heading eyebrow="My business" title="Expenses" />
       <BalanceHero label={`Expenses · ${range.label}`} amount={formatInr(total)} detail={`${inRange.length} entr${inRange.length === 1 ? 'y' : 'ies'}${gst ? ` · GST input ${formatInr(gst)}` : ''}`} testID="expense-total" />
-      <ChipRow>{PERIODS.map((item) => <Chip key={item.value} label={item.label} selected={period === item.value} onPress={() => { setPeriod(item.value); setCategory(''); list.reset(); }} />)}</ChipRow>
+      <ChipRow>{PERIODS.map((item) => <Chip key={item.value} label={item.value === 'fy' ? fy.range.label : item.label} selected={period === item.value} onPress={() => { setPeriod(item.value); setCategory(''); list.reset(); }} />)}</ChipRow>
 
       {byCategory.length ? (
         <Card style={{ gap: 8 }}>

@@ -31,6 +31,7 @@ import { useGstinVerify } from '@/hooks/useGstinVerify';
 import { useDeleteInvoice } from '@/hooks/useDeleteInvoice';
 import {
   expectedSupplyType,
+  financialYear,
   formatDate,
   formatInr,
   formatRoundOff,
@@ -53,6 +54,7 @@ import {
   invoiceSeriesProblem,
   isPurchase,
   sameDocumentType,
+  CHALLAN_TYPES,
   DOCUMENT_TYPES,
   nextNumberForSeller,
   releasedInvoiceIds,
@@ -196,7 +198,7 @@ export default function InvoiceEditorScreen() {
   const changeDocumentType = (documentType: string) => {
     if (!invoice) return;
     if (purchase || !invoice.unsaved || numberTyped.current) return patch({ documentType });
-    patch({ documentType, invoiceNumber: nextNumberForSeller(store.invoices.filter((other) => other.id !== invoice.id), invoice.sellerGstin, store.ewbs, documentType) });
+    patch({ documentType, invoiceNumber: nextNumberForSeller(store.invoices.filter((other) => other.id !== invoice.id), invoice.sellerGstin, store.ewbs, documentType, invoice.invoiceDate) });
   };
 
   // A new invoice opened before the invoice list finished syncing has no number yet:
@@ -207,7 +209,7 @@ export default function InvoiceEditorScreen() {
   const keptPdfNumber = useRef('');
   useEffect(() => {
     if (!invoice?.unsaved || purchase || invoice.invoiceNumber.trim() || numberTyped.current) return;
-    const next = nextNumberForSeller(store.invoices.filter((other) => other.id !== invoice.id), invoice.sellerGstin, store.ewbs, invoice.documentType);
+    const next = nextNumberForSeller(store.invoices.filter((other) => other.id !== invoice.id), invoice.sellerGstin, store.ewbs, invoice.documentType, invoice.invoiceDate);
     if (next) setInvoice((current) => (current && current.id === invoice.id && !current.invoiceNumber.trim() ? { ...current, invoiceNumber: next } : current));
   }, [invoice, store.invoices, store.ewbs]);
   // Road distance from Google once both PIN codes are known (dispatch / delivery places when given).
@@ -252,8 +254,12 @@ export default function InvoiceEditorScreen() {
         const expected = expectedSupplyType(next);
         if (expected) next.supplyType = expected;
       }
-      // Any edit to a ready invoice sends it back to draft until reviewed again.
-      if (current.status === 'ready' && !('status' in changes)) next.status = 'draft';
+      // A bill of supply carries no GST: every line (also ones added later from Products) is 0%.
+      if ((next.documentType || '').trim().toLowerCase() === 'bill of supply' && next.lines.some((line) => line.taxRate !== 0)) {
+        next.lines = next.lines.map((line) => (line.taxRate === 0 ? line : { ...line, taxRate: 0 }));
+      }
+      // A saved invoice stays saved while it is corrected (autosave keeps the edit), so it
+      // does not drop out of sales, outstanding and the ledger just because a typo was fixed.
       return next;
     });
   };
@@ -486,6 +492,15 @@ export default function InvoiceEditorScreen() {
     setInvoice(saved);
     latest.current = saved;
     await store.saveInvoice(saved);
+    // Reusing the number of an invoice whose e-way bill was cancelled replaces that invoice:
+    // it goes back to draft, so it no longer counts in sales, outstanding and reports next to this one.
+    if (!purchase) {
+      const number = saved.invoiceNumber.trim().toLowerCase();
+      const replaced = store.invoices.filter((other) => other.id !== saved.id && released.has(other.id) && other.status === 'ready' && !isPurchase(other)
+        && sameDocumentType(other, saved.documentType) && other.sellerGstin.trim().toUpperCase() === saved.sellerGstin.trim().toUpperCase()
+        && other.invoiceNumber.trim().toLowerCase() === number && financialYear(other.invoiceDate).from === financialYear(saved.invoiceDate).from);
+      for (const other of replaced) await store.saveInvoice({ ...other, status: 'draft', updatedAt: new Date().toISOString() });
+    }
     setSaveState('saved');
     await rememberDetails(saved);
     setPreviewing(false);
@@ -664,11 +679,14 @@ export default function InvoiceEditorScreen() {
         {side === 'buyer' ? (
           <>
             <Checkbox checked={showShipTo} onToggle={() => {
-              if (showShipTo) patch({ shipTo: '', shipToState: '', shipToPincode: '' });
+              if (showShipTo) patch({ shipTo: '', shipToState: '', shipToPincode: '', shipToName: '', shipToGstin: '' });
               setShowShipTo(!showShipTo);
             }} label="Ship to a different address" testID="toggle-ship-to" />
             {showShipTo ? (
               <View style={{ gap: 12 }}>
+                {/* Printed on the invoice only; blank prints the buyer's name and GSTIN. */}
+                <Field label="Consignee name" value={invoice.shipToName ?? ''} onChangeText={set('shipToName')} placeholder="Same as buyer" autoCapitalize="words" />
+                <Field label="Consignee GSTIN" value={invoice.shipToGstin ?? ''} onChangeText={(value) => patch({ shipToGstin: value.toUpperCase().replace(/\s/g, '').slice(0, 15) })} placeholder="Same as buyer" autoCapitalize="characters" maxLength={15} />
                 <Field label="Delivery address" value={invoice.shipTo} onChangeText={set('shipTo')} placeholder="Where the goods are delivered" multiline />
                 <View style={styles.row}>
                   <View style={{ flex: 1.4 }}><SelectField label="Delivery state" required value={invoice.shipToState} placeholder="Choose" options={stateOptions} onSelect={set('shipToState')} error={errorFor('shipToState')} /></View>
@@ -693,6 +711,14 @@ export default function InvoiceEditorScreen() {
           <View style={{ flex: 1 }}><DateField label="Date" required value={invoice.invoiceDate} onChange={set('invoiceDate')} error={errorFor('invoiceDate')} testID="invoice-date" /></View>
         </View>
         <SelectField label="Document type" value={invoice.documentType} placeholder="Tax invoice" title="Document type" options={DOCUMENT_TYPES.map((item) => ({ value: item, label: item }))} onSelect={changeDocumentType} testID="document-type" />
+        {!purchase && invoice.documentType === 'Delivery challan' ? (
+          <>
+            <SelectField label="Challan for (e-way bill)" value={invoice.challanType ?? ''} placeholder="Job work, own use, exhibition…" title="Why the goods move" options={CHALLAN_TYPES.map((item) => ({ value: item, label: item }))} onSelect={(challanType) => patch({ challanType })} testID="challan-type" />
+            {invoice.challanType === 'Others' ? <Field label="Describe the movement" value={invoice.challanDesc ?? ''} onChangeText={(challanDesc) => patch({ challanDesc })} placeholder="e.g. Sample goods" maxLength={20} /> : null}
+            {invoice.challanType && ['For own use', 'Exhibition or fairs', 'Line sales', 'Recipient not known'].includes(invoice.challanType) ? <TextBlock size={12} color={colors.mutedForeground}>The goods stay yours: the e-way bill goes to your own GSTIN. Put the place they go to under Ship to.</TextBlock> : null}
+          </>
+        ) : null}
+        {!purchase && ['Credit note', 'Debit note'].includes(invoice.documentType) ? <TextBlock size={12} color={colors.mutedForeground}>The e-way bill portal has no e-way bill for a {invoice.documentType.toLowerCase()}. For goods you send, use a tax invoice, bill of supply or delivery challan.</TextBlock> : null}
         <SelectField label="Place of supply" value={invoice.placeOfSupply} placeholder="Usually the buyer's state" options={stateOptions} onSelect={set('placeOfSupply')} />
         <View style={{ gap: 7 }}>
           <TextBlock size={13} weight="semibold">Supply type</TextBlock>

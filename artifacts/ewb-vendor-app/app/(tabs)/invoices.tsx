@@ -6,8 +6,10 @@ import { useColors } from '@/hooks/useColors';
 import { useLoadMore } from '@/hooks/useLoadMore';
 import { useDeleteInvoice } from '@/hooks/useDeleteInvoice';
 import { formatRupees, invoiceTotals, type Invoice } from '@/lib/domain';
+import { ledgerSign } from '@/lib/ledger';
 import { invoiceHtml, invoicePdfLabel, printHtml, shareHtmlAsPdf } from '@/lib/documents';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
+import { useFinancialYear } from '@/state/financial-year';
 import { Button, Card, Chip, ChipRow, EmptyState, Field, Heading, IconButton, LoadMore, Notice, Page, SearchBar, SectionTitle, SelectSheet, Sheet, TextBlock, TotalBanner } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import InvoiceCard from '@/components/InvoiceCard';
@@ -35,6 +37,7 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
   const [partyPicker, setPartyPicker] = useState(false);
   const [sheet, setSheet] = useState(false);
   const list = useLoadMore(PAGE);
+  const fy = useFinancialYear();
   const deleteInvoice = useDeleteInvoice();
   /** Choosing invoices for bulk e-way bills; null when not choosing. */
   const [picked, setPicked] = useState<Set<string> | null>(null);
@@ -64,6 +67,13 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
     }
   }, [params.period, params.from, params.to]);
 
+  // Without dates asked for, the list opens on the financial year selected on the dashboard (the chip clears it).
+  useEffect(() => {
+    if (params.period || (params.from && params.to)) return;
+    setDateFrom(fy.range.from);
+    setDateTo(fy.range.to);
+  }, [fy.range.from, fy.range.to, params.period, params.from, params.to]);
+
   const issued = useMemo(() => invoices.filter((item) => item.status !== 'draft'), [invoices]);
   const pending = useMemo(() => invoices.filter((item) => item.status === 'ready' && item.ewbRequired !== false).length, [invoices]);
 
@@ -76,7 +86,8 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
       const key = name.toLowerCase();
       const entry = byName.get(key) ?? { name, count: 0, total: 0 };
       entry.count += 1;
-      entry.total += invoiceTotals(invoice).total;
+      // Drafts are not sales yet; credit notes reduce and challans do not count (as on the dashboard).
+      if (invoice.status !== 'draft') entry.total += ledgerSign(invoice) * invoiceTotals(invoice).total;
       byName.set(key, entry);
     }
     return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -135,7 +146,7 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
       {/* Total sales as on the dashboard: drafts are not sales yet. */}
       <TotalBanner
         label="Total sales"
-        amount={formatRupees(issued.reduce((sum, invoice) => sum + invoiceTotals(invoice).total, 0))}
+        amount={formatRupees(issued.reduce((sum, invoice) => sum + ledgerSign(invoice) * invoiceTotals(invoice).total, 0))}
         detail={`${issued.length} invoice${issued.length === 1 ? '' : 's'}${invoices.length > issued.length ? ` · ${invoices.length - issued.length} draft${invoices.length - issued.length === 1 ? '' : 's'} not counted` : ''}`}
         testID="sales-total"
       />
@@ -164,13 +175,13 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
       <ChipRow>
         <Chip label={party || 'Filter by party'} icon="users" selected={Boolean(party)} onPress={() => setPartyPicker(true)} />
         {party ? <Chip label="All parties" icon="x" selected={false} onPress={() => setParty('')} /> : null}
-        {dateFiltered ? <Chip label={`${dateFrom || '…'} → ${dateTo || '…'}`} icon="x" selected={false} onPress={() => { setDateFrom(''); setDateTo(''); }} /> : null}
+        {dateFiltered ? <Chip label={dateFrom === fy.range.from && dateTo === fy.range.to ? fy.range.label : `${dateFrom || '…'} → ${dateTo || '…'}`} icon="x" selected={false} onPress={() => { setDateFrom(''); setDateTo(''); }} /> : null}
       </ChipRow>
       {party ? (
         <Card style={styles.partySummary}>
           <View style={{ flex: 1, gap: 2 }}>
             <TextBlock size={15} weight="bold" numberOfLines={1}>{party}</TextBlock>
-            <TextBlock size={12} color={colors.mutedForeground}>{filtered.length} invoice{filtered.length === 1 ? '' : 's'} · {formatRupees(filtered.reduce((sum, invoice) => sum + invoiceTotals(invoice).total, 0))}</TextBlock>
+            <TextBlock size={12} color={colors.mutedForeground}>{filtered.length} invoice{filtered.length === 1 ? '' : 's'} · {formatRupees(filtered.filter((invoice) => invoice.status !== 'draft').reduce((sum, invoice) => sum + ledgerSign(invoice) * invoiceTotals(invoice).total, 0))}</TextBlock>
           </View>
           <Button title="Change" size="sm" variant="outline" onPress={() => setPartyPicker(true)} />
         </Card>

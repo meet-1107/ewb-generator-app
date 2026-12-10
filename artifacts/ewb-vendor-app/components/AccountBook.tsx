@@ -9,8 +9,9 @@ import { BalanceHero, DateLabel, InOutButtons, MoneyRow, RowsCard } from '@/comp
 import { useColors } from '@/hooks/useColors';
 import { useLoadMore } from '@/hooks/useLoadMore';
 import { formatDate, formatInr, today } from '@/lib/domain';
-import { accountBook, accountLabel, categoryIcon, CASH, inPeriod, periodRange, PERIODS, scopedEntries, type Entry, type Period } from '@/lib/ledger';
+import { accountBook, accountBookForRange, accountLabel, categoryIcon, CASH, periodRange, PERIODS, scopedEntries, type Entry, type Period } from '@/lib/ledger';
 import { useAppStore } from '@/state/app-store';
+import { useFinancialYear } from '@/state/financial-year';
 
 const PAGE = 30;
 
@@ -27,7 +28,9 @@ export default function AccountBook({ mode }: { mode: 'bank' | 'cash' }) {
   // The single account entries are added to: cash, the chosen bank, or (with all banks) the default bank.
   const account = mode === 'cash' ? CASH : bankId || defaultBankId;
   const shownAccounts = mode === 'cash' ? [CASH] : bankId ? [bankId] : banks.map((bank) => bank.id);
-  const [period, setPeriod] = useState<Period>('all');
+  // 'fy' = the financial year selected on the dashboard.
+  const [period, setPeriod] = useState<Period>('fy');
+  const fy = useFinancialYear();
   const [draft, setDraft] = useState<EntryDraft | null>(null);
   const [opening, setOpening] = useState<{ id?: string; createdAt?: string; amountPaise: number; date: string } | null>(null);
   const list = useLoadMore(PAGE);
@@ -36,8 +39,14 @@ export default function AccountBook({ mode }: { mode: 'bank' | 'cash' }) {
   const accountsKey = shownAccounts.join(',');
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const book = useMemo(() => (shownAccounts.length ? accountBook(entries, shownAccounts) : { rows: [], balance: 0 }), [entries, accountsKey]);
-  const range = periodRange(period);
-  const rows = book.rows.filter((row) => inPeriod(row.entry.date, range));
+  const range = period === 'fy' ? fy.range : periodRange(period);
+  const dated = period !== 'all';
+  // A dated period starts from the balance brought forward and ends at its closing balance.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const periodBook = useMemo(() => (shownAccounts.length ? accountBookForRange(entries, shownAccounts, range) : { opening: 0, rows: [], closing: 0 }), [entries, accountsKey, range.from, range.to]);
+  const rows = dated ? periodBook.rows : book.rows;
+  const closing = dated ? periodBook.closing : book.balance;
+  const asOf = range.to < today() ? range.to : today();
   const moneyIn = rows.reduce((sum, row) => sum + Math.max(0, row.effect), 0);
   const moneyOut = rows.reduce((sum, row) => sum + Math.max(0, -row.effect), 0);
   const openingEntry = entries.find((entry) => entry.kind === 'opening' && entry.account === account);
@@ -112,11 +121,11 @@ export default function AccountBook({ mode }: { mode: 'bank' | 'cash' }) {
       <Heading eyebrow="My business" title={mode === 'cash' ? 'Cash entry' : 'Bank entry'} />
       <BalanceHero
         label={mode === 'cash' ? 'Cash in hand' : `${name} · balance`}
-        amount={`${book.balance < 0 ? '−' : ''}${formatInr(Math.abs(book.balance))}`}
-        detail={`As on ${formatDate(today())}`}
+        amount={`${closing < 0 ? '−' : ''}${formatInr(Math.abs(closing))}`}
+        detail={`As on ${formatDate(dated ? asOf : today())}`}
         split={[{ label: `In · ${range.label}`, value: `+${formatInr(moneyIn)}` }, { label: `Out · ${range.label}`, value: `−${formatInr(moneyOut)}` }]}
         action={openingEntry || allBanks ? undefined : 'Set opening'}
-        onAction={() => setOpening({ amountPaise: 0, date: `${periodRange('fy').from}` })}
+        onAction={() => setOpening({ amountPaise: 0, date: fy.range.from })}
         testID={`${mode}-balance`}
       />
       {mode === 'bank' ? (
@@ -126,7 +135,7 @@ export default function AccountBook({ mode }: { mode: 'bank' | 'cash' }) {
           <Chip label="Add bank" icon="plus" selected={false} onPress={() => router.push({ pathname: '/bank-details', params: { add: '1', back: '1' } })} />
         </ChipRow>
       ) : null}
-      <ChipRow>{PERIODS.map((item) => <Chip key={item.value} label={item.label} selected={period === item.value} onPress={() => { setPeriod(item.value); list.reset(); }} />)}</ChipRow>
+      <ChipRow>{PERIODS.map((item) => <Chip key={item.value} label={item.value === 'fy' ? fy.range.label : item.label} selected={period === item.value} onPress={() => { setPeriod(item.value); list.reset(); }} />)}</ChipRow>
       <InOutButtons
         inLabel={mode === 'cash' ? 'Cash in' : 'Money in'}
         outLabel={mode === 'cash' ? 'Cash out' : 'Money out'}
@@ -136,6 +145,12 @@ export default function AccountBook({ mode }: { mode: 'bank' | 'cash' }) {
         onOut={() => setDraft(newDraft(account, 'payment'))}
         testID={mode}
       />
+      {dated ? (
+        <RowsCard>
+          <MoneyRow icon="flag" tone="neutral" title="Opening balance b/f" detail={`${formatDate(range.from)} · brought forward from the previous ${period === 'fy' ? 'year' : 'period'}`} amount={`${periodBook.opening < 0 ? '−' : ''}${formatInr(Math.abs(periodBook.opening))}`} />
+          <MoneyRow icon="check" tone="neutral" title={`Closing balance · ${range.label}`} detail={`As on ${formatDate(asOf)}`} amount={`${closing < 0 ? '−' : ''}${formatInr(Math.abs(closing))}`} />
+        </RowsCard>
+      ) : null}
       {groups.length ? (
         <View style={{ gap: 8 }}>
           {groups.map((group) => (

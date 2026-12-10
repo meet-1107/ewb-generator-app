@@ -19,7 +19,8 @@ import {
   type Invoice,
 } from '@/lib/domain';
 import { code128Svg } from '@/lib/code128';
-import { ewbSheet, qrPath } from '@/lib/ewb-sheet';
+import { ewbSheet, nicDate, nicDateTime, qrPath } from '@/lib/ewb-sheet';
+import type { CewbRecord } from '@/lib/api';
 
 const esc = (value: string | number | undefined) =>
   String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
@@ -40,7 +41,7 @@ const baseCss = (accent: string, compact: boolean) => `
   .num { text-align: right; white-space: nowrap; }
   .totals td { border: none; padding: 4px 8px; }
   .grand td { font-size: ${compact ? 13 : 15}px; font-weight: 700; border-top: 2px solid ${accent}; padding-top: 8px; }
-  .head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 3px solid ${accent}; padding-bottom: 14px; margin-bottom: 16px; }
+  .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; border-bottom: 3px solid ${accent}; padding-bottom: 14px; margin-bottom: 16px; }
   .badge { display: inline-block; padding: 3px 8px; border-radius: 99px; background: ${accent}1a; color: ${accent}; font-weight: 700; font-size: 10px; letter-spacing: .6px; }
   .foot { margin-top: 26px; display: flex; justify-content: space-between; align-items: flex-end; }
   .watermark { position: fixed; top: 40%; left: 0; right: 0; text-align: center; font-size: 46px; font-weight: 800; color: rgba(184,63,50,.12); transform: rotate(-24deg); pointer-events: none; }
@@ -84,8 +85,17 @@ export function invoiceHtml(invoice: Invoice, signature?: Signature) {
       group.tax += lineTax(line);
       groups.set(key, group);
     }
+    // The totals box halves the whole tax once; halving each group would drift by a paisa.
+    // The last group takes the rounding remainder so the CGST column adds up to totals.cgst.
+    const entries = [...groups.entries()];
+    let cgstSoFar = 0;
+    const cgstOf = entries.map(([, group], index) => {
+      const cgst = index === entries.length - 1 ? totals.cgst - cgstSoFar : Math.round(group.tax / 2);
+      cgstSoFar += cgst;
+      return cgst;
+    });
     return `<table><tr><th>HSN/SAC</th><th class="num">Taxable</th><th class="num">Rate</th>${invoice.supplyType === 'intra' ? '<th class="num">CGST</th><th class="num">SGST</th>' : '<th class="num">IGST</th>'}<th class="num">Total tax</th></tr>
-      ${[...groups.entries()].map(([key, group]) => `<tr><td>${esc(key.split('@')[0])}</td><td class="num">${formatInr(group.taxable)}</td><td class="num">${group.rate}%</td>${invoice.supplyType === 'intra' ? `<td class="num">${formatInr(Math.round(group.tax / 2))}</td><td class="num">${formatInr(group.tax - Math.round(group.tax / 2))}</td>` : `<td class="num">${formatInr(group.tax)}</td>`}<td class="num">${formatInr(group.tax)}</td></tr>`).join('')}</table>`;
+      ${entries.map(([key, group], index) => `<tr><td>${esc(key.split('@')[0])}</td><td class="num">${formatInr(group.taxable)}</td><td class="num">${group.rate}%</td>${invoice.supplyType === 'intra' ? `<td class="num">${formatInr(cgstOf[index]!)}</td><td class="num">${formatInr(group.tax - cgstOf[index]!)}</td>` : `<td class="num">${formatInr(group.tax)}</td>`}<td class="num">${formatInr(group.tax)}</td></tr>`).join('')}</table>`;
   })();
 
   const bank = invoice.bank ? `<div class="label" style="margin-top:10px">Bank details</div>
@@ -98,16 +108,17 @@ export function invoiceHtml(invoice: Invoice, signature?: Signature) {
   // One copy of the invoice, marked for the recipient at the top.
   const copy = (label: string) => `<div class="copy">
   <div class="head"><div><h1 class="${minimal ? '' : 'accent'}">${esc(invoice.sellerName)}</h1>
-    <div class="muted">${esc(invoice.sellerAddress)}</div><div class="muted">${esc(invoice.sellerState)} ${esc(invoice.sellerPincode)} · GSTIN ${esc(invoice.sellerGstin)}</div>
+    <div class="muted">${esc(invoice.sellerAddress)}</div><div class="muted">${esc(invoice.sellerState)} ${esc(invoice.sellerPincode)}${invoice.sellerGstin.trim() ? ` · GSTIN ${esc(invoice.sellerGstin)}` : ''}</div>
     ${hasDispatch(invoice) ? `<div class="muted">Dispatch from: ${esc(invoice.dispatchFrom || invoice.sellerAddress)}, ${esc(invoice.dispatchState)} ${esc(invoice.dispatchPincode)}</div>` : ''}</div>
-    <div style="text-align:right"><div class="copy-label">${label}</div><span class="badge">${esc(invoice.documentType.toUpperCase())}</span>
+    <div style="text-align:right;flex-shrink:0"><div class="copy-label">${label}</div><span class="badge">${esc(invoice.documentType.toUpperCase())}</span>
     <div style="margin-top:8px;font-size:14px"><span class="muted" style="font-size:10px">${numberLabel(invoice)} </span><strong>${esc(invoice.invoiceNumber || 'Draft')}</strong></div>
     <div class="muted">${formatDate(invoice.invoiceDate)}</div></div></div>
   ${template.id === 'dispatch' ? transport : ''}
   <div class="row" style="margin-top:${template.id === 'dispatch' ? 12 : 0}px">
     ${party(service ? 'Client' : 'Bill to', invoice.buyerName, invoice.buyerGstin, invoice.buyerAddress, invoice.buyerState, invoice.buyerPincode)}
     ${minimal ? '' : hasShipTo(invoice)
-      ? party('Ship to', invoice.buyerName, invoice.buyerGstin, invoice.shipTo || invoice.buyerAddress, invoice.shipToState, invoice.shipToPincode)
+      // The consignee may be someone else than the buyer; blank falls back to the buyer.
+      ? party('Ship to', invoice.shipToName?.trim() || invoice.buyerName, invoice.shipToGstin?.trim() || invoice.buyerGstin, invoice.shipTo || invoice.buyerAddress, invoice.shipToState, invoice.shipToPincode)
       : party('Ship to', invoice.buyerName, invoice.buyerGstin, invoice.buyerAddress, invoice.buyerState, invoice.buyerPincode)}
   </div>
   <div class="muted" style="margin-top:8px">Place of supply: <strong>${esc(invoice.placeOfSupply || invoice.buyerState)}</strong> · ${invoice.supplyType === 'intra' ? 'Intra-state (CGST + SGST)' : 'Inter-state (IGST)'}</div>
@@ -130,7 +141,7 @@ export function invoiceHtml(invoice: Invoice, signature?: Signature) {
 
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(invoice.invoiceNumber || 'Invoice')}</title><style>${baseCss(accent, compact)}
   .copy + .copy { break-before: page; page-break-before: always; }
-  .copy-label { font-size: 10px; font-weight: 700; letter-spacing: 1px; color: #5f6a63; margin-bottom: 6px; }
+  .copy-label { font-size: 10px; font-weight: 700; letter-spacing: 1px; color: #5f6a63; margin-bottom: 6px; white-space: nowrap; }
   </style></head><body>
   ${copy('ORIGINAL FOR RECIPIENT')}
   </body></html>`;
@@ -181,6 +192,72 @@ export function ewbHtml(ewb: EwbRecord, sandbox: boolean, invoice?: Invoice | nu
   </div>
   <div class="barcode">${code128Svg(ewb.ewbNumber)}<div>${esc(ewb.ewbNumber)}</div></div>
   <div class="note">Note*: If any discrepancy in information please try after sometimes. Printed from E-Way Easy; the e-way bill portal (ewaybillgst.gov.in) is the authoritative record.</div>
+  </body></html>`;
+}
+
+/**
+ * The consolidated e-way bill (EWB-02) as the portal prints it: the trip (vehicle or
+ * transport document, starting point) and every e-way bill it carries. `bills` are the
+ * workspace's own records; bills entered by number only show their number.
+ */
+export function cewbHtml(cewb: CewbRecord, bills: EwbRecord[], sandbox: boolean, generatorName = '') {
+  const byNumber = new Map(bills.map((bill) => [bill.ewbNumber, bill]));
+  const rows = cewb.ewbNumbers.map((number) => ({ number, bill: byNumber.get(number) }));
+  const known = rows.filter((row) => row.bill);
+  const totalValue = known.reduce((sum, row) => sum + row.bill!.totals.total, 0);
+  const road = (cewb.transMode || 'Road') === 'Road';
+  const generator = [cewb.gstin ?? known[0]?.bill?.sellerGstin ?? '', generatorName || known[0]?.bill?.sellerName || ''].filter(Boolean).join(' - ');
+  const qr = qrPath(`${cewb.cewbNumber}/${cewb.gstin ?? ''}/${nicDateTime(cewb.generatedAt, true)}`);
+  const header: [string, string][] = [
+    ['Consolidated E-Way Bill No:', cewb.cewbNumber.replace(/(\d{4})(?=\d)/g, '$1 ')],
+    ['Consolidated E-Way Bill Date:', nicDateTime(cewb.generatedAt)],
+    ['Generated By:', generator],
+    ['Mode:', cewb.transMode || 'Road'],
+    road ? ['Vehicle No.:', cewb.vehicleNumber] : ['Trans Doc No. & Date:', [cewb.transDocNo, cewb.transDocDate ? nicDate(cewb.transDocDate) : ''].filter(Boolean).join(' & ')],
+    ['From:', `${cewb.fromPlace}, ${cewb.fromState.toUpperCase()}`],
+    ['No. of E-Way Bills:', String(rows.length)],
+    ...(known.length ? [['Value of Goods (known bills):', formatInr(totalValue)] as [string, string]] : []),
+  ];
+  const place = (bill: EwbRecord) => (bill.delivery ? `${bill.delivery.place}, ${bill.delivery.state.toUpperCase()}-${bill.delivery.pincode}` : bill.toState.toUpperCase());
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Consolidated e-Way Bill ${esc(cewb.cewbNumber)}</title><style>
+  * { box-sizing: border-box; }
+  @page { margin: 12mm; }
+  body { font-family: 'Open Sans', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #000; margin: 0; font-size: 11px; }
+  table { width: 100%; border-collapse: collapse; }
+  .sheet { border: 1px solid #999; }
+  .title { text-align: center; padding: 8px 0 10px; border-bottom: 1px solid #999; }
+  .title h1 { font-size: 20px; margin: 0 0 6px; font-weight: 700; }
+  .main td { border: 1px solid #999; padding: 9px 6px; vertical-align: middle; }
+  .main td.l { width: 37%; }
+  .main td.v { font-weight: 700; }
+  .main td.big { font-size: 15px; }
+  .section td { font-weight: 700; padding: 9px 6px; border: 1px solid #999; }
+  .bills { margin: 6px; width: calc(100% - 12px); }
+  .bills th, .bills td { border: 1px solid #999; padding: 6px 4px; text-align: left; font-size: 9.5px; vertical-align: top; }
+  .bills th { font-weight: 700; }
+  .bills td.num { text-align: right; white-space: nowrap; }
+  .barcode { text-align: center; padding: 10px 0 6px; border: 1px solid #999; border-top: 0; font-size: 9px; }
+  .note { border: 1px solid #999; border-top: 0; padding: 8px 6px; font-size: 9px; }
+  .sandbox { position: fixed; top: 45%; left: 0; right: 0; text-align: center; font-size: 34px; font-weight: 800; color: rgba(190,30,30,.15); transform: rotate(-24deg); }
+  </style></head><body>
+  ${sandbox ? '<div class="sandbox">TEST BILL — NOT VALID FOR TRANSPORT</div>' : ''}
+  <div class="sheet">
+    <div class="title"><h1>Consolidated e-Way Bill</h1>
+      <svg xmlns="http://www.w3.org/2000/svg" width="110" height="110" viewBox="-2 -2 ${qr.size + 4} ${qr.size + 4}" shape-rendering="crispEdges"><rect x="-2" y="-2" width="${qr.size + 4}" height="${qr.size + 4}" fill="#fff"/><path d="${qr.d}" fill="#000"/></svg>
+    </div>
+    <table class="main">
+      ${header.map(([label, value], index) => `<tr><td class="l">${esc(label)}</td><td class="v${index === 0 ? ' big' : ''}">${esc(value)}</td></tr>`).join('')}
+      <tr class="section"><td colspan="2">E-Way Bill Details</td></tr>
+      <tr><td colspan="2" style="padding:0;border:1px solid #999">
+        <table class="bills"><tr><th>#</th><th>EWB No.</th><th>EWB Date</th><th>Valid Until</th><th>Doc No. &amp; Date</th><th>From (Supplier)</th><th>To (Recipient)</th><th>Place of Delivery</th><th class="num">Value</th></tr>
+        ${rows.map(({ number, bill }, index) => bill
+          ? `<tr><td>${index + 1}</td><td><strong>${esc(number)}</strong></td><td>${esc(nicDate(bill.generatedAt))}</td><td>${esc(nicDate(bill.validUntil))}</td><td>${esc(bill.invoiceNumber)}<br/>${esc(nicDate(bill.invoiceDate))}</td><td>${esc(bill.sellerGstin)}<br/>${esc(bill.sellerName)}</td><td>${esc(bill.buyerGstin || 'URP')}<br/>${esc(bill.buyerName)}</td><td>${esc(place(bill))}</td><td class="num">${esc(formatInr(bill.totals.total))}</td></tr>`
+          : `<tr><td>${index + 1}</td><td><strong>${esc(number)}</strong></td><td colspan="7" style="color:#555">Details as on the e-way bill portal</td></tr>`).join('')}
+        </table></td></tr>
+    </table>
+  </div>
+  <div class="barcode">${code128Svg(cewb.cewbNumber)}<div>${esc(cewb.cewbNumber)}</div></div>
+  <div class="note">Note*: Carry this consolidated e-way bill with the vehicle. Printed from E-Way Easy; the e-way bill portal (ewaybillgst.gov.in) is the authoritative record.</div>
   </body></html>`;
 }
 

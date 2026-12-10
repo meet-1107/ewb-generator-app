@@ -1,7 +1,7 @@
 import { PermissionsAndroid, Platform } from 'react-native';
 import type * as RNFirebaseMessaging from '@react-native-firebase/messaging';
 import { api } from '@/lib/api';
-import type { PushClient, PushData } from '@/lib/push-types';
+import { NOTICE_ROUTES, type NoticeRoute, type PushClient, type PushData } from '@/lib/push-types';
 
 /**
  * Android / iOS push with Firebase Cloud Messaging. The server sends a
@@ -24,7 +24,7 @@ function load(): PushClient | null {
   const data = (message: { data?: Record<string, unknown> } | null | undefined): PushData | null => {
     const raw = message?.data;
     if (!raw || typeof raw.route !== 'string') return null;
-    return { route: raw.route === 'ewb' || raw.route === 'support' ? raw.route : 'wallet', targetId: typeof raw.targetId === 'string' && raw.targetId ? raw.targetId : undefined, noticeId: typeof raw.noticeId === 'string' ? raw.noticeId : undefined };
+    return { route: NOTICE_ROUTES.includes(raw.route as NoticeRoute) ? (raw.route as NoticeRoute) : 'wallet', targetId: typeof raw.targetId === 'string' && raw.targetId ? raw.targetId : undefined, noticeId: typeof raw.noticeId === 'string' ? raw.noticeId : undefined };
   };
 
   let saved = '';

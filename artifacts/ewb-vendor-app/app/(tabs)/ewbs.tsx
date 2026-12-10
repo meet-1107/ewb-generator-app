@@ -5,7 +5,8 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useLoadMore } from '@/hooks/useLoadMore';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
-import { ewbStatusMeta, formatDate, formatInr, liveEwbStatus, relativeTime, type EwbRecord } from '@/lib/domain';
+import { ewbStatusMeta, formatDate, formatInr, istDate, liveEwbStatus, relativeTime, type EwbRecord } from '@/lib/domain';
+import { effectiveEnd, effectiveEndIso } from '@/lib/ewb-status';
 import { Button, Card, Chip, ChipRow, EmptyState, Field, Heading, LoadMore, Notice, Page, SearchBar, SectionTitle, SelectSheet, Sheet, Skeleton, StatusPill, TextBlock } from '@/components/AppUI';
 import { ActionCard, ActionGrid } from '@/components/ActionCard';
 import { AccountButton } from '@/components/Brand';
@@ -29,13 +30,15 @@ function needsCheck(ewb: EwbRecord) {
 
 export default function EwbRegisterScreen() {
   const colors = useColors();
-  const params = useLocalSearchParams<{ status?: string; period?: string }>();
+  const params = useLocalSearchParams<{ status?: string; period?: string; from?: string; to?: string }>();
   const store = useAppStore();
   const dialog = useDialog();
   const { ewbs } = useScopedRecords();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [period, setPeriod] = useState('');
+  // Optional IST date range (YYYY-MM-DD, inclusive), e.g. the financial year opened from Home.
+  const [range, setRange] = useState<{ from: string; to: string } | null>(null);
   const [transporter, setTransporter] = useState('');
   const [sheet, setSheet] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -48,7 +51,9 @@ export default function EwbRegisterScreen() {
   useEffect(() => {
     if (params.status && tabs.some((tab) => tab.value === params.status)) setFilter(params.status as Filter);
     setPeriod(params.period && /^\d{4}-\d{2}$/.test(params.period) ? params.period : '');
-  }, [params.status, params.period]);
+    const day = /^\d{4}-\d{2}-\d{2}$/;
+    setRange(params.from && params.to && day.test(params.from) && day.test(params.to) ? { from: params.from, to: params.to } : null);
+  }, [params.status, params.period, params.from, params.to]);
 
   const counts = useMemo(() => {
     const result: Record<Filter, number> = { all: ewbs.length, active: 0, expired: 0, cancelled: 0, check: 0 };
@@ -70,12 +75,17 @@ export default function EwbRegisterScreen() {
       if (filter === 'expired' && status !== 'expired') return false;
       if (filter === 'cancelled' && status !== 'cancelled') return false;
       if (filter === 'check' && !needsCheck(ewb)) return false;
-      if (period && !ewb.generatedAt.startsWith(period)) return false;
+      if (period || range) {
+        // Compare on the IST calendar day: a UTC timestamp puts 00:00–05:29 IST bills in the previous day/month.
+        const day = istDate(ewb.generatedAt);
+        if (period && !day.startsWith(period)) return false;
+        if (range && (day < range.from || day > range.to)) return false;
+      }
       if (transporter && !ewb.transport.transporterName.toLowerCase().includes(transporter.toLowerCase())) return false;
       if (!clean) return true;
       return [ewb.ewbNumber, ewb.invoiceNumber, ewb.buyerName, ewb.buyerGstin, ewb.transport.vehicleNumber].some((value) => value.toLowerCase().replace(/\s/g, '').includes(clean));
     });
-  }, [ewbs, filter, period, query, transporter]);
+  }, [ewbs, filter, period, range, query, transporter]);
 
   const refresh = async () => {
     setRefreshing(true);
@@ -95,9 +105,9 @@ export default function EwbRegisterScreen() {
       <Heading eyebrow="Movement" title="E-way bills" subtitle={store.ewbsFetchedAt ? `${ewbs.length} bills · updated ${relativeTime(store.ewbsFetchedAt)}` : 'Bills confirmed by your provider appear here.'} right={<AccountButton />} />
       <ActionGrid>
         <ActionCard icon="plus-circle" title="New e-way bill" detail={`From an invoice · ${credits.costs.generate} credits`} onPress={() => router.push({ pathname: '/(tabs)/invoices', params: { for: 'ewb' } })} testID="quick-new" />
-        <ActionCard icon="truck" title="Part-B" detail={`Update vehicle · ${credits.costs.part_b} credits`} disabled={!partBBills.length} onPress={() => setPicker('part_b')} testID="quick-partb" />
-        <ActionCard icon="layers" title="Consolidate" detail={`Several bills, one vehicle · ${credits.costs.consolidate} credits`} disabled={!partBBills.length} onPress={() => router.push('/ewb/consolidate')} testID="open-consolidate" />
-        <ActionCard icon="x-octagon" title="Cancel" danger detail={`Within 24 h · ${credits.costs.cancel} credits`} disabled={!cancellable.length} onPress={() => setPicker('cancel')} testID="quick-cancel" />
+        <ActionCard icon="truck" title="Part-B" detail={partBBills.length ? `Update vehicle · ${credits.costs.part_b} credits` : "No active bill right now"} disabled={!partBBills.length} onPress={() => setPicker('part_b')} testID="quick-partb" />
+        <ActionCard icon="layers" title="Consolidate" detail={partBBills.length ? `Several bills, one vehicle · ${credits.costs.consolidate} credits` : `Add bills by number · ${credits.costs.consolidate} credits`} onPress={() => router.push('/ewb/consolidate')} testID="open-consolidate" />
+        <ActionCard icon="x-octagon" title="Cancel" danger detail={cancellable.length ? `Within 24 h · ${credits.costs.cancel} credits` : "No bill made in the last 24 h"} disabled={!cancellable.length} onPress={() => setPicker('cancel')} testID="quick-cancel" />
       </ActionGrid>
       <SelectSheet
         visible={picker !== null}
@@ -114,11 +124,12 @@ export default function EwbRegisterScreen() {
         value={query}
         onChangeText={(value) => { setQuery(value); list.reset(); }}
         placeholder="EWB, invoice, buyer or vehicle"
-        right={<Pressable onPress={() => setSheet(true)} hitSlop={10} style={{ paddingLeft: 6 }} accessibilityRole="button" accessibilityLabel="More filters"><Feather name="sliders" size={18} color={period || transporter ? colors.primary : colors.mutedForeground} /></Pressable>}
+        right={<Pressable onPress={() => setSheet(true)} hitSlop={10} style={{ paddingLeft: 6 }} accessibilityRole="button" accessibilityLabel="More filters"><Feather name="sliders" size={18} color={period || range || transporter ? colors.primary : colors.mutedForeground} /></Pressable>}
       />
       <ChipRow>
         {tabs.map((tab) => <Chip key={tab.value} label={tab.label} count={counts[tab.value]} selected={filter === tab.value} onPress={() => { setFilter(tab.value); list.reset(); }} />)}
         {period ? <Chip label={`Month ${period}`} icon="x" selected={false} onPress={() => setPeriod('')} /> : null}
+        {range ? <Chip label={`${formatDate(range.from)} – ${formatDate(range.to)}`} icon="x" selected={false} onPress={() => setRange(null)} /> : null}
       </ChipRow>
 
       <SectionTitle title={filter === 'all' && !query ? 'All bills' : 'Matching bills'} count={filtered.length} />
@@ -141,7 +152,7 @@ export default function EwbRegisterScreen() {
       )}
 
       <Sheet visible={sheet} onClose={() => setSheet(false)} title="Filter e-way bills" footer={<View style={{ flexDirection: 'row', gap: 10 }}>
-        <Button title="Clear" variant="outline" onPress={() => { setPeriod(''); setTransporter(''); }} style={{ flex: 1 }} />
+        <Button title="Clear" variant="outline" onPress={() => { setPeriod(''); setRange(null); setTransporter(''); }} style={{ flex: 1 }} />
         <Button title="Apply" onPress={() => setSheet(false)} style={{ flex: 1 }} />
       </View>}>
         <View style={{ paddingHorizontal: 18, gap: 12 }}>
@@ -158,8 +169,10 @@ function EwbRow({ ewb }: { ewb: EwbRecord }) {
   const colors = useColors();
   const status = liveEwbStatus(ewb);
   const meta = ewbStatusMeta(status);
-  const expiresIn = Date.parse(ewb.validUntil) - Date.now();
-  const soon = (status === 'active' || status === 'part_b_pending') && expiresIn < 8 * 3_600_000;
+  // A Part-A-only bill has no running validity yet: show the Part-B deadline instead of the provider's validUntil.
+  const waiting = status === 'part_b_pending';
+  const expiresIn = effectiveEnd(ewb) - Date.now();
+  const soon = (status === 'active' || waiting) && expiresIn < 8 * 3_600_000;
   return (
     <Card onPress={() => router.push(`/ewb/${ewb.id}`)} style={styles.row} accessibilityLabel={`E-way bill ${ewb.ewbNumber} for ${ewb.buyerName}, ${meta.label}`}>
       <View style={styles.rowTop}>
@@ -171,7 +184,7 @@ function EwbRow({ ewb }: { ewb: EwbRecord }) {
       </View>
       <View style={[styles.rowMeta, { borderTopColor: colors.border }]}>
         <Meta icon="calendar" label="Generated" value={formatDate(ewb.generatedAt)} />
-        <Meta icon="clock" label={status === 'expired' ? 'Expired' : 'Valid until'} value={formatDate(ewb.validUntil, true)} danger={soon} />
+        <Meta icon="clock" label={status === 'expired' ? 'Expired' : waiting ? 'Add vehicle by' : 'Valid until'} value={formatDate(effectiveEndIso(ewb), true)} danger={soon} />
         <Meta icon="truck" label="Vehicle" value={ewb.transport.vehicleNumber || 'By transporter'} />
       </View>
       <View style={styles.rowFoot}>

@@ -1,4 +1,5 @@
 import { formatDate, formatInr, invoiceTotals, isPurchase, sameDocumentType, type Business, type EwbRecord, type Invoice } from '@/lib/domain';
+import { ledgerSign } from '@/lib/ledger';
 
 /**
  * What a report covers: the dates (YYYY-MM-DD, inclusive), one party or all, one
@@ -28,13 +29,15 @@ export function reportEwbs(ewbs: EwbRecord[], filter: ReportFilter) {
 
 export function salesSummary(invoices: Invoice[]) {
   const sum = { count: invoices.length, taxable: 0, cgst: 0, sgst: 0, igst: 0, total: 0 };
+  // Credit notes reduce the totals; delivery challans are not sales (as on the dashboard and ledger).
   for (const invoice of invoices) {
     const totals = invoiceTotals(invoice);
-    sum.taxable += totals.taxable;
-    sum.cgst += totals.cgst;
-    sum.sgst += totals.sgst;
-    sum.igst += totals.igst;
-    sum.total += totals.total;
+    const sign = ledgerSign(invoice);
+    sum.taxable += sign * totals.taxable;
+    sum.cgst += sign * totals.cgst;
+    sum.sgst += sign * totals.sgst;
+    sum.igst += sign * totals.igst;
+    sum.total += sign * totals.total;
   }
   return sum;
 }
@@ -43,10 +46,12 @@ export function salesSummary(invoices: Invoice[]) {
 function rateSummary(invoices: Invoice[]) {
   const byRate = new Map<number, { taxable: number; tax: number }>();
   for (const invoice of invoices) {
+    const sign = ledgerSign(invoice);
+    if (!sign) continue;
     for (const line of invoice.lines) {
       const entry = byRate.get(line.taxRate) ?? { taxable: 0, tax: 0 };
-      entry.taxable += line.taxablePaise;
-      entry.tax += Math.round((line.taxablePaise * line.taxRate) / 100);
+      entry.taxable += sign * line.taxablePaise;
+      entry.tax += sign * Math.round((line.taxablePaise * line.taxRate) / 100);
       byRate.set(line.taxRate, entry);
     }
   }
@@ -60,9 +65,10 @@ function partySummary(invoices: Invoice[]) {
     const key = party.name.trim().toLowerCase() || '—';
     const totals = invoiceTotals(invoice);
     const entry = byParty.get(key) ?? { name: party.name.trim() || '—', gstin: party.gstin, count: 0, taxable: 0, total: 0 };
+    const sign = ledgerSign(invoice);
     entry.count += 1;
-    entry.taxable += totals.taxable;
-    entry.total += totals.total;
+    entry.taxable += sign * totals.taxable;
+    entry.total += sign * totals.total;
     byParty.set(key, entry);
   }
   return [...byParty.values()].sort((a, b) => b.total - a.total);

@@ -135,14 +135,14 @@ export type WalletEntry = {
   ewbNumber?: string;
   note?: string;
 };
-export type WalletPricing = { creditPricePaise: number; packs: number[]; min: number; max: number; payments: 'razorpay' | 'sandbox' | 'off' };
+export type WalletPricing = { creditPricePaise: number; packs: number[]; min: number; max: number; payments: 'razorpay' | 'sandbox' | 'off'; /** Pay by UPI to this ID (QR in the app); null when not offered. */ upi?: { id: string; name: string } | null; /** Credit packs sold through Google Play Billing (Android); null when off. */ playBilling?: { products: { id: string; credits: number }[] } | null };
 /** A month (YYYY-MM, India time) with wallet activity: entries, credits added and used. */
 export type WalletMonth = { month: string; count: number; added: number; used: number };
 export type WalletSummary = { balance: number; costs: CreditCosts; counts: Record<WalletAction, number>; creditsUsed: number; ledger: WalletEntry[]; ledgerMore?: boolean; historyMonths?: WalletMonth[]; pricing?: WalletPricing; /** Free trial credits still to come (after the first portal login is saved). */ welcomeCredits?: number; /** New GSTIN lookups free for this account, and how many are used. */ gstLookups?: { free: number; used: number } };
-export type CreditPurchase = { id: string; provider: 'razorpay' | 'sandbox'; credits: number; amountPaise: number; status: 'created' | 'paid' | 'expired' | 'cancelled'; shortUrl?: string; createdAt: string; paidAt?: string; paymentId?: string; invoiceNumber?: string };
+export type CreditPurchase = { id: string; provider: 'razorpay' | 'sandbox' | 'upi' | 'play'; credits: number; amountPaise: number; status: 'created' | 'paid' | 'expired' | 'cancelled'; shortUrl?: string; createdAt: string; paidAt?: string; paymentId?: string; invoiceNumber?: string; /** 12-digit UPI reference the user sent for a UPI payment. */ utr?: string };
 /** Invoice for a credit purchase, numbered per financial year (EWE/2026-27/0001). */
 export type BillingInvoice = {
-  number: string; purchaseId: string; issuedAt: string; paidAt: string; paymentId: string | null; provider: 'razorpay' | 'sandbox';
+  number: string; purchaseId: string; issuedAt: string; paidAt: string; paymentId: string | null; provider: 'razorpay' | 'sandbox' | 'upi' | 'play';
   credits: number; amountPaise: number; ratePaise: number;
   buyer: { name: string; gstin: string; address: string; state: string; pincode: string; email: string; phone: string };
   emailedTo?: string; emailedAt?: string;
@@ -153,13 +153,18 @@ export type CewbRecord = {
   provider: string;
   ewbIds: string[];
   ewbNumbers: string[];
+  otherEwbNumbers?: string[];
+  gstin?: string;
   vehicleNumber: string;
   fromPlace: string;
   fromState: string;
   transMode: string;
+  transDocNo?: string;
+  transDocDate?: string;
   generatedAt: string;
 };
-export type EwbCredential = { gstin: string; username: string; updatedAt: string };
+/** `status`: what the portal last said (verified / saved unchecked / refused by a bill); null on older logins. */
+export type EwbCredential = { gstin: string; username: string; updatedAt: string; status?: 'verified' | 'unchecked' | 'refused' | null; verifiedAt?: string | null };
 type Movement = { fromPlace?: string; fromState?: string };
 export type ProviderIssue = { field: string; section: 'seller' | 'buyer' | 'invoice' | 'items' | 'transport'; message: string };
 export type Plan = { id: string; name: string; pricePaise: number; cadence: string; ewbLimit: number | null; gstins: number; users: number; features: string[] };
@@ -183,7 +188,7 @@ export type ExtractedInvoice = {
 export type SyncEnvelope = { id: string; updatedAt: string; deleted?: boolean; data?: unknown };
 
 /** A notification under the bell; a tap opens the wallet or the e-way bill (targetId). */
-export type Notice = { id: string; at: string; kind: 'credits' | 'payment' | 'ewb' | 'support'; title: string; body: string; route: 'wallet' | 'ewb' | 'support'; targetId?: string; read: boolean };
+export type Notice = { id: string; at: string; kind: 'credits' | 'payment' | 'ewb' | 'support' | 'reminder'; title: string; body: string; route: import('./push-types').NoticeRoute; targetId?: string; read: boolean };
 export type NoticeList = { notices: Notice[]; unread: number };
 /** The support chat: the user's messages, the assistant's instant answers and the team's replies. */
 export type SupportMessage = { id: string; at: string; from: 'user' | 'bot' | 'admin'; text: string; guide?: 'ewb_login' };
@@ -214,11 +219,11 @@ export const api = {
   ewbAction: (id: string, body: { action: 'cancel'; reason: string } | ({ action: 'extend'; reason: string; remainingKm: number; fromPincode?: string } & Movement) | ({ action: 'update_vehicle'; reason: string; vehicleNumber: string } & Movement)) =>
     request<{ ewb: EwbRecord; balance?: number }>(`/ewb/${encodeURIComponent(id)}/actions`, { body, timeoutMs: 45_000 }),
   listConsolidated: () => request<{ cewbs: CewbRecord[] }>('/ewb-consolidated'),
-  consolidate: (body: { ewbIds: string[]; vehicleNumber: string; fromPlace: string; fromState: string; transMode?: string }) =>
+  consolidate: (body: { ewbIds: string[]; otherEwbNumbers?: string[]; gstin?: string; vehicleNumber: string; fromPlace: string; fromState: string; transMode?: string; transDocNo?: string; transDocDate?: string }) =>
     request<{ cewb: CewbRecord; balance: number }>('/ewb-consolidated', { body, timeoutMs: 45_000 }),
   ewbCredentials: () => request<{ credentials: EwbCredential[]; required: boolean; canStore: boolean; provider?: 'live' | 'test' | 'none'; providerId?: string | null }>('/ewb-credentials'),
   saveEwbCredential: (gstin: string, username: string, password: string) =>
-    request<{ credential: EwbCredential; checked: boolean; message: string; welcomeCredits?: number; balance?: number }>('/ewb-credentials', { method: 'PUT', body: { gstin, username, password }, timeoutMs: 55_000 }),
+    request<{ credential: EwbCredential; checked: boolean; rateLimited?: boolean; message: string; welcomeCredits?: number; balance?: number }>('/ewb-credentials', { method: 'PUT', body: { gstin, username, password }, timeoutMs: 55_000 }),
   deleteEwbCredential: (gstin: string) => request<{ ok: true }>(`/ewb-credentials/${encodeURIComponent(gstin)}`, { method: 'DELETE' }),
   /** Road distance between two PIN codes (Google Routes, looked up once per pair on the server). */
   distance: (from: string, to: string) => request<{ from: string; to: string; km: number; cached: boolean }>(`/distance?from=${from}&to=${to}`, { timeoutMs: 20_000 }),
@@ -238,6 +243,10 @@ export const api = {
   verifyEmailOtp: (email: string, code: string) => request<{ grant: string; expiresInSeconds: number }>('/auth/email-otp/verify', { body: { email, code } }),
   finalizeRegistration: (grant: string, idToken: string) => request<{ activated: boolean }>('/auth/register/finalize', { body: { grant }, idToken, timeoutMs: 30_000 }),
   buyCredits: (credits: number) => request<{ purchase: CreditPurchase; balance?: number }>('/wallet/purchase', { body: { credits }, timeoutMs: 30_000 }),
+  /** Paid by UPI: sends the 12-digit UTR; credits are added once an admin confirms the payment. */
+  claimUpiPayment: (credits: number, utr: string) => request<{ purchase: CreditPurchase; message: string }>('/wallet/upi-claim', { body: { credits, utr }, timeoutMs: 30_000 }),
+  /** Credits a Google Play purchase once. 202 → { pending: true }; a token already credited → { alreadyCredited: true }. */
+  verifyPlayPurchase: (productId: string, purchaseToken: string) => request<{ credited?: boolean; alreadyCredited?: boolean; pending?: boolean; message?: string; balance?: number; purchase?: CreditPurchase }>('/wallet/play-purchase', { body: { productId, purchaseToken }, timeoutMs: 30_000 }),
   billingInvoices: () => request<{ invoices: BillingInvoice[]; payments: CreditPurchase[] }>('/wallet/invoices', { timeoutMs: 30_000 }),
   billingInvoice: (id: string) => request<{ invoice: BillingInvoice; html: string }>(`/wallet/invoices/${encodeURIComponent(id)}`, { timeoutMs: 20_000 }),
   emailBillingInvoice: (id: string) => request<{ emailedTo: string; emailedAt: string }>(`/wallet/invoices/${encodeURIComponent(id)}/email`, { body: {}, timeoutMs: 30_000 }),

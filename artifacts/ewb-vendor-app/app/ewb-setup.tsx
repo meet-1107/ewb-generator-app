@@ -10,10 +10,12 @@ import { useDialog } from '@/components/Dialog';
 import { GuideImage } from '@/components/GuideImage';
 import { EWB_PORTAL_URL } from '@/components/EwbLoginGuide';
 import { useColors } from '@/hooks/useColors';
-import { credentialError, saveEwbLogin } from '@/lib/ewb-credential';
+import { credentialError, looksLikeApiUsername, passwordHint, saveEwbLogin, usernameHint } from '@/lib/ewb-credential';
+import { ShowPasswordButton } from '@/components/ShowPasswordButton';
 import { GUIDE_STEPS } from '@/lib/ewb-guide';
 import { gstinProblem } from '@/lib/domain';
 import { useAppStore } from '@/state/app-store';
+import { ApiLoginWorkflow } from '@/components/ApiLoginIntro';
 
 /** 0 = welcome, 1…GUIDE_STEPS.length = portal steps, then the login form, then done. */
 const FORM = GUIDE_STEPS.length + 1;
@@ -31,6 +33,7 @@ export default function EwbSetupScreen() {
   const store = useAppStore();
   const dialog = useDialog();
   const first = params.first === '1';
+  const [showHow, setShowHow] = useState(false);
   const [step, setStep] = useState(() => Math.min(Math.max(Number(params.step) || 0, 0), FORM));
   const gstins = useMemo(() => {
     const list = new Set<string>();
@@ -42,6 +45,7 @@ export default function EwbSetupScreen() {
   const [gstin, setGstin] = useState(gstins[0] ?? '');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedOk, setSavedOk] = useState(false);
   const [error, setError] = useState('');
@@ -80,6 +84,13 @@ export default function EwbSetupScreen() {
     if (!user) return setError('Enter the API username (the grey part + your 3 letters).');
     if (!password) return setError('Enter the API password.');
     if (password.length > 15) return setError('The portal allows a password of up to 15 characters.');
+    // Only 3 portal checks every 15 minutes: ask before spending one on a username without _API_.
+    if (!looksLikeApiUsername(user)) {
+      const send = await dialog.confirm({ title: 'Is this the full API username?', message: `"${user}" does not contain _API_. Every API username that worked in E-Way Easy has it: the portal shows a grey part (your login + _API_) and you add 3 letters, e.g. ABC@2020_API_XYZ.
+
+Your normal portal login or GSTIN will be refused.`, confirmLabel: 'Check it anyway', cancelLabel: 'Fix username', tone: 'danger', icon: 'alert-triangle' });
+      if (!send) return;
+    }
     setError('');
     setSaving(true);
     setSavedOk(false);
@@ -89,6 +100,8 @@ export default function EwbSetupScreen() {
       if (result.balance !== undefined) store.setWalletBalance(result.balance);
       void store.refreshWallet();
       setCredits(result.welcomeCredits ?? 0);
+      // Saved without a check (3 checks per GSTIN every 15 minutes): tell the user before moving on.
+      if (!result.checked) await dialog.alert({ title: result.rateLimited ? 'Saved, not verified yet' : 'Saved, not checked yet', message: result.message || 'Your login is saved and will be checked on your first e-way bill.', tone: 'warning' });
       await new Promise((resolve) => setTimeout(resolve, 900));
       setPassword('');
       setError('');
@@ -141,14 +154,15 @@ export default function EwbSetupScreen() {
                   <Feather name="arrow-right" size={20} color="rgba(255,255,255,0.7)" />
                   <View style={[styles.heroBadge, { backgroundColor: colors.warmAccent }]}><Feather name="truck" size={26} color="#1b1b1b" /></View>
                 </View>
-                <TextBlock size={22} weight="bold" color="#fff">Connect the e-way bill portal</TextBlock>
-                <TextBlock size={14} color="rgba(255,255,255,0.85)">One-time setup so E-Way Easy can generate e-way bills for you.</TextBlock>
+                <TextBlock size={24} weight="bold" color="#fff">Hello Boss! 👋</TextBlock>
+                <TextBlock size={17} weight="bold" color="#f2d48a">One-time setup to start generating e-way bills</TextBlock>
+                <TextBlock size={14} color="rgba(255,255,255,0.85)">Create your e-way bill API login once, and E-Way Easy files every bill for you.</TextBlock>
               </View>
               <View style={{ gap: 12 }}>
                 {[
                   { icon: 'clock' as const, text: 'Takes about 5 minutes' },
                   { icon: 'image' as const, text: 'Simple steps with pictures' },
-                  { icon: 'gift' as const, text: 'Get 10 free credits when your login is saved' },
+                  { icon: 'gift' as const, text: 'Get 5 free credits when your login is verified' },
                   { icon: 'lock' as const, text: 'Your password is stored encrypted' },
                 ].map((item) => (
                   <View key={item.text} style={styles.benefit}>
@@ -157,6 +171,7 @@ export default function EwbSetupScreen() {
                   </View>
                 ))}
               </View>
+              <Button title="See the whole workflow (animated)" icon="play-circle" variant="outline" onPress={() => setShowHow(true)} testID="ewb-setup-workflow" />
               <Button title="Start setup" icon="play" onPress={() => go(1)} testID="ewb-setup-start" />
               <Button title="I already have an API login" icon="key" variant="outline" onPress={() => go(FORM)} testID="ewb-setup-have" />
             </>
@@ -204,8 +219,8 @@ export default function EwbSetupScreen() {
                     <TextBlock size={14} weight="bold" color={colors.primary}>{gstin || 'No GSTIN in your business profile'}</TextBlock>
                   </View>
                 )}
-                <Field label="API username" required value={username} onChangeText={(value) => { setUsername(value.replace(/\s/g, '')); setError(''); }} autoCapitalize="none" placeholder="e.g. ABC@2020_API_XYZ" testID="ewb-setup-username" />
-                <Field label="API password" required value={password} onChangeText={(value) => { setPassword(value); setError(''); }} secureTextEntry maxLength={15} hint="Up to 15 characters · stored encrypted" testID="ewb-setup-password" />
+                <Field label="API username" required value={username} onChangeText={(value) => { setUsername(value.replace(/\s/g, '')); setError(''); }} autoCapitalize="none" placeholder="e.g. ABC@2020_API_XYZ" hint={usernameHint(username)} testID="ewb-setup-username" />
+                <Field label="API password" required value={password} onChangeText={(value) => { setPassword(value); setError(''); }} secureTextEntry={!showPassword} autoCapitalize="none" right={<ShowPasswordButton shown={showPassword} onToggle={() => setShowPassword(!showPassword)} />} maxLength={15} hint={`Up to 15 characters · ${passwordHint(password)}`} testID="ewb-setup-password" />
                 {error ? <Notice tone="danger" title="Not saved" body={error} /> : null}
                 <Button title="Save and check" icon="check-circle" onPress={() => void save()} testID="ewb-setup-save" />
                 <Button title="See the steps again" icon="book-open" variant="ghost" onPress={() => go(1)} />
@@ -229,6 +244,7 @@ export default function EwbSetupScreen() {
           ) : null}
         </Animated.View>
       </KeyboardAwareScrollViewCompat>
+      <ApiLoginWorkflow visible={showHow} onClose={() => setShowHow(false)} onEnter={() => go(FORM)} />
     </View>
   );
 }

@@ -11,7 +11,7 @@ import type { Notice } from '@/lib/api';
 import { formatDate, relativeTime } from '@/lib/domain';
 import { deleteNotices, markNoticesRead, openNotice, refreshNotices, useNotices } from '@/state/notices';
 
-const ICONS: Record<Notice['kind'], React.ComponentProps<typeof Feather>['name']> = { credits: 'credit-card', payment: 'alert-circle', ewb: 'truck', support: 'message-circle' };
+const ICONS: Record<Notice['kind'], React.ComponentProps<typeof Feather>['name']> = { credits: 'credit-card', payment: 'alert-circle', ewb: 'truck', support: 'message-circle', reminder: 'bell' };
 
 /**
  * The bell: the last 10 notifications. A tap opens the wallet or that e-way bill;
@@ -125,7 +125,7 @@ export default function NotificationsScreen() {
                     <TextBlock size={13} color={colors.mutedForeground}>{notice.body}</TextBlock>
                     <View style={styles.meta}>
                       <TextBlock size={12} color={colors.mutedForeground}>{Date.now() - Date.parse(notice.at) < 86_400_000 ? relativeTime(notice.at) : formatDate(notice.at, true)}</TextBlock>
-                      {!selecting ? <TextBlock size={12} weight="semibold" color={colors.primary}>{notice.route === 'ewb' ? 'View e-way bill' : notice.route === 'support' ? 'Open chat' : 'Open wallet'}</TextBlock> : null}
+                      {!selecting ? <TextBlock size={12} weight="semibold" color={colors.primary}>{notice.route === 'ewb' ? 'View e-way bill' : notice.route === 'support' ? 'Open chat' : notice.route === 'home' ? 'Open app' : notice.route === 'setup' ? 'Set up API login' : notice.route === 'invoice' ? 'New invoice' : 'Open wallet'}</TextBlock> : null}
                     </View>
                   </View>
                 </Pressable>

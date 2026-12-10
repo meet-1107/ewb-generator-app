@@ -8,7 +8,7 @@ import { router } from 'expo-router';
 import { useColors } from '@/hooks/useColors';
 import { useSupportUnread } from '@/state/support';
 import { SUPPORT_EMAIL } from '@/lib/api';
-import { relativeTime, STATES, type Business } from '@/lib/domain';
+import { firmFor, relativeTime, STATES, type Business } from '@/lib/domain';
 import { useAppStore } from '@/state/app-store';
 import { useAuth } from '@/state/auth';
 import { setThemePreference, useThemePreference, type ThemePreference } from '@/state/theme';
@@ -82,7 +82,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
           <View style={styles.head}>
             <View style={[styles.avatar, { backgroundColor: colors.primary }]}><TextBlock size={17} weight="bold" color={colors.primaryForeground}>{initials || 'U'}</TextBlock></View>
             <View style={{ flex: 1, gap: 2 }}>
-              <TextBlock size={15} weight="bold" numberOfLines={2}>{business?.name || 'Your business'}</TextBlock>
+              <TextBlock size={15} weight="bold" numberOfLines={2}>{(business ? firmFor(business, store.activeGstin).name : '') || 'Your business'}</TextBlock>
               <TextBlock size={12} color={colors.mutedForeground} numberOfLines={1}>{auth.user?.email ?? 'Preview · not signed in'}</TextBlock>
             </View>
             <IconButton icon="x" accessibilityLabel="Close menu" onPress={onClose} />

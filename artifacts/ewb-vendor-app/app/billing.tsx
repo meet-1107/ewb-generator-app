@@ -236,7 +236,7 @@ function InvoiceSheet({ invoice, onClose }: { invoice: BillingInvoice | null; on
             <Divider />
             <KeyValue label="Date" value={formatDate(invoice.paidAt, true)} />
             <Divider />
-            <KeyValue label="Method" value={invoice.provider === 'razorpay' ? 'Online · Razorpay' : 'Test purchase'} />
+            <KeyValue label="Method" value={invoice.provider === 'razorpay' ? 'Online · Razorpay' : invoice.provider === 'upi' ? 'UPI' : invoice.provider === 'play' ? 'Google Play' : 'Test purchase'} />
             {invoice.paymentId ? <><Divider /><KeyValue label="Payment ID" value={invoice.paymentId} mono /></> : null}
             {invoice.emailedTo ? <><Divider /><KeyValue label="Emailed to" value={invoice.emailedTo} /></> : null}
           </Card>

@@ -32,7 +32,7 @@ export default function EwbReviewScreen() {
   const [issues, setIssues] = useState<ProviderIssue[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [acknowledged, setAcknowledged] = useState(false);
-  const [problem, setProblem] = useState<{ title: string; body: string; reference?: string } | null>(null);
+  const [problem, setProblem] = useState<{ title: string; body: string; reference?: string; login?: boolean } | null>(null);
   const [generated, setGenerated] = useState<EwbRecord | null>(null);
   const inFlight = useRef(false);
   const requestKey = useRef<string | null>(null);
@@ -138,7 +138,9 @@ export default function EwbReviewScreen() {
       } else if (apiError.code === 'rejected') {
         setIssues((apiError.body.issues as ProviderIssue[]) ?? []);
         setPhase('rejected');
-        setProblem({ title: 'The provider rejected some details', body: apiError.message, reference: apiError.body.reference as string | undefined });
+        // The portal refused the saved API login (error 108): point straight at the fix.
+        const login = apiError.body.code === 'LOGIN_INVALID';
+        setProblem({ title: login ? 'Portal login not accepted (error 108)' : 'The provider rejected some details', body: apiError.message, reference: apiError.body.reference as string | undefined, login });
       } else if (apiError.code === 'duplicate' && apiError.body.ewb) {
         const existing = apiError.body.ewb as EwbRecord;
         store.upsertEwb(existing);
@@ -177,9 +179,14 @@ export default function EwbReviewScreen() {
       }
       setPhase('uncertain');
       setProblem({ title: 'Not found yet', body: 'No bill is recorded for this invoice yet; the provider may still be processing. Submitting again is safe: it reuses the same request and never creates or charges a second bill.' });
-    } catch {
+    } catch (error) {
       setPhase('uncertain');
-      setProblem({ title: 'Still offline', body: 'Reconnect, then check the status again.' });
+      const apiError = error instanceof ApiError ? error : null;
+      if (!apiError || apiError.code === 'offline' || apiError.code === 'timeout') {
+        setProblem({ title: apiError?.code === 'timeout' ? 'No answer yet' : 'Still offline', body: apiError?.code === 'timeout' ? 'The server took too long to respond. Check the status again in a moment.' : 'Reconnect, then check the status again.' });
+      } else {
+        setProblem({ title: 'Could not check the status', body: apiError.message });
+      }
     }
   };
 
@@ -203,7 +210,7 @@ export default function EwbReviewScreen() {
             : `Submitting sends these details to ${provider?.label ?? 'your EWB provider'} and may create a record on the e-way bill portal.`}
         />
         {store.online === false ? <Notice tone="danger" title="You're offline" body="Connect to the internet to generate. Submissions are never queued for later." /> : null}
-        {problem ? <Notice tone={phase === 'uncertain' ? 'warning' : 'danger'} title={problem.title} body={`${problem.body}${problem.reference ? ` Reference: ${problem.reference}` : ''}`} /> : null}
+        {problem ? <Notice tone={phase === 'uncertain' ? 'warning' : 'danger'} title={problem.title} body={`${problem.body}${problem.reference ? ` Reference: ${problem.reference}` : ''}`} action={problem.login ? 'Fix portal login' : undefined} onAction={problem.login ? () => router.push({ pathname: '/ewb-login', params: { gstin: invoice.sellerGstin.trim().toUpperCase(), from: 'ewb' } }) : undefined} /> : null}
 
         {phase === 'checking' ? (
           <Card style={styles.checking}><ActivityIndicator color={colors.primary} /><TextBlock size={14} color={colors.mutedForeground}>Checking details with the provider…</TextBlock></Card>

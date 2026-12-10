@@ -203,6 +203,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     setHydratedScope(null);
     setStorageError('');
     setSubscription(null);
+    // The previous account's balance must not show (or be used in credit prompts) for this one.
+    setWallet(null);
     persistBlocked.current = false;
     generation.current += 1;
     if (!scope) return;
@@ -328,8 +330,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   const refreshEwbs = useCallback(async (options?: { full?: boolean }) => {
     if (!workspaceId) return;
+    const started = generation.current;
     try {
       const result = await api.listEwbs(options?.full ? undefined : dataRef.current.ewbsSince ?? undefined);
+      // Signed out or switched account while the list was loading: it belongs to the old one.
+      if (generation.current !== started) return;
       setOnline(true);
       update((state) => {
         // A partial list holds only the changed bills: merge them in by id.
@@ -349,8 +354,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       setConfig(await api.config());
       setOnline(true);
     } catch (error) {
+      // Keep the last known setup: a slow or failed call must not show "provider setup required".
       handleError(error);
-      setConfig(null);
     }
   }, [handleError]);
 
@@ -366,8 +371,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   const refreshWallet = useCallback(async () => {
     if (!workspaceId) return;
+    const started = generation.current;
     try {
-      setWallet(await api.wallet());
+      const wallet = await api.wallet();
+      if (generation.current !== started) return;
+      setWallet(wallet);
       setOnline(true);
     } catch (error) {
       handleError(error);

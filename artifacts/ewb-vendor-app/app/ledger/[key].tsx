@@ -8,10 +8,11 @@ import { useDialog } from '@/components/Dialog';
 import { draftFromEntry, EntrySheet, newDraft, type EntryDraft } from '@/components/EntrySheet';
 import { BalanceHero } from '@/components/LedgerUI';
 import { useColors } from '@/hooks/useColors';
-import { formatDate, formatInr, today } from '@/lib/domain';
+import { businessForGstin, formatDate, formatInr, today } from '@/lib/domain';
 import { shareHtmlAsPdf } from '@/lib/documents';
-import { CASH, drCr, partyKey, partyStatement, periodRange, scopedEntries } from '@/lib/ledger';
+import { CASH, drCr, partyKey, partyStatement, partyStatementForRange, scopedEntries } from '@/lib/ledger';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
+import { useFinancialYear } from '@/state/financial-year';
 
 const esc = (value: string) => value.replace(/[&<>"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[char]!));
 const num = (paise: number) => (paise ? formatInr(paise).replace('₹', '') : '');
@@ -24,7 +25,12 @@ export default function PartyStatementScreen() {
   const { key = '' } = useLocalSearchParams<{ key: string }>();
   const { invoices, purchases } = useScopedRecords();
   const entries = useMemo(() => scopedEntries(store.entries, store.activeGstin), [store.entries, store.activeGstin]);
-  const statement = useMemo(() => partyStatement([...invoices, ...purchases], entries, key), [invoices, purchases, entries, key]);
+  const fy = useFinancialYear();
+  // The selected financial year: balance brought forward from earlier years, that year's lines, the closing.
+  const statement = useMemo(() => partyStatementForRange([...invoices, ...purchases], entries, key, fy.range), [invoices, purchases, entries, key, fy.range]);
+  // What is due today (all years), for a new payment.
+  const dueNow = useMemo(() => partyStatement([...invoices, ...purchases], entries, key)?.balance ?? 0, [invoices, purchases, entries, key]);
+  const asOf = fy.isCurrent ? today() : fy.range.to;
   const [draft, setDraft] = useState<EntryDraft | null>(null);
   /** The latest lines first come into view; older ones load on request (the PDF always has every line). */
   const list = useLoadMore(30);
@@ -41,10 +47,11 @@ export default function PartyStatementScreen() {
   }
 
   const balance = statement.balance;
-  const business = store.business;
+  // Statements are from the firm of the selected GSTIN.
+  const business = businessForGstin(store.business, store.activeGstin);
   const openingEntry = entries.find((entry) => entry.kind === 'opening' && !entry.account && entry.partyName && partyKey(entry.partyName, entry.partyGstin) === key);
 
-  const recordPayment = () => setDraft(newDraft(CASH, balance < 0 ? 'payment' : 'receipt', { partyName: statement.name, partyGstin: statement.gstin, amountPaise: Math.abs(balance), mode: '' }));
+  const recordPayment = () => setDraft(newDraft(CASH, dueNow < 0 ? 'payment' : 'receipt', { partyName: statement.name, partyGstin: statement.gstin, amountPaise: Math.abs(dueNow), mode: '' }));
 
   const openLine = (line: (typeof statement.rows)[number]) => {
     if (line.invoiceId) return router.push({ pathname: '/invoice/[id]', params: { id: line.invoiceId, view: '1' } });
@@ -70,11 +77,12 @@ export default function PartyStatementScreen() {
   </style></head><body>
     <h1>${esc(business?.name ?? '')}</h1><div class="muted">${esc([business?.address, business?.state].filter(Boolean).join(', '))}${store.activeGstin ? ` · GSTIN ${esc(store.activeGstin)}` : ''}</div>
     <h2 style="font-size:15px;margin:18px 0 2px">Statement of account · ${esc(statement.name)}</h2>
-    <div class="muted">${statement.gstin ? `GSTIN ${esc(statement.gstin)} · ` : ''}As on ${esc(formatDate(today()))}</div>
+    <div class="muted">${statement.gstin ? `GSTIN ${esc(statement.gstin)} · ` : ''}${esc(fy.range.label)} · ${esc(formatDate(fy.range.from))} to ${esc(formatDate(asOf))}</div>
     <table><tr><th>Date</th><th>Details</th><th class="n">Debit</th><th class="n">Credit</th><th class="n">Balance</th></tr>
+    <tr><td>${esc(formatDate(fy.range.from))}</td><td>Opening balance b/f</td><td class="n"></td><td class="n"></td><td class="n">${num(Math.abs(statement.opening)) || '0'} ${drCr(statement.opening)}</td></tr>
     ${statement.rows.map((row) => `<tr><td>${esc(formatDate(row.date))}</td><td>${esc(row.title)}${row.detail ? `<div class="muted">${esc(row.detail)}</div>` : ''}</td><td class="n">${num(row.debit)}</td><td class="n">${num(row.credit)}</td><td class="n">${num(Math.abs(row.balance)) || '0'} ${drCr(row.balance)}</td></tr>`).join('')}
     </table>
-    <div class="box"><span>${balance > 0 ? 'Balance due to us' : balance < 0 ? 'Balance payable by us' : 'Account settled'}</span><span class="big">${formatInr(Math.abs(balance))} ${drCr(balance)}</span></div>
+    <div class="box"><span>${balance > 0 ? 'Balance due to us' : balance < 0 ? 'Balance payable by us' : 'Account settled'} · as on ${esc(formatDate(asOf))}</span><span class="big">${formatInr(Math.abs(balance))} ${drCr(balance)}</span></div>
     <p class="muted" style="margin-top:18px">Computer-generated statement from E-Way Easy.</p>
   </body></html>`;
 
@@ -88,8 +96,8 @@ export default function PartyStatementScreen() {
 
   const remind = async () => {
     const message = balance > 0
-      ? `Dear ${statement.name},\nYour balance with ${business?.name ?? 'us'} is ${formatInr(balance)} as on ${formatDate(today())}. Kindly arrange the payment at the earliest.\nThank you.`
-      : `Dear ${statement.name},\nAs per our books, ${formatInr(Math.abs(balance))} is payable by ${business?.name ?? 'us'} as on ${formatDate(today())}.`;
+      ? `Dear ${statement.name},\nYour balance with ${business?.name ?? 'us'} is ${formatInr(balance)} as on ${formatDate(asOf)}. Kindly arrange the payment at the earliest.\nThank you.`
+      : `Dear ${statement.name},\nAs per our books, ${formatInr(Math.abs(balance))} is payable by ${business?.name ?? 'us'} as on ${formatDate(asOf)}.`;
     try { await Share.share({ message }); } catch { dialog.toast('Could not open the share options', 'danger'); }
   };
 
@@ -108,15 +116,22 @@ export default function PartyStatementScreen() {
       <BalanceHero
         label={balance > 0 ? 'Balance · to receive' : balance < 0 ? 'Balance · to pay' : 'Balance · settled'}
         amount={`${formatInr(Math.abs(balance))} ${drCr(balance)}`}
-        detail={`${statement.rows.length} entr${statement.rows.length === 1 ? 'y' : 'ies'} · as on ${formatDate(today())}`}
+        detail={`${fy.range.label} · ${statement.rows.length} entr${statement.rows.length === 1 ? 'y' : 'ies'} · as on ${formatDate(asOf)}`}
         action={openingEntry ? undefined : 'Set opening'}
-        onAction={() => setOpening({ amountPaise: 0, side: 'receive', date: periodRange('fy').from })}
+        onAction={() => setOpening({ amountPaise: 0, side: 'receive', date: fy.range.from })}
       />
 
       <View style={[styles.table, { backgroundColor: colors.card, borderColor: colors.border }]}>
         <View style={[styles.tr, { backgroundColor: colors.muted }]}>
           <TextBlock size={10} weight="bold" color={colors.mutedForeground} style={styles.left}>DATE · DETAILS</TextBlock>
           <TextBlock size={10} weight="bold" color={colors.mutedForeground} style={styles.right}>AMOUNT · BALANCE</TextBlock>
+        </View>
+        <View style={[styles.line, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border }]}>
+          <View style={styles.tr2}>
+            <TextBlock size={13} weight="semibold" numberOfLines={1} style={styles.left}>Opening balance b/f</TextBlock>
+            <TextBlock size={13} weight="bold" numberOfLines={1} fit style={styles.right}>{formatInr(Math.abs(statement.opening))} {drCr(statement.opening)}</TextBlock>
+          </View>
+          <TextBlock size={11} color={colors.mutedForeground} numberOfLines={1}>{formatDate(fy.range.from)} · brought forward from earlier years</TextBlock>
         </View>
         {statement.rows.length > list.limit ? (
           <View style={{ padding: 8 }}>
@@ -139,6 +154,12 @@ export default function PartyStatementScreen() {
             </Pressable>
           );
         })}
+        <View style={[styles.line, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, backgroundColor: colors.muted }]}>
+          <View style={styles.tr2}>
+            <TextBlock size={13} weight="semibold" numberOfLines={1} style={styles.left}>Closing balance · {formatDate(asOf)}</TextBlock>
+            <TextBlock size={13} weight="bold" numberOfLines={1} fit style={styles.right}>{formatInr(Math.abs(balance))} {drCr(balance)}</TextBlock>
+          </View>
+        </View>
       </View>
       <TextBlock size={11} color={colors.mutedForeground}>Dr = amount to receive (sales). Cr = payments received, or purchases from this party. Bal = running balance.</TextBlock>
 

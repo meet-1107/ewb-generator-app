@@ -1,3 +1,4 @@
+import { selectedDocumentDate } from '@/state/financial-year';
 import React, { useEffect, useMemo, useState } from 'react';
 import { View } from 'react-native';
 import { router } from 'expo-router';
@@ -32,7 +33,8 @@ export const newDraft = (account: string, kind: MoneyKind, preset: Partial<Entry
   account,
   toAccount: '',
   amountPaise: 0,
-  date: today(),
+  // In a past financial year a new entry belongs to that year (31 March), as new invoices do.
+  date: selectedDocumentDate(),
   partyName: '',
   partyGstin: '',
   invoiceId: '',

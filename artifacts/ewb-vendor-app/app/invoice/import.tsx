@@ -9,6 +9,7 @@ import { useColors } from '@/hooks/useColors';
 import { Button, Card, ConfidenceTag, KeyValue, Notice, ProgressSteps, ScreenHeader, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { useAppStore } from '@/state/app-store';
+import { useFinancialYear } from '@/state/financial-year';
 import { api, ApiError, type ExtractedInvoice } from '@/lib/api';
 import { draftForBusiness, expectedSupplyType, formatDate, formatInr, invoiceTotals, newLine, purchaseDraft, UNITS, type Confidence, type Invoice } from '@/lib/domain';
 
@@ -38,6 +39,7 @@ export default function PdfImportScreen() {
   const insets = useSafeAreaInsets();
   const dialog = useDialog();
   const store = useAppStore();
+  const { documentDate } = useFinancialYear();
   // kind=purchase: a party's bill to you. The party is the seller and you are the buyer.
   const purchase = useLocalSearchParams<{ kind?: string }>().kind === 'purchase';
   const [file, setFile] = useState<DocumentPicker.DocumentPickerAsset | null>(null);
@@ -88,7 +90,7 @@ export default function PdfImportScreen() {
 
   const createDraft = async (manual = false) => {
     if (!store.business) return;
-    const base = purchase ? purchaseDraft(store.business, store.activeGstin) : draftForBusiness(store.business, store.activeGstin, store.invoices, undefined, store.ewbs);
+    const base = purchase ? purchaseDraft(store.business, store.activeGstin, documentDate) : draftForBusiness(store.business, store.activeGstin, store.invoices, undefined, store.ewbs, documentDate);
     const confidence: Record<string, Confidence> = {};
     const original: Record<string, string> = {};
     const invoice: Invoice = { ...base, sourceFileName: file?.name };
@@ -129,6 +131,7 @@ export default function PdfImportScreen() {
           ...(line.unit && UNITS.includes(line.unit) ? { unit: line.unit } : {}),
           ...(line.unitPricePaise ? { unitPricePaise: line.unitPricePaise } : {}),
           taxablePaise: line.taxablePaise,
+          ...(line.taxablePaise ? { printedTaxablePaise: line.taxablePaise } : {}),
           taxRate: line.taxRate,
         }));
         confidence.lines = 'low';

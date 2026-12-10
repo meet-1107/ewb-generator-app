@@ -70,7 +70,21 @@ export default function BulkEwbScreen() {
 
   const setRow = (id: string, state: RowState) => setRows((current) => ({ ...current, [id]: state }));
 
+  // Taken before any dialog: `running` is state and only flips after the awaited confirm, so a double tap
+  // would otherwise queue two confirms and start two generate loops.
+  const generating = useRef(false);
   const generateAll = async () => {
+    if (generating.current) return;
+    generating.current = true;
+    try {
+      await runGenerateAll();
+    } finally {
+      generating.current = false;
+      setRunning(false);
+    }
+  };
+
+  const runGenerateAll = async () => {
     if (running || !ready.length) return;
     if (missingLogins.length) return setGuide(true);
     if (short) {

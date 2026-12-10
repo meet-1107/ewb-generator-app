@@ -8,10 +8,12 @@ import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollV
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, Card, Chip, ChipRow, Divider, EmptyState, Field, KeyValue, ListRow, Notice, ScreenHeader, SectionTitle, Sheet, StatCard, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
+import { UpiPaySheet } from '@/components/UpiPaySheet';
 import { useColors } from '@/hooks/useColors';
 import { useWelcomeCredits } from '@/hooks/useWelcomeCredits';
 import { api, ApiError, SUPPORT_EMAIL, type CreditPurchase, type PaymentStep, type WalletAction, type WalletEntry, type WalletSummary } from '@/lib/api';
 import { formatDate } from '@/lib/domain';
+import { buyPlayProduct, fetchPlayProducts, finishPlayPurchase, isPlayAlreadyOwned, isPlayUserCancel, listenPlayPurchases, playBillingAvailable, unfinishedPlayPurchases, type PlayProduct, type PlayPurchase, type PlayPurchaseError } from '@/lib/play-billing';
 import { useAppStore } from '@/state/app-store';
 
 /** The "Other" choice among the quick-add packs. */
@@ -62,11 +64,21 @@ export default function WalletScreen() {
   const [checkout, setCheckout] = useState<number | null>(null);
   /** A payment being confirmed with Razorpay after the user came back from it. */
   const [confirming, setConfirming] = useState<CreditPurchase | null>(null);
+  /** Pay by UPI to the owner's UPI ID (QR + UTR); null when not offered. */
+  const upi = pricing?.upi ?? null;
+  /** Credits shown on the UPI sheet; null when it is closed. */
+  const [upiPack, setUpiPack] = useState<number | null>(null);
+  /** Buying works online (Razorpay/test) or by UPI. */
+  const canBuy = Boolean(pricing && (pricing.payments !== 'off' || upi));
 
   /** Reports a step buying credits to the admin panel's payment log; never blocks or fails the purchase. */
   const logStep = (step: PaymentStep, details: { credits?: number; purchaseId?: string; note?: string } = {}) => {
     void api.paymentStep(step, { ...details, appVersion: Constants.expoConfig?.version }).catch(() => undefined);
   };
+
+  /** Credit packs sold through Google Play (Android); null keeps Razorpay / UPI / Request credits. */
+  const play = pricing?.playBilling ?? null;
+  const playStore = usePlayBilling(play, logStep);
 
   /** Paid: straight to Home, which shows the new balance and what was added. */
   const paid = (credits: number, balance: number | undefined) => {
@@ -114,12 +126,22 @@ export default function WalletScreen() {
   }, []);
 
   const buy = async (credits: number) => {
-    if (!pricing || pricing.payments === 'off') return requestCredits();
+    if (!pricing || (pricing.payments === 'off' && !upi)) return requestCredits();
     if (!Number.isInteger(credits) || credits < pricing.min || credits > pricing.max) {
       return dialog.toast(`Choose between ${pricing.min} and ${pricing.max.toLocaleString('en-IN')} credits.`, 'danger');
     }
+    // Online payments off: UPI is the way to pay.
+    if (pricing.payments === 'off') return setUpiPack(credits);
     setCheckout(credits);
     logStep('checkout_opened', { credits });
+  };
+
+  /** UTR accepted: the purchase waits for an admin to confirm the money arrived. */
+  const upiSubmitted = (message: string) => {
+    setUpiPack(null);
+    setCustom('');
+    void store.refreshWallet();
+    void dialog.alert({ title: 'Payment details received', message, tone: 'success', icon: 'check-circle' });
   };
 
   /** "Pay securely" on the checkout sheet: opens Razorpay, then confirms the payment. */
@@ -144,7 +166,15 @@ export default function WalletScreen() {
       setCustom('');
     } catch (error) {
       logStep('payment_error', { credits, note: (error instanceof ApiError ? error.message : 'Could not start the payment').slice(0, 200) });
-      dialog.toast(error instanceof ApiError ? error.message : 'Could not start the payment', 'danger');
+      const message = error instanceof ApiError ? error.message : 'Could not start the payment';
+      if (upi) {
+        buyGuard.current = false;
+        setBuying(null);
+        const useUpi = await dialog.confirm({ title: 'Could not start the payment', message: `${message}\n\nYou can pay ${rupees(credits)} by UPI instead (scan a QR code or use any UPI app).`, confirmLabel: 'Pay by UPI instead', cancelLabel: 'Not now', icon: 'smartphone' });
+        if (useUpi) setUpiPack(credits);
+      } else {
+        dialog.toast(message, 'danger');
+      }
     } finally {
       buyGuard.current = false;
       setBuying(null);
@@ -168,6 +198,15 @@ export default function WalletScreen() {
         contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 30 }]}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} />}
       >
+        {playStore.verifying ? (
+          <Card style={styles.confirming}>
+            <ActivityIndicator color={colors.primary} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <TextBlock size={14} weight="bold">Confirming your Google Play payment…</TextBlock>
+              <TextBlock size={12} color={colors.mutedForeground}>Please keep the app open; this takes a few seconds.</TextBlock>
+            </View>
+          </Card>
+        ) : null}
         {confirming ? (
           <Card style={styles.confirming}>
             <ActivityIndicator color={colors.primary} />
@@ -183,7 +222,9 @@ export default function WalletScreen() {
           <TextBlock size={12} color={colors.primaryForeground}>
             {wallet ? `${wallet.creditsUsed} credits used so far` : store.online === false ? 'Offline — connect to see your balance' : 'Loading…'}
           </TextBlock>
-          {pricing && pricing.payments !== 'off' && pricing.packs.length ? (
+          {play ? (
+            <PlayPacks play={play} store={playStore} compact />
+          ) : pricing && canBuy && pricing.packs.length ? (
             <View style={styles.quickAdd}>
               <View style={styles.quickPacks} accessibilityRole="radiogroup">
                 {pricing.packs.map((credits) => {
@@ -281,7 +322,20 @@ export default function WalletScreen() {
         </Card>
 
         <SectionTitle title="Buy credits" />
-        {pricing && pricing.payments !== 'off' ? (
+        {play ? (
+          playStore.available ? (
+            <>
+              <PlayPacks play={play} store={playStore} creditsPerBill={wallet?.costs.generate || 5} />
+              <TextBlock size={11} color={colors.mutedForeground}>Paid through Google Play. Credits are added as soon as Google confirms the payment and never expire.</TextBlock>
+            </>
+          ) : (
+            <Card>
+              <TextBlock size={13} color={colors.mutedForeground}>Credits are bought through Google Play in the Android app. You can also send a request with your wallet ID.</TextBlock>
+              <KeyValue label="Wallet ID" value={store.workspaceId ?? '—'} mono />
+              <Button title="Request credits" icon="mail" variant="outline" onPress={() => void requestCredits()} />
+            </Card>
+          )
+        ) : pricing && canBuy ? (
           <>
             <View style={styles.packs}>
               {pricing.packs.map((credits) => (
@@ -303,7 +357,7 @@ export default function WalletScreen() {
             <Card>
               <Field label="Other amount (credits)" value={custom} onChangeText={(value) => setCustom(value.replace(/\D/g, '').slice(0, 6))} keyboardType="number-pad" placeholder={`${pricing.min} or more`} hint={custom ? `You pay ${rupees(Number(custom))}` : `1 credit = ${rupees(1)}`} />
               <Button title={custom ? `Buy ${custom} credits` : 'Buy'} icon="credit-card" onPress={() => void buy(Number(custom))} disabled={!custom || buying !== null} loading={buying === Number(custom)} />
-              {pricing.payments === 'sandbox' ? <TextBlock size={11} color={colors.mutedForeground}>Test workspace: purchases are instant and free.</TextBlock> : <TextBlock size={11} color={colors.mutedForeground}>Secure payment by Razorpay. Credits are added as soon as the payment succeeds and never expire.</TextBlock>}
+              {pricing.payments === 'off' ? <TextBlock size={11} color={colors.mutedForeground}>Pay by UPI (scan a QR code or use any UPI app). Credits are added as soon as we confirm the payment and never expire.</TextBlock> : pricing.payments === 'sandbox' ? <TextBlock size={11} color={colors.mutedForeground}>Test workspace: purchases are instant and free.</TextBlock> : <TextBlock size={11} color={colors.mutedForeground}>Secure payment by Razorpay. Credits are added as soon as the payment succeeds and never expire.</TextBlock>}
             </Card>
           </>
         ) : (
@@ -314,8 +368,21 @@ export default function WalletScreen() {
           </Card>
         )}
 
+        {upi ? <UpiPayments wallet={wallet} rupees={rupees} /> : null}
+
         <WalletHistory wallet={wallet} />
       </KeyboardAwareScrollViewCompat>
+
+      {upi && pricing ? (
+        <UpiPaySheet
+          visible={upiPack !== null}
+          credits={upiPack ?? 0}
+          creditPricePaise={pricing.creditPricePaise}
+          payee={upi}
+          onClose={() => setUpiPack(null)}
+          onSubmitted={upiSubmitted}
+        />
+      ) : null}
 
       <Sheet
         visible={checkout !== null}
@@ -369,6 +436,191 @@ export default function WalletScreen() {
   );
 }
 
+type PlayConfig = { products: { id: string; credits: number }[] };
+type PlayStore = ReturnType<typeof usePlayBilling>;
+
+/**
+ * Google Play Billing: loads the packs' prices from Google, opens Google's purchase sheet, sends
+ * each purchase token to the server (which checks it with Google and credits it once), then
+ * consumes it so the pack can be bought again. When the wallet opens, purchases Google still holds
+ * (paid, but not credited because the app or the network stopped half-way) are sent again.
+ */
+function usePlayBilling(play: PlayConfig | null, logStep: (step: PaymentStep, details?: { credits?: number; purchaseId?: string; note?: string }) => void) {
+  const store = useAppStore();
+  const dialog = useDialog();
+  const available = Boolean(play) && playBillingAvailable();
+  const [products, setProducts] = useState<Record<string, PlayProduct>>({});
+  const [loaded, setLoaded] = useState(false);
+  const [buying, setBuying] = useState<string | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  /** Tokens being sent to the server, so a purchase is not sent twice at once. */
+  const inFlight = useRef(new Set<string>());
+  const ids = play?.products.map((product) => product.id).join(',') ?? '';
+  const creditsOf = (productId: string) => play?.products.find((product) => product.id === productId)?.credits ?? 0;
+  const latest = useRef({ creditsOf, logStep, store, dialog });
+  latest.current = { creditsOf, logStep, store, dialog };
+
+  /** Sends one purchase to the server. `quiet`: a re-send on wallet open (no alert unless credits were added). */
+  const deliver = useRef(async (purchase: PlayPurchase, quiet: boolean) => {
+    const { creditsOf: credits, logStep: log, store: app, dialog: ui } = latest.current;
+    if (purchase.purchaseState === 'pending') {
+      if (!quiet) void ui.alert({ title: 'Payment pending', message: 'Payment pending — credits are added when Google confirms the payment.', tone: 'warning', icon: 'clock' });
+      return;
+    }
+    const token = purchase.purchaseToken;
+    if (purchase.purchaseState !== 'purchased' || !token || inFlight.current.has(token)) return;
+    inFlight.current.add(token);
+    if (!quiet) setVerifying(true);
+    try {
+      const result = await api.verifyPlayPurchase(purchase.productId, token);
+      if (result.pending) {
+        if (!quiet) void ui.alert({ title: 'Payment pending', message: 'Payment pending — credits are added when Google confirms the payment.', tone: 'warning', icon: 'clock' });
+        return;
+      }
+      await finishPlayPurchase(purchase);
+      app.setWalletBalance(result.balance);
+      void app.refreshWallet();
+      const added = result.purchase?.credits ?? credits(purchase.productId);
+      if (result.credited) {
+        log('returned_paid', { credits: added, purchaseId: result.purchase?.id, note: quiet ? 'Google Play (credited on wallet open)' : 'Google Play' });
+        void ui.alert({ title: 'Credits added', message: `${added.toLocaleString('en-IN')} credits were added to your wallet${quiet ? ' for an earlier Google Play payment' : ''}. The invoice is in Wallet → Billing invoices.`, tone: 'success', icon: 'check-circle' });
+      } else if (!quiet) {
+        ui.toast('This payment was already added to your wallet.', 'success');
+      }
+    } catch (error) {
+      const message = error instanceof ApiError ? error.message : 'Could not confirm the payment.';
+      log('payment_error', { credits: credits(purchase.productId), note: `Google Play: ${message}`.slice(0, 200) });
+      // Not consumed: it is sent again the next time the wallet opens.
+      if (!quiet) void ui.alert({ title: 'Payment not confirmed yet', message: `${message}\n\nIf you were charged, the credits are added automatically the next time you open the wallet.`, tone: 'danger' });
+    } finally {
+      inFlight.current.delete(token);
+      if (!quiet) setVerifying(false);
+    }
+  }).current;
+
+  const recover = useRef(async () => {
+    const pending = await unfinishedPlayPurchases();
+    for (const purchase of pending) await deliver(purchase, true);
+  }).current;
+
+  useEffect(() => {
+    if (!available || !ids) return;
+    let active = true;
+    const stop = listenPlayPurchases(
+      (purchase) => {
+        setBuying(null);
+        void deliver(purchase, false);
+      },
+      (error: PlayPurchaseError) => {
+        setBuying(null);
+        if (isPlayUserCancel(error)) return;
+        if (isPlayAlreadyOwned(error)) {
+          // An earlier payment for this pack was never consumed: credit it now.
+          void recover();
+          return;
+        }
+        latest.current.logStep('payment_error', { note: `Google Play: ${error.message ?? error.code ?? ''}`.slice(0, 200) });
+        void latest.current.dialog.alert({ title: 'Payment not completed', message: error.message || 'Google Play could not complete the payment.', tone: 'danger' });
+      },
+    );
+    void fetchPlayProducts(ids.split(',')).then((list) => {
+      if (!active) return;
+      setProducts(Object.fromEntries(list.map((product) => [product.id, product])));
+      setLoaded(true);
+    });
+    void recover();
+    return () => {
+      active = false;
+      stop();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [available, ids]);
+
+  const buy = async (productId: string) => {
+    if (buying || verifying) return;
+    setBuying(productId);
+    logStep('checkout_opened', { credits: creditsOf(productId), note: 'Google Play' });
+    try {
+      await buyPlayProduct(productId);
+    } catch (error) {
+      setBuying(null);
+      if (isPlayUserCancel(error as PlayPurchaseError)) return;
+      if (isPlayAlreadyOwned(error as PlayPurchaseError)) return void recover();
+      logStep('payment_error', { credits: creditsOf(productId), note: `Google Play: ${(error as Error).message}`.slice(0, 200) });
+      void dialog.alert({ title: 'Could not start the payment', message: (error as Error).message, tone: 'danger' });
+    }
+    // The sheet's result arrives through the listener; requestPurchase may return before it.
+    setTimeout(() => setBuying((current) => (current === productId ? null : current)), 1500);
+  };
+
+  return { available, products, loaded, buying, verifying, buy };
+}
+
+/** The Google Play packs, priced by Google in the user's currency. `compact`: the quick picks on the balance card. */
+function PlayPacks({ play, store, compact = false, creditsPerBill = 5 }: { play: PlayConfig; store: PlayStore; compact?: boolean; creditsPerBill?: number }) {
+  const colors = useColors();
+  const [pick, setPick] = useState<string | null>(null);
+  if (!store.available || !play.products.length) return null;
+  const busy = store.buying !== null || store.verifying;
+  const price = (id: string) => store.products[id]?.displayPrice ?? (store.loaded ? 'Not available' : '…');
+  const sellable = (id: string) => Boolean(store.products[id]);
+
+  if (compact) {
+    const chosen = play.products.find((product) => product.id === pick) ?? play.products[Math.floor((play.products.length - 1) / 2)]!;
+    return (
+      <View style={styles.quickAdd}>
+        <View style={styles.quickPacks} accessibilityRole="radiogroup">
+          {play.products.map((product) => {
+            const selected = product.id === chosen.id;
+            return (
+              <Pressable
+                key={product.id}
+                onPress={() => setPick(product.id)}
+                accessibilityRole="radio"
+                accessibilityState={{ selected }}
+                accessibilityLabel={`${product.credits} credits for ${price(product.id)}`}
+                style={[styles.quickPack, { borderColor: colors.primaryForeground, backgroundColor: selected ? colors.primaryForeground : 'transparent' }]}
+              >
+                <TextBlock size={13} weight="bold" color={selected ? colors.primary : colors.primaryForeground}>{product.credits.toLocaleString('en-IN')}</TextBlock>
+                <TextBlock size={10} color={selected ? colors.primary : colors.primaryForeground}>{price(product.id)}</TextBlock>
+              </Pressable>
+            );
+          })}
+        </View>
+        <Button
+          title={store.buying === chosen.id ? 'Opening…' : `Add ${chosen.credits.toLocaleString('en-IN')} credits${sellable(chosen.id) ? ` · ${price(chosen.id)}` : ''}`}
+          icon="plus"
+          variant="outline"
+          onPress={() => void store.buy(chosen.id)}
+          disabled={busy || !sellable(chosen.id)}
+          loading={store.buying === chosen.id}
+          testID="wallet-quick-add"
+        />
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.packs}>
+      {play.products.map((product) => (
+        <Pressable
+          key={product.id}
+          onPress={() => void store.buy(product.id)}
+          disabled={busy || !sellable(product.id)}
+          accessibilityRole="button"
+          accessibilityLabel={`Buy ${product.credits} credits for ${price(product.id)}`}
+          style={({ pressed }) => [styles.pack, { backgroundColor: colors.card, borderColor: colors.border }, pressed && { opacity: 0.8 }, store.buying === product.id && { borderColor: colors.primary }, !sellable(product.id) && { opacity: 0.6 }]}
+        >
+          <TextBlock size={22} weight="bold">{product.credits.toLocaleString('en-IN')}</TextBlock>
+          <TextBlock size={11} color={colors.mutedForeground}>credits</TextBlock>
+          <TextBlock size={14} weight="semibold" color={colors.primary}>{store.buying === product.id ? 'Opening…' : price(product.id)}</TextBlock>
+          <TextBlock size={10} color={colors.mutedForeground}>≈ {Math.floor(product.credits / creditsPerBill)} e-way bills</TextBlock>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
 /** Why the payment is safe, shown on the checkout sheet. */
 const TRUST: { icon: keyof typeof Feather.glyphMap; title: string; body: string }[] = [
   { icon: 'shield', title: 'Secured by Razorpay', body: 'Pay with UPI, card or net banking on Razorpay’s PCI DSS compliant checkout.' },
@@ -376,6 +628,59 @@ const TRUST: { icon: keyof typeof Feather.glyphMap; title: string; body: string 
   { icon: 'zap', title: 'Credits added instantly', body: 'Credits reach your wallet as soon as the payment succeeds and never expire.' },
   { icon: 'file-text', title: 'Invoice for every payment', body: 'Kept in Wallet → Billing invoices and sent to your email.' },
 ];
+
+/**
+ * UPI payments the user sent a UTR for: waiting for our check (amber), paid, or not
+ * confirmed. Reloaded whenever the wallet refreshes; hidden until there is one.
+ */
+function UpiPayments({ wallet, rupees }: { wallet: WalletSummary | null; rupees: (credits: number) => string }) {
+  const colors = useColors();
+  const [payments, setPayments] = useState<CreditPurchase[]>([]);
+
+  useEffect(() => {
+    if (!wallet) return;
+    let active = true;
+    api.billingInvoices()
+      .then((result) => active && setPayments(result.payments.filter((payment) => payment.provider === 'upi').slice(0, 10)))
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [wallet]);
+
+  if (!payments.length) return null;
+  return (
+    <>
+      <SectionTitle title="UPI payments" />
+      <Card style={{ padding: 0, gap: 0 }}>
+        {payments.map((payment, index) => {
+          const utr = payment.utr ?? payment.id.replace(/^upi_/, '');
+          const pending = payment.status === 'created';
+          const paidOk = payment.status === 'paid';
+          const status = pending ? `Verifying UPI payment · UTR ${utr}` : paidOk ? `Paid · UTR ${utr}` : `Not confirmed · UTR ${utr}`;
+          return (
+            <React.Fragment key={payment.id}>
+              {index ? <Divider inset={64} /> : null}
+              <ListRow
+                icon={pending ? 'clock' : paidOk ? 'check-circle' : 'x-circle'}
+                title={`${payment.credits.toLocaleString('en-IN')} credits · ${rupees(payment.credits)}`}
+                detail={`${status} · ${formatDate(payment.paidAt ?? payment.createdAt, true)}`}
+                right={
+                  <TextBlock size={12} weight="bold" color={pending ? colors.warningForeground : paidOk ? colors.successForeground : colors.dangerForeground}>
+                    {pending ? 'Verifying' : paidOk ? `+${payment.credits}` : 'Not confirmed'}
+                  </TextBlock>
+                }
+              />
+            </React.Fragment>
+          );
+        })}
+      </Card>
+      {payments.some((payment) => payment.status === 'created') ? (
+        <TextBlock size={11} color={colors.mutedForeground}>Credits are added as soon as we confirm a UPI payment, usually within a few hours. You get a notification and an invoice by email.</TextBlock>
+      ) : null}
+    </>
+  );
+}
 
 /** Entries loaded at a time; Show more loads the next page from the server. */
 const PAGE = 20;

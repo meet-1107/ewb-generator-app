@@ -4,6 +4,8 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
+import { SupportBubble } from '@/components/SupportBubble';
+import { ClarityTracker } from '@/components/ClarityTracker';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import {
   Inter_400Regular,
@@ -53,6 +55,7 @@ function RootLayoutNav() {
     <>
       <StatusBar style={colors.isDark ? 'light' : 'dark'} />
       <PushManager />
+      <ClarityTracker />
       <RatePrompt />
       <UpdateGate>
       <ConsentGate>
@@ -90,6 +93,7 @@ function RootLayoutNav() {
         <Stack.Screen name="notifications" />
         <Stack.Screen name="support" />
       </Stack>
+      <SupportBubble />
       </ConsentGate>
       </UpdateGate>
     </>

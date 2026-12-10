@@ -1,0 +1,244 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Animated, Easing, Image, Linking, Modal, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Feather } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Button, TextBlock } from '@/components/AppUI';
+import { EWB_PORTAL_URL } from '@/components/EwbLoginGuide';
+import { useColors } from '@/hooks/useColors';
+import { GSP_NAME } from '@/lib/ewb-guide';
+
+/**
+ * The API-login workflow as 8 HD frames (intro, the 6 marked portal steps, done), each with its
+ * step text drawn on it, played like a short video with back / play-pause / next. The same frames
+ * make the shareable GIF (assets/images/ewb-guide/api-login-guide.gif); both are built from the
+ * marked screenshots by scripts outside the app (frame.html + make.mjs).
+ */
+const FRAMES = [
+  require('@/assets/images/ewb-guide/frames/frame-0.png'),
+  require('@/assets/images/ewb-guide/frames/frame-1.png'),
+  require('@/assets/images/ewb-guide/frames/frame-2.png'),
+  require('@/assets/images/ewb-guide/frames/frame-3.png'),
+  require('@/assets/images/ewb-guide/frames/frame-4.png'),
+  require('@/assets/images/ewb-guide/frames/frame-5.png'),
+  require('@/assets/images/ewb-guide/frames/frame-6.png'),
+  require('@/assets/images/ewb-guide/frames/frame-7.png'),
+];
+/** Milliseconds each frame stays while playing: a little longer for the intro and the end. */
+const FRAME_MS = (index: number) => (index === 0 || index === FRAMES.length - 1 ? 3000 : 2000);
+const GIF_RATIO = 720 / 900;
+/** Page padding (16 each side) and the box border; the content column is at most 720 wide. */
+const GIF_INSET = 34;
+
+/** The same steps as the frames (step i = frame i + 1), listed under the player so the whole workflow is on one screen. */
+const WORKFLOW: { title: string; text: string }[] = [
+  { title: 'Log in to the e-way bill portal', text: 'ewaybillgst.gov.in → your normal e-way bill username, password and captcha → Login.' },
+  { title: 'Open Registration → For GSP', text: 'Left menu → Registration → For GSP.' },
+  { title: 'Verify with OTP', text: 'Send OTP → enter the OTP sent to your registered mobile.' },
+  { title: 'Choose our GSP', text: `Add/New → GSP → GSP Name: ${GSP_NAME}.` },
+  { title: 'Create API username & password', text: 'Type 3 letters after the grey part (both boxes). New password with letters and digits, max 15 (both boxes).' },
+  { title: 'Tap Add', text: 'The portal confirms the GSP. Note down the API username and password.' },
+  { title: 'Enter it in E-Way Easy', text: 'Come back here, enter the API username and password, tap Save. We verify it with the portal.' },
+];
+
+/** A waving hand: a short wave, a pause, again. */
+function Wave() {
+  const turn = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const swing = (to: number) => Animated.timing(turn, { toValue: to, duration: 140, easing: Easing.inOut(Easing.quad), useNativeDriver: true });
+    const loop = Animated.loop(Animated.sequence([swing(1), swing(-1), swing(1), swing(-1), swing(0), Animated.delay(1400)]));
+    loop.start();
+    return () => loop.stop();
+  }, [turn]);
+  const rotate = turn.interpolate({ inputRange: [-1, 1], outputRange: ['-18deg', '18deg'] });
+  return <Animated.Text style={{ fontSize: 34, transform: [{ rotate }] }} accessibilityElementsHidden>👋</Animated.Text>;
+}
+
+/** Fades and lifts its children in when first shown. */
+function Rise({ delay = 0, children }: { delay?: number; children: React.ReactNode }) {
+  const shown = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(shown, { toValue: 1, duration: 420, delay, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
+  }, [shown, delay]);
+  return <Animated.View style={{ opacity: shown, transform: [{ translateY: shown.interpolate({ inputRange: [0, 1], outputRange: [14, 0] }) }] }}>{children}</Animated.View>;
+}
+
+/**
+ * Top of the portal-login screen: why this setup is needed, and the one tap to see how.
+ * `done` = every GSTIN already has a working login (then it shrinks to a quiet line).
+ */
+export function ApiLoginHero({ onShowHow, onEnter, done }: { onShowHow: () => void; onEnter: () => void; done: boolean }) {
+  const colors = useColors();
+  if (done) {
+    return (
+      <Pressable onPress={onShowHow} style={[styles.quiet, { borderColor: colors.border }]} accessibilityRole="button">
+        <Feather name="play-circle" size={18} color={colors.primary} />
+        <TextBlock size={13} color={colors.primary} weight="semibold">How to create an API login (1 min guide)</TextBlock>
+      </Pressable>
+    );
+  }
+  return (
+    <View style={[styles.hero, { backgroundColor: colors.primary }]}>
+      <Rise>
+        <View style={styles.helloRow}>
+          <TextBlock size={26} weight="bold" color="#ffffff">Hello Boss!</TextBlock>
+          <Wave />
+        </View>
+      </Rise>
+      <Rise delay={150}>
+        <TextBlock size={17} weight="bold" color="#f2d48a">One-time setup to start generating e-way bills</TextBlock>
+      </Rise>
+      <Rise delay={300}>
+        <TextBlock size={13} color="#e4efe9" style={{ lineHeight: 19 }}>
+          The government files your e-way bills only through an API login made for your GSTIN. It is not your normal portal password. Create it once in about 5 minutes and you are ready for every bill.
+        </TextBlock>
+      </Rise>
+      <Rise delay={450}>
+        <View style={styles.badges}>
+          {['⏱ 5 minutes', '🔒 Stored encrypted', '🎁 Free credits after setup'].map((label) => (
+            <View key={label} style={styles.badge}><TextBlock size={12} weight="semibold" color="#ffffff">{label}</TextBlock></View>
+          ))}
+        </View>
+      </Rise>
+      <Rise delay={600}>
+        <View style={{ gap: 10 }}>
+          <Pressable onPress={onShowHow} style={styles.howButton} accessibilityRole="button" testID="api-login-how">
+            <Feather name="play-circle" size={20} color="#175b42" />
+            <TextBlock size={15} weight="bold" color="#175b42">How to create API username & password? Click here</TextBlock>
+          </Pressable>
+          <Pressable onPress={onEnter} style={styles.haveButton} accessibilityRole="button" testID="api-login-have">
+            <TextBlock size={14} weight="semibold" color="#ffffff">I already have it — enter API login</TextBlock>
+            <Feather name="arrow-right" size={16} color="#ffffff" />
+          </Pressable>
+        </View>
+      </Rise>
+    </View>
+  );
+}
+
+/** Plays the frames: tap the picture or play/pause to pause, back / next to step, tap the progress bar to jump. */
+function GuidePlayer({ width, height, frame, setFrame }: { width: number; height: number; frame: number; setFrame: (next: number) => void }) {
+  const colors = useColors();
+  const [playing, setPlaying] = useState(true);
+  useEffect(() => {
+    if (!playing) return;
+    const timer = setTimeout(() => setFrame((frame + 1) % FRAMES.length), FRAME_MS(frame));
+    return () => clearTimeout(timer);
+  }, [playing, frame, setFrame]);
+  const go = (next: number) => setFrame(Math.max(0, Math.min(FRAMES.length - 1, next)));
+  const last = FRAMES.length - 1;
+  const label = frame === 0 ? 'Intro' : frame === last ? 'Done' : `Step ${frame} of ${FRAMES.length - 2}`;
+  return (
+    <View style={{ gap: 10 }}>
+      <Pressable onPress={() => setPlaying(!playing)} accessibilityRole="button" accessibilityLabel={`${label}. ${playing ? 'Tap to pause' : 'Tap to play'}`}>
+        <Image source={FRAMES[frame]} style={{ width, height }} resizeMode="contain" fadeDuration={0} />
+        {!playing ? (
+          <View style={styles.pausedBadge}>
+            <Feather name="pause" size={14} color="#ffffff" />
+            <TextBlock size={12} weight="bold" color="#ffffff">Paused · tap to play</TextBlock>
+          </View>
+        ) : null}
+      </Pressable>
+      <View style={styles.progress}>
+        {FRAMES.map((_, index) => (
+          <Pressable
+            key={index}
+            onPress={() => go(index)}
+            hitSlop={{ top: 10, bottom: 10 }}
+            style={[styles.progressPart, { backgroundColor: index <= frame ? colors.primary : colors.border }]}
+            accessibilityRole="button"
+            accessibilityLabel={index === 0 ? 'Go to intro' : index === last ? 'Go to the end' : `Go to step ${index}`}
+          />
+        ))}
+      </View>
+      <View style={styles.controls}>
+        <Pressable onPress={() => go(frame - 1)} disabled={frame === 0} style={[styles.controlButton, { borderColor: colors.border, opacity: frame === 0 ? 0.4 : 1 }]} accessibilityRole="button" accessibilityLabel="Previous step">
+          <Feather name="skip-back" size={20} color={colors.foreground} />
+        </Pressable>
+        <Pressable onPress={() => setPlaying(!playing)} style={[styles.playButton, { backgroundColor: colors.primary }]} accessibilityRole="button" accessibilityLabel={playing ? 'Pause' : 'Play'}>
+          <Feather name={playing ? 'pause' : 'play'} size={24} color="#ffffff" />
+        </Pressable>
+        <Pressable onPress={() => go(frame + 1)} disabled={frame === last} style={[styles.controlButton, { borderColor: colors.border, opacity: frame === last ? 0.4 : 1 }]} accessibilityRole="button" accessibilityLabel="Next step">
+          <Feather name="skip-forward" size={20} color={colors.foreground} />
+        </Pressable>
+        <TextBlock size={13} weight="semibold" color={colors.mutedForeground} style={{ marginLeft: 6 }}>{label}</TextBlock>
+      </View>
+    </View>
+  );
+}
+
+/** Full screen: the step player and, under it, every step of the workflow, then the two actions. */
+export function ApiLoginWorkflow({ visible, onClose, onEnter }: { visible: boolean; onClose: () => void; onEnter: () => void }) {
+  const colors = useColors();
+  const insets = useSafeAreaInsets();
+  // Exact pixel size: Android shows an animated GIF zoomed and cropped when the box is sized by
+  // percentage + aspectRatio, so the whole frame (screenshot and step text) is fitted here.
+  const { width: screen } = useWindowDimensions();
+  const gifWidth = Math.min(screen, 720) - GIF_INSET;
+  const gifHeight = Math.round(gifWidth / GIF_RATIO);
+  // Frame shown by the player; the matching step in the list is highlighted and tapping it jumps there.
+  const [frame, setFrame] = useState(0);
+  useEffect(() => {
+    if (visible) setFrame(0);
+  }, [visible]);
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose} statusBarTranslucent>
+      <View style={{ flex: 1, backgroundColor: colors.background, paddingTop: insets.top }}>
+        <View style={[styles.modalTop, { borderBottomColor: colors.border }]}>
+          <TextBlock size={16} weight="bold" style={{ flex: 1 }}>Create your API login</TextBlock>
+          <Pressable onPress={onClose} hitSlop={12} accessibilityRole="button" accessibilityLabel="Close"><Feather name="x" size={22} color={colors.foreground} /></Pressable>
+        </View>
+        <ScrollView contentContainerStyle={{ padding: 16, gap: 14, paddingBottom: 24, maxWidth: 720, width: '100%', alignSelf: 'center' }}>
+          <View style={[styles.gifBox, { borderColor: colors.border }]}>
+            <GuidePlayer width={gifWidth} height={gifHeight} frame={frame} setFrame={setFrame} />
+          </View>
+          <TextBlock size={12} color={colors.mutedForeground}>Plays each step for 2 seconds. Pause, go back or forward, or tap a step below.</TextBlock>
+          <View style={{ gap: 12 }}>
+            {WORKFLOW.map((step, index) => (
+              <Pressable
+                key={step.title}
+                onPress={() => setFrame(index + 1)}
+                style={[styles.stepRow, frame === index + 1 ? { backgroundColor: colors.muted, borderRadius: 10 } : null]}
+                accessibilityRole="button"
+                accessibilityLabel={`Show step ${index + 1}: ${step.title}`}
+              >
+                <View style={[styles.stepNo, { backgroundColor: index === WORKFLOW.length - 1 ? '#b07d14' : colors.primary }]}>
+                  <TextBlock size={13} weight="bold" color="#ffffff">{index + 1}</TextBlock>
+                </View>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <TextBlock size={14} weight="semibold">{step.title}</TextBlock>
+                  <TextBlock size={12} color={colors.mutedForeground} style={{ lineHeight: 18 }}>{step.text}</TextBlock>
+                </View>
+              </Pressable>
+            ))}
+          </View>
+          <Button title="Open e-way bill portal" icon="external-link" variant="outline" onPress={() => void Linking.openURL(EWB_PORTAL_URL)} />
+        </ScrollView>
+        {/* Always in view: after the workflow, straight to entering the API username and password (once this screen has slid away). */}
+        <View style={[styles.footer, { borderTopColor: colors.border, backgroundColor: colors.background, paddingBottom: insets.bottom + 12 }]}>
+          <Button title="Next: enter API username & password" icon="key" onPress={() => { onClose(); setTimeout(onEnter, 350); }} testID="api-login-workflow-enter" />
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  hero: { borderRadius: 18, padding: 18, gap: 10, overflow: 'hidden' },
+  helloRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  badges: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  badge: { backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5 },
+  howButton: { backgroundColor: '#f2d48a', borderRadius: 12, paddingVertical: 13, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  haveButton: { borderRadius: 12, paddingVertical: 11, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, borderWidth: 1, borderColor: 'rgba(255,255,255,0.4)' },
+  quiet: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 12, padding: 12 },
+  modalTop: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1 },
+  footer: { paddingHorizontal: 16, paddingTop: 12, borderTopWidth: 1 },
+  pausedBadge: { position: 'absolute', top: 54, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
+  progress: { flexDirection: 'row', gap: 4, paddingHorizontal: 12 },
+  progressPart: { flex: 1, height: 5, borderRadius: 3 },
+  controls: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingBottom: 12 },
+  controlButton: { width: 44, height: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  playButton: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
+  gifBox: { borderWidth: 1, borderRadius: 14, overflow: 'hidden', backgroundColor: '#ffffff' },
+  stepRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
+  stepNo: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+});
