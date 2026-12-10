@@ -53,6 +53,7 @@
   },
   "dependencies": {
     "@microsoft/react-native-clarity": "4.9.2",
+    "@react-native-firebase/analytics": "26.4.0",
     "@react-native-firebase/app": "26.4.0",
     "@react-native-firebase/auth": "26.4.0",
     "@react-native-firebase/messaging": "26.4.0",

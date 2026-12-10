@@ -6,6 +6,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { SupportBubble } from '@/components/SupportBubble';
 import { ClarityTracker } from '@/components/ClarityTracker';
+import { AnalyticsTracker } from '@/components/AnalyticsTracker';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import {
   Inter_400Regular,
@@ -56,6 +57,7 @@ function RootLayoutNav() {
       <StatusBar style={colors.isDark ? 'light' : 'dark'} />
       <PushManager />
       <ClarityTracker />
+      <AnalyticsTracker />
       <RatePrompt />
       <UpdateGate>
       <ConsentGate>
