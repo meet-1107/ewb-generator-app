@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { appendFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { EwbInput } from "./validation";
-import { bump, indexOf, takePending, type AccountCounts, type StatTotals, type UserIndex } from "./metrics";
+import { bump, indexOf, istDay, takePending, type AccountCounts, type StatTotals, type UserIndex } from "./metrics";
+import { touchClient, type ClientKind, type ClientsSeen } from "./clients";
+import { currentContext } from "./context";
 
 /**
  * Workspace-scoped persistence with two backends:
@@ -56,6 +58,8 @@ export type EwbRecord = {
   extensionCount: number;
   /** For the printed bill (EWB-01). Absent on bills generated before they were recorded. */
   documentType?: string;
+  /** Delivery challan: why the goods move (job work, own use, …). */
+  challanType?: string;
   /** NIC transaction type: 1 regular, 2 bill to-ship to, 3 bill from-dispatch from, 4 both. */
   transactionType?: number;
   dispatch?: { place: string; state: string; pincode: string };
@@ -115,7 +119,12 @@ export type CewbRecord = {
   cewbNumber: string;
   provider: string;
   ewbIds: string[];
+  /** Every bill on the trip, the workspace's own first. */
   ewbNumbers: string[];
+  /** Bills from outside this workspace, entered by number. */
+  otherEwbNumbers?: string[];
+  /** GSTIN whose portal login made it. */
+  gstin?: string;
   vehicleNumber: string;
   fromPlace: string;
   fromState: string;
@@ -142,15 +151,29 @@ export type WalletEntry = {
   /** Administrator who made an "adjust" entry. */
   actor?: string;
 };
-export type Wallet = { balance: number; ledger: WalletEntry[] };
+export type Wallet = {
+  balance: number;
+  ledger: WalletEntry[];
+  /**
+   * Totals of entries trimmed off the front of `ledger` (kept to the last 1000):
+   * per IST month (YYYY-MM), and counts and credits used of charged actions.
+   * Missing on workspaces that have not trimmed since this was added.
+   */
+  trimmed?: { months: Record<string, { count: number; added: number; used: number }>; counts: Partial<Record<WalletAction, number>>; creditsUsed: number };
+};
 
 /** A credit purchase through a Razorpay payment link (or an instant sandbox purchase). */
 export type CreditPurchase = {
   id: string;
-  provider: "razorpay" | "sandbox";
+  /** upi: paid to the owner's UPI ID, credited when an admin approves the UTR (lib/upi.ts). play: Google Play Billing (lib/play-billing.ts). */
+  provider: "razorpay" | "sandbox" | "upi" | "play";
   credits: number;
   amountPaise: number;
+  /** "list": amountPaise is credits × credit price, not the amount charged (Google Play does not tell the server the price paid). */
+  amountSource?: "list";
   status: "created" | "paid" | "expired" | "cancelled";
+  /** UPI transaction reference the user sent (provider upi). */
+  utr?: string;
   shortUrl?: string;
   paymentId?: string;
   createdAt: string;
@@ -160,7 +183,19 @@ export type CreditPurchase = {
 };
 
 /** E-way bill portal API login for one GSTIN. The password is encrypted at rest. */
-export type EwbCredential = { gstin: string; username: string; passwordEnc: string; updatedAt: string };
+export type EwbCredential = {
+  gstin: string;
+  username: string;
+  passwordEnc: string;
+  updatedAt: string;
+  /**
+   * What the portal last said about this login: "verified" (a check or a bill passed),
+   * "unchecked" (saved while the check could not run), "refused" (a bill was refused with an
+   * invalid-login error). Absent on logins saved before it was recorded.
+   */
+  status?: "verified" | "unchecked" | "refused";
+  verifiedAt?: string;
+};
 
 /** `updatedAt`: when the device made the change (newest wins). `receivedAt`: when the server stored it (what `since` compares). */
 export type SyncRecord = { id: string; updatedAt: string; receivedAt?: string; deleted?: boolean; data?: unknown };
@@ -187,22 +222,35 @@ export type Workspace = {
   notices?: Notice[];
   /** Per GSTIN: the last login the portal refused (a keyed fingerprint, never the password). */
   refusedLogins?: Record<string, { fingerprint: string; at: string }>;
+  /** Per GSTIN: login checks sent to gstinapi.in in the last 15 minutes, and when its 429 ends. */
+  credentialChecks?: Record<string, { at: string[]; blockedUntil?: string }>;
+  /** The last portal login checks with what changed between them (lib/login-checks.ts). */
+  loginAttempts?: import("./login-checks").LoginAttempt[];
+  /** When reminders were sent to come back to the app (lib/nudges.ts), last 10. */
+  nudges?: string[];
   /** Counts for the admin panel (lib/metrics.ts). */
   counts?: AccountCounts;
   /** Business name and GSTIN, copied from the synced business profile for the user index. */
   profile?: { businessName: string | null; gstin: string | null };
   /** FCM registration tokens of the user's devices, with when each was last seen. */
   pushTokens?: Record<string, { platform: string; updatedAt: string }>;
+  /** The user asked to delete the account (routes/account.ts); support deletes it within 7 days. */
+  deletionRequest?: { at: string; reason?: string; email?: string };
+  /** Which apps used the account and when (lib/clients.ts; analytics only). Missing on accounts from before it was recorded. */
+  clients?: ClientsSeen;
+  /** The app the account was created from. Missing: created before the website, so from the mobile app. */
+  signupClient?: ClientKind;
 };
 
 /** A notification shown under the bell and sent to the user's phones. `route` says where a tap opens. */
 export type Notice = {
   id: string;
   at: string;
-  kind: "credits" | "payment" | "ewb" | "support";
+  kind: "credits" | "payment" | "ewb" | "support" | "reminder";
   title: string;
   body: string;
-  route: "wallet" | "ewb" | "support";
+  /** Where a tap opens. home / setup (portal login) / invoice (new invoice) are reminders' (lib/nudges.ts). */
+  route: "wallet" | "ewb" | "support" | "home" | "setup" | "invoice";
   /** The e-way bill (record id) for route "ewb". */
   targetId?: string;
   read?: boolean;
@@ -243,8 +291,9 @@ function startCredits() {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
 
+/** Usage period (YYYY-MM) in India time, so monthly usage resets at midnight IST on the 1st. */
 export function currentPeriod(date = new Date()) {
-  return date.toISOString().slice(0, 7);
+  return istDay(date.toISOString()).slice(0, 7);
 }
 
 function freshWorkspace(id: string): Workspace {
@@ -286,6 +335,16 @@ function guard(workspace: Workspace, spec: SectionSpec): Workspace {
   });
 }
 
+/**
+ * Records the app (website or mobile) of the request this account's own call serves, from the
+ * request context set by `requireWorkspace`. Changes the account only when the app is new to it or
+ * was last seen over an hour ago (lib/clients.ts), so it adds no write to most requests.
+ */
+function noteClient(id: string, workspace: Workspace, isNew: boolean) {
+  const context = currentContext();
+  if (context.client && context.workspaceId === id) touchClient(workspace, context.client, new Date().toISOString(), isNew);
+}
+
 /** Runs `fn` with exclusive access to the workspace and saves what it changed. `fn` may run more than once (Firestore retries), so it must not call out. */
 export function withWorkspace<T>(id: string, fn: (workspace: Workspace) => T | Promise<T>, spec: SectionSpec = {}): Promise<T> {
   return backend === "firestore" ? firestoreWorkspace(id, fn, spec) : fileWorkspace(id, fn, spec);
@@ -299,6 +358,44 @@ export function withWorkspace<T>(id: string, fn: (workspace: Workspace) => T | P
  */
 export function withDoc<T, R>(collection: string, id: string, fn: (current: T | null) => { next: T | null; result: R } | Promise<{ next: T | null; result: R }>): Promise<R> {
   return backend === "firestore" ? firestoreDoc(collection, id, fn) : fileDoc(collection, id, fn);
+}
+
+type DocRef = { collection: string; id: string };
+type PairStep<A, B, R> = (first: A | null, second: B | null) => { first: A | null; second: B | null; result: R } | Promise<{ first: A | null; second: B | null; result: R }>;
+
+/**
+ * Like `withDoc`, for two documents changed together (one Firestore transaction).
+ * `null` leaves a document unchanged (it never deletes). Always lock the same pair
+ * in the same order. On the file store the second document is written first, so
+ * a crash between the two writes leaves the second one ahead (e.g. a counter that
+ * skipped a number), never behind.
+ */
+export function withDocPair<A, B, R>(first: DocRef, second: DocRef, fn: PairStep<A, B, R>): Promise<R> {
+  if (backend === "firestore") return firestoreDocPair(first, second, fn);
+  return fileDoc<A, R>(first.collection, first.id, async (a) => {
+    let firstNext: A | null = null;
+    const result = await fileDoc<B, R>(second.collection, second.id, async (b) => {
+      const out = await fn(a, b);
+      firstNext = out.first;
+      return { next: out.second ?? b, result: out.result };
+    });
+    return { next: firstNext ?? a, result };
+  });
+}
+
+async function firestoreDocPair<A, B, R>(first: DocRef, second: DocRef, fn: PairStep<A, B, R>): Promise<R> {
+  const { db, sdk } = await firestore();
+  const refA = db.collection(first.collection).doc(docId(first.id));
+  const refB = db.collection(second.collection).doc(docId(second.id));
+  return db.runTransaction(async (tx) => {
+    const [snapA, snapB] = await tx.getAll(refA, refB);
+    const a = snapA!.exists ? (JSON.parse(String(snapA!.get("data"))) as A) : null;
+    const b = snapB!.exists ? (JSON.parse(String(snapB!.get("data"))) as B) : null;
+    const out = await fn(a, b);
+    if (out.first !== null) tx.set(refA, { data: JSON.stringify(out.first), updatedAt: sdk.FieldValue.serverTimestamp() });
+    if (out.second !== null) tx.set(refB, { data: JSON.stringify(out.second), updatedAt: sdk.FieldValue.serverTimestamp() });
+    return out.result;
+  });
 }
 
 /** Reads a shared document without locking it. */
@@ -371,6 +468,7 @@ function fileWorkspace<T>(id: string, fn: (workspace: Workspace) => T | Promise<
     const indexBefore = isNew ? null : JSON.stringify(indexOf(stored));
     const result = await fn(guard(workspace, spec));
     stampChangedEwbs(workspace.ewbs, (key) => (stored.ewbs[key] ? JSON.stringify(stored.ewbs[key]) : undefined), new Date().toISOString());
+    noteClient(id, workspace, isNew);
     if (isNew) bump(workspace, "signups");
     const stats = takePending(workspace);
     await writeJson(workspaceFile(id), workspace);
@@ -513,6 +611,7 @@ async function firestoreWorkspace<T>(id: string, fn: (workspace: Workspace) => T
     const indexBefore = coreBefore ? JSON.stringify(indexOf(workspace)) : null;
     const result = await fn(guard(workspace, spec));
     if (spec.ewbs !== undefined) stampChangedEwbs(workspace.ewbs, (key) => before.get(`ewbs/${docId(key)}`), new Date().toISOString());
+    noteClient(id, workspace, !coreBefore);
     // The first write of an account is its sign-up.
     if (!coreBefore) bump(workspace, "signups");
     const stats = takePending(workspace);
@@ -631,7 +730,7 @@ export async function peekWorkspace(id: string, spec: PeekSpec = {}): Promise<Wo
 }
 
 /** Append-only logs. Records are never updated or deleted by the app. */
-export type LogCollection = "api_calls" | "payment_events" | "admin_audit" | "app_opens" | "payment_steps";
+export type LogCollection = "api_calls" | "payment_events" | "admin_audit" | "app_opens" | "payment_steps" | "login_checks";
 export type LogRecord = Record<string, unknown> & { at: string };
 
 export async function appendLog(collection: LogCollection, record: LogRecord): Promise<void> {
@@ -647,7 +746,7 @@ export async function appendLog(collection: LogCollection, record: LogRecord): P
 }
 
 /** How long each log is kept before the TTL policy removes it. */
-const LOG_RETENTION_DAYS: Record<LogCollection, number> = { api_calls: 120, app_opens: 120, payment_steps: 180, payment_events: 400, admin_audit: 730 };
+const LOG_RETENTION_DAYS: Record<LogCollection, number> = { api_calls: 120, app_opens: 120, payment_steps: 180, payment_events: 400, admin_audit: 730, login_checks: 180 };
 
 /** Log records with `at` in [from, to], newest first, at most `limit`. */
 export async function queryLogs(collection: LogCollection, { from, to, limit }: { from?: string; to?: string; limit: number }): Promise<LogRecord[]> {

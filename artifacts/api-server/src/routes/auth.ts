@@ -1,10 +1,12 @@
 import { Router, type IRouter, type Response } from "express";
-import { authMode, verifyIdToken } from "../lib/auth";
+import { authMode, KeysUnavailableError, verifyIdToken } from "../lib/auth";
 import { createEmailOtpService, OtpError } from "../lib/email-otp";
 import { firebaseIdentity } from "../lib/identity";
 import { mailer } from "../lib/mailer";
 import { rateLimit } from "../lib/rate-limit";
-import { withDoc } from "../lib/store";
+import { audit, withDoc, withWorkspace } from "../lib/store";
+import { authAdmin } from "../lib/auth-admin";
+import { createLoginOtpService } from "../lib/login-otp";
 import { logger } from "../lib/logger";
 import { createHash } from "node:crypto";
 
@@ -117,7 +119,8 @@ router.post("/auth/register/finalize", verifyLimit, async (req, res) => {
   let claims;
   try {
     claims = await verifyIdToken(token);
-  } catch {
+  } catch (error) {
+    if (error instanceof KeysUnavailableError) return res.status(503).json({ error: "auth_unavailable", message: "We could not check your sign-in just now. Please try again in a moment." });
     return res.status(401).json({ error: "auth_invalid", message: "Your session expired. Try again." });
   }
   try {
@@ -125,6 +128,57 @@ router.post("/auth/register/finalize", verifyLimit, async (req, res) => {
   } catch (error) {
     return fail(res, error);
   }
+});
+
+/**
+ * Passwordless sign-in for the website (the app keeps its own sign-in):
+ *   POST /auth/email-otp/login/send    { email }        → { message, resendInSeconds }
+ *   POST /auth/email-otp/login/verify  { email, code }  → { customToken }
+ * The answer to send is the same whether or not the email has an account.
+ */
+const loginService = authMode === "firebase" && pepper.length >= 16
+  ? createLoginOtpService({ store: withDoc, admin: authAdmin, mailer, secret: pepper })
+  : null;
+
+router.post("/auth/email-otp/login/send", sendLimit, async (req, res) => {
+  if (!loginService) return unavailable(res);
+  try {
+    return res.json(await loginService.send(req.body?.email));
+  } catch (error) {
+    return fail(res, error);
+  }
+});
+
+router.post("/auth/email-otp/login/verify", verifyLimit, async (req, res) => {
+  if (!loginService) return unavailable(res);
+  try {
+    return res.json(await loginService.verify(req.body?.email, req.body?.code));
+  } catch (error) {
+    return fail(res, error);
+  }
+});
+
+/** "Sign out everywhere": ends every session of the signed-in account (ID tokens stop refreshing within an hour). */
+router.post("/auth/sessions/revoke-all", verifyLimit, async (req, res) => {
+  if (authMode !== "firebase") return res.status(503).json({ error: "not_configured", message: "Sessions are not managed on this server." });
+  const token = /^Bearer (.+)$/.exec(req.header("authorization") ?? "")?.[1];
+  if (!token) return res.status(401).json({ error: "auth_required", message: "Sign in again to continue." });
+  let claims;
+  try {
+    claims = await verifyIdToken(token);
+  } catch (error) {
+    if (error instanceof KeysUnavailableError) return res.status(503).json({ error: "auth_unavailable", message: "We could not check your sign-in just now. Please try again in a moment." });
+    return res.status(401).json({ error: "auth_invalid", message: "Your session expired. Sign in again." });
+  }
+  try {
+    await authAdmin().revokeRefreshTokens(claims.uid);
+  } catch (error) {
+    logger.error({ err: (error as Error).message }, "Revoking sessions failed");
+    return res.status(502).json({ error: "revoke_failed", message: "Could not sign out other devices right now. Try again." });
+  }
+  const workspaceId = claims.uid.replace(/[^A-Za-z0-9_-]/g, "");
+  await withWorkspace(workspaceId, (workspace) => audit(workspace, claims.uid, "auth.sessions.revoke_all", claims.uid, "ok")).catch(() => undefined);
+  return res.json({ ok: true });
 });
 
 export default router;

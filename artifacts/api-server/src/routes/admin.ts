@@ -5,6 +5,7 @@ import { activity, rowFor, apiCalls, inRange, invalidateSnapshot, overview, paym
 import { directory } from "../lib/admin-directory";
 import { accountsFor, daysOf, indexQueryOf, metricsReady, overviewFromCounters, setMetricsReady, usersPage } from "../lib/admin-counters";
 import { rebuildPage } from "../lib/metrics-rebuild";
+import { clientSplitFromIndex, clientSplitFromRows } from "../lib/admin-clients";
 import { istDay } from "../lib/metrics";
 import { suspendedAccounts } from "../lib/suspensions";
 import { authMode } from "../lib/auth";
@@ -14,6 +15,7 @@ import { creditPacks, creditPricePaise, fetchPaymentLink, razorpayConfigured } f
 import { billingMode } from "../lib/plans";
 import { rateLimit } from "../lib/rate-limit";
 import { peekWorkspace, queryLogs, readDoc, withWorkspace } from "../lib/store";
+import { verdictFor, type LoginAttempt } from "../lib/login-checks";
 import { addAdminReply, ADMIN_MESSAGES_PER_DAY, adminMessagesToday, listThreads, readThread, setThreadStatus, TOPIC_LABELS, type SupportThread, type Who } from "../lib/support";
 import { setSuspended } from "../lib/suspensions";
 import { adjustCredits, creditCosts, walletSummary } from "../lib/wallet";
@@ -21,7 +23,10 @@ import { ewbProvider, ewbProviderSetting } from "../providers/ewb-provider";
 import { settlePurchase } from "./wallet";
 import { noticeCreditsChanged, noticeSupportReply, pushNotices } from "../lib/notify";
 import { billingInvoiceHtml, issueBillingInvoice, type BillingInvoice } from "../lib/billing";
+import { decideClaim, listClaims } from "../lib/upi";
+import { addNotice } from "../lib/notify";
 import { appVersionSetting, PLAY_STORE_URL, setAppVersionSetting } from "../lib/app-version";
+import { apiSetup, businessOverview, parseBiRange, piiView, repeatCustomers, revenueIntelligence } from "../lib/admin-bi";
 
 /**
  * Admin panel API, under /api/admin (the panel itself is /admin on Hosting).
@@ -101,7 +106,74 @@ const userIndex = (users: UserRow[]) => new Map(users.map((user) => [user.uid, u
 router.get("/me", async (req, res) => {
   const admin = req.admin!;
   await adminAudit(req, { action: "admin.session", outcome: "ok" });
-  res.json({ uid: admin.uid, email: admin.email, role: admin.role, roleLabel: ROLE_LABELS[admin.role], bootstrap: admin.bootstrap, permissions: admin.permissions, authTime: admin.authTime });
+  res.json({ uid: admin.uid, email: admin.email, role: admin.role, roleLabel: ROLE_LABELS[admin.role], bootstrap: admin.bootstrap, permissions: admin.permissions, authTime: admin.authTime, features: { bi: biEnabled() } });
+});
+
+/* ---------- Admin intelligence (docs/admin-intelligence) ---------- */
+
+/** ADMIN_BI_ENABLED=false hides the intelligence pages (404); unset or anything else = on. Read per request. */
+const biEnabled = () => (process.env["ADMIN_BI_ENABLED"] ?? "").trim().toLowerCase() !== "false";
+
+router.use("/bi", (req, res, next) => (biEnabled() ? next() : res.status(404).json({ error: "not_found", message: "Unknown admin route." })));
+
+const BI_TTL_MS = 5 * 60_000;
+const biCache = new Map<string, { at: number; value: unknown }>();
+/** BI results are cached 5 minutes per server instance (they read every account); ?fresh=1 rebuilds. */
+async function biCached<T>(req: Request, key: string, build: () => Promise<T>): Promise<T> {
+  const hit = biCache.get(key);
+  if (hit && req.query["fresh"] !== "1" && Date.now() - hit.at < BI_TTL_MS) return hit.value as T;
+  const value = await build();
+  if (biCache.size > 100) biCache.clear();
+  biCache.set(key, { at: Date.now(), value });
+  return value;
+}
+function biRange(req: Request, res: Response): Range | null {
+  const parsed = parseBiRange({ from: req.query["from"], to: req.query["to"] });
+  if (parsed.ok) return parsed.range;
+  res.status(400).json({ error: "bad_range", message: parsed.message });
+  return null;
+}
+const biData = async (req: Request) => snapshot(req.query["fresh"] === "1");
+
+router.get("/bi/overview", allow("bi"), async (req, res) => {
+  const range = biRange(req, res);
+  if (!range) return;
+  const withRevenue = can(req.admin!, "payments") && can(req.admin!, "bi.revenue");
+  const data = await biCached(req, `overview|${range.from}|${range.to}|${withRevenue}`, async () => businessOverview(await biData(req), { range, withRevenue, creditPricePaise, adminEmails: bootstrapEmails }));
+  res.json(data);
+});
+
+router.get("/bi/api-setup", allow("bi"), async (req, res) => {
+  const range = biRange(req, res);
+  if (!range) return;
+  const cohort = text(req, "cohort") === "range" ? "range" : "all";
+  const pii = can(req.admin!, "pii");
+  const data = await biCached(req, `api-setup|${range.from}|${range.to}|${cohort}`, async () => {
+    const [snap, logs] = await Promise.all([biData(req), queryLogs("login_checks", { from: new Date(Date.now() - 180 * 86_400_000).toISOString(), limit: 20_000 })]);
+    return apiSetup(snap, { range, logs, cohort, adminEmails: bootstrapEmails });
+  });
+  const view = (list: typeof data.lists.gstinNoTry) => ({ ...list, rows: list.rows.map((row) => piiView(row, pii)) });
+  res.json({ ...data, pii, lists: { gstinNoTry: view(data.lists.gstinNoTry), refusedNotRetried: view(data.lists.refusedNotRetried), verifiedNoEwb: view(data.lists.verifiedNoEwb) } });
+});
+
+router.get("/bi/repeat-customers", allow("bi"), async (req, res) => {
+  const range = biRange(req, res);
+  if (!range) return;
+  const scope = text(req, "scope") === "all" ? "all" : "range";
+  const pii = can(req.admin!, "pii");
+  const money = can(req.admin!, "payments");
+  const data = await biCached(req, `repeat|${range.from}|${range.to}|${scope}`, async () => repeatCustomers(await biData(req), { range, scope, adminEmails: bootstrapEmails }));
+  res.json({ ...data, pii, customers: { ...data.customers, rows: data.customers.rows.map((row) => ({ ...piiView(row, pii), paidPaise: money ? row.paidPaise : null })) } });
+});
+
+router.get("/bi/revenue", allow("bi"), allow("payments"), allow("bi.revenue"), async (req, res) => {
+  const range = biRange(req, res);
+  if (!range) return;
+  const data = await biCached(req, `revenue|${range.from}|${range.to}`, async () => {
+    const [snap, claims] = await Promise.all([biData(req), listClaims()]);
+    return revenueIntelligence(snap, { range, claims, creditPricePaise });
+  });
+  res.json(data);
 });
 
 /* ---------- Overview ---------- */
@@ -115,11 +187,12 @@ router.get("/overview", allow("overview"), async (req, res) => {
     const perDay = new Map<string, number>();
     for (const record of records) perDay.set(istDay(record.at), (perDay.get(istDay(record.at)) ?? 0) + 1);
     const apiSeries = daysOf(range).map((day) => ({ day, value: perDay.get(day) ?? 0 }));
-    const data = await overviewFromCounters(range, { api: { ...summarizeApi(records), capped, series: apiSeries }, quota });
+    const [data, clients] = await Promise.all([overviewFromCounters(range, { api: { ...summarizeApi(records), capped, series: apiSeries }, quota }), clientSplitFromIndex(range)]);
     const accounts = await accountsFor([...new Set([...data.recent.ewbs, ...data.recent.payments].map((row) => row.uid).filter(Boolean))]);
     const email = (uid: string) => { const value = accounts.get(uid)?.email ?? null; return can(admin, "pii") ? value : maskEmail(value); };
     return res.json({
       ...data,
+      clients,
       api: can(admin, "api") ? data.api : null,
       quota: can(admin, "api") || can(admin, "health") ? data.quota : null,
       payments: can(admin, "payments") ? data.payments : null,
@@ -132,9 +205,12 @@ router.get("/overview", allow("overview"), async (req, res) => {
     });
   }
   const data = await overview(rangeOf(req));
-  const users = userIndex((await snapshot()).users);
+  const allUsers = (await snapshot()).users;
+  const users = userIndex(allUsers);
+  const clients = await clientSplitFromRows(allUsers, data.range);
   return res.json({
     ...data,
+    clients,
     api: can(admin, "api") ? data.api : null,
     quota: can(admin, "api") || can(admin, "health") ? data.quota : null,
     payments: can(admin, "payments") ? data.payments : null,
@@ -197,6 +273,7 @@ function filterUsers(req: Request, users: UserRow[]) {
   const bills = text(req, "bills");
   const invoices = text(req, "invoices");
   const credits = text(req, "credits");
+  const client = text(req, "client");
   const range = text(req, "from") || text(req, "to") ? rangeOf(req) : null;
   return users.filter((user) => {
     if (q && ![user.uid, user.email, user.name, user.businessName, user.gstin].some((value) => value?.toLowerCase().includes(q))) return false;
@@ -213,6 +290,8 @@ function filterUsers(req: Request, users: UserRow[]) {
     if (invoices === "recent" && !user.invoicesLast30) return false;
     if (credits === "low" && user.balance > creditCosts.generate * 2) return false;
     if (credits === "zero" && user.balance > 0) return false;
+    // Mobile app only / website only / both (accounts from before the website count as mobile).
+    if ((client === "mobile" || client === "web" || client === "both") && user.clientMix !== client) return false;
     if (range && !inRange(user.createdAt, range)) return false;
     return true;
   });
@@ -292,6 +371,9 @@ router.get("/users/:uid", allow("users"), async (req, res) => {
     user: userView(admin, user),
     business: can(admin, "pii") ? workspace?.sync["business"]?.["profile"]?.data ?? null : null,
     subscription: workspace?.subscription ?? null,
+    // When the account first and last used each app (analytics only; null before it was recorded).
+    clientsSeen: workspace?.clients ?? null,
+    deletionRequest: workspace?.deletionRequest ? { at: workspace.deletionRequest.at, reason: workspace.deletionRequest.reason ?? null, email: can(admin, "pii") ? workspace.deletionRequest.email ?? null : null } : null,
     wallet: can(admin, "credits") && workspace ? { ...walletSummary(workspace), ledger: [...workspace.wallet.ledger].reverse() } : null,
     purchases: can(admin, "payments") ? Object.values(workspace?.purchases ?? {}).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((purchase) => purchaseView({ ...purchase, uid: user.uid }, users)) : null,
     ewbs: snap.ewbs.filter((ewb) => ewb.uid === user.uid).sort((a, b) => b.generatedAt.localeCompare(a.generatedAt)).map((ewb) => ewbView(admin, ewb, users)),
@@ -303,6 +385,7 @@ router.get("/users/:uid", allow("users"), async (req, res) => {
     },
     api: calls ? { ...summarizeApi(calls), recent: calls.slice(0, 50) } : null,
     portalLogins: Object.values(workspace?.ewbCredentials ?? {}).map((credential) => ({ gstin: can(admin, "pii") ? credential.gstin : maskGstin(credential.gstin), updatedAt: credential.updatedAt })),
+    loginAttempts: attemptsView(admin, workspace?.loginAttempts ?? []),
     audit: can(admin, "audit") ? { workspace: [...(workspace?.audit ?? [])].reverse().slice(0, 100), admin: (await queryLogs("admin_audit", { limit: 5000 })).filter((event) => event["target"] === user.uid).slice(0, 100) } : null,
   });
 });
@@ -311,6 +394,34 @@ const adjustSchema = z.object({
   credits: z.number().int().min(-100_000).max(100_000).refine((value) => value !== 0, "Enter a non-zero amount."),
   reason: z.string().trim().min(5).max(200),
   reference: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/),
+});
+
+/** Login checks newest first, each refusal with the field a later accepted login shows was wrong. */
+function attemptsView(admin: AdminIdentity, attempts: LoginAttempt[]) {
+  const pii = can(admin, "pii");
+  return [...attempts].reverse().map((attempt) => ({
+    at: attempt.at,
+    gstin: pii ? attempt.gstin : maskGstin(attempt.gstin),
+    username: pii ? attempt.username : `${attempt.username.slice(0, 2)}•••`,
+    password: attempt.password,
+    outcome: attempt.outcome,
+    portal: attempt.portal ?? null,
+    changed: attempt.changed ?? null,
+    verdict: verdictFor(attempt, attempts),
+  }));
+}
+
+/** Recent login checks of all accounts (from the log), with each account's verdicts. */
+router.get("/login-checks", allow("users"), async (req, res) => {
+  const admin = req.admin!;
+  const days = Math.min(90, Math.max(1, Number(req.query["days"]) || 14));
+  const logged = await queryLogs("login_checks", { from: new Date(Date.now() - days * 86_400_000).toISOString(), limit: 2000 });
+  const uids = [...new Set(logged.map((row) => String(row["workspaceId"] ?? "")).filter(Boolean))].slice(0, 100);
+  const rows = (await Promise.all(uids.map(async (uid) => {
+    const workspace = await peekWorkspace(uid, {}).catch(() => null);
+    return attemptsView(admin, workspace?.loginAttempts ?? []).map((row) => ({ ...row, uid, businessName: workspace?.profile?.businessName ?? null }));
+  }))).flat().filter((row) => row.at >= new Date(Date.now() - days * 86_400_000).toISOString()).sort((a, b) => b.at.localeCompare(a.at));
+  return res.json({ rows, days });
 });
 
 router.post("/users/:uid/credits", allow("credits.adjust"), recentSignIn(), sensitive, async (req, res) => {
@@ -440,7 +551,7 @@ router.get("/payments", allow("payments"), async (req, res) => {
     if (q && ![purchase.id, purchase.paymentId, users.get(purchase.uid)?.email, users.get(purchase.uid)?.name].some((value) => value?.toLowerCase().includes(q))) return false;
     return true;
   });
-  const real = rows.filter((purchase) => purchase.provider === "razorpay");
+  const real = rows.filter((purchase) => purchase.provider !== "sandbox");
   const result = page(req, sortBy(rows, (purchase) => purchase.paidAt ?? purchase.createdAt, "desc"));
   res.json({
     ...result,
@@ -594,6 +705,44 @@ router.post("/support/:uid/status", allow("support"), async (req, res) => {
 });
 
 /** Asks Razorpay for the link's real status and settles it if paid (credits once, like the webhook). */
+/** UPI payments users said they made (UTR), newest first: approve after seeing the money in the bank. */
+router.get("/upi-claims", allow("payments"), async (req, res) => {
+  const admin = req.admin!;
+  const claims = await listClaims();
+  const names = new Map<string, string | null>();
+  for (const uid of new Set(claims.slice(0, 200).map((claim) => claim.uid))) names.set(uid, (await peekWorkspace(uid, {}).catch(() => null))?.profile?.businessName ?? null);
+  return res.json({ claims: claims.slice(0, 200).map((claim) => ({ ...claim, businessName: names.get(claim.uid) ?? null, uid: claim.uid, decidedBy: can(admin, "pii") ? claim.decidedBy ?? null : claim.decidedBy ? maskEmail(claim.decidedBy) : null })) });
+});
+
+/** Approve: the money is in the bank with this UTR and amount. Credits the wallet, issues and e-mails the invoice. */
+router.post("/upi-claims/:utr/approve", allow("credits.adjust"), recentSignIn(), sensitive, async (req, res) => {
+  const claim = await decideClaim(param(req, "utr"), "approved", req.admin!.email ?? req.admin!.uid);
+  if (!claim) return res.status(409).json({ error: "not_pending", message: "This UPI payment is not waiting for approval." });
+  const credited = await withWorkspace(claim.uid, (workspace) => settlePurchase(workspace, claim.purchaseId, `UPI ${claim.utr}`));
+  if (credited) {
+    await issueBillingInvoice(claim.uid, claim.purchaseId);
+    await pushNotices(claim.uid);
+  }
+  await adminAudit(req, { action: "admin.upi.approve", target: claim.uid, outcome: credited ? "credited" : "already_paid" });
+  return res.json({ ok: true, credited });
+});
+
+/** Reject: no such money arrived. The user is told why. */
+router.post("/upi-claims/:utr/reject", allow("credits.adjust"), recentSignIn(), sensitive, async (req, res) => {
+  const reason = z.object({ reason: z.string().trim().min(5).max(200) }).safeParse(req.body);
+  if (!reason.success) return res.status(400).json({ error: "bad_request", message: "Give a reason (at least 5 characters); the user sees it." });
+  const claim = await decideClaim(param(req, "utr"), "rejected", req.admin!.email ?? req.admin!.uid, reason.data.reason);
+  if (!claim) return res.status(409).json({ error: "not_pending", message: "This UPI payment is not waiting for approval." });
+  await withWorkspace(claim.uid, (workspace) => {
+    const purchase = workspace.purchases[claim.purchaseId];
+    if (purchase && purchase.status === "created") purchase.status = "cancelled";
+    addNotice(workspace, { kind: "payment", route: "wallet", title: "UPI payment not confirmed", body: `We could not confirm your UPI payment (UTR ${claim.utr}): ${reason.data.reason}. Reply in Support if you have paid.` });
+  });
+  await pushNotices(claim.uid);
+  await adminAudit(req, { action: "admin.upi.reject", target: claim.uid, outcome: "rejected" });
+  return res.json({ ok: true });
+});
+
 router.post("/payments/:uid/:id/recheck", allow("payments.recheck"), sensitive, async (req, res) => {
   const workspace = await peekWorkspace(param(req, "uid"));
   const purchase = workspace?.purchases[param(req, "id")];
@@ -737,7 +886,7 @@ router.get("/export/:report", allow("export"), async (req, res) => {
   const email = (uid: string) => users.get(uid)?.email ?? "";
   let rows: Record<string, unknown>[];
   if (report === "users") {
-    rows = filterUsers(req, snap.users).map((user) => ({ uid: user.uid, name: user.name, email: user.email, verified: user.emailVerified, status: user.suspended || user.disabled ? "suspended" : "active", registered: user.createdAt, lastSignIn: user.lastSignInAt, business: user.businessName, gstin: user.gstin, invoices: user.invoiceCount, purchaseBills: user.purchaseCount, draftInvoices: user.draftCount, invoicesLast30Days: user.invoicesLast30, lastInvoiceAt: user.lastInvoiceAt, ewbs: user.ewbTotal, balance: user.balance, purchasedCredits: user.purchasedCredits, consumedCredits: user.consumedCredits, paidPayments: user.paidPayments, paidRupees: (user.paidPaise / 100).toFixed(2) }));
+    rows = filterUsers(req, snap.users).map((user) => ({ uid: user.uid, name: user.name, email: user.email, verified: user.emailVerified, status: user.suspended || user.disabled ? "suspended" : "active", registered: user.createdAt, lastSignIn: user.lastSignInAt, business: user.businessName, gstin: user.gstin, invoices: user.invoiceCount, purchaseBills: user.purchaseCount, draftInvoices: user.draftCount, invoicesLast30Days: user.invoicesLast30, lastInvoiceAt: user.lastInvoiceAt, ewbs: user.ewbTotal, balance: user.balance, purchasedCredits: user.purchasedCredits, consumedCredits: user.consumedCredits, paidPayments: user.paidPayments, paidRupees: (user.paidPaise / 100).toFixed(2), uses: user.clientMix, signedUpOn: user.signupLegacy ? "mobile (before website launch)" : user.signupClient, mobileLastAt: user.androidLastAt ?? "", websiteLastAt: user.webLastAt ?? "" }));
   } else if (report === "ewbs") {
     rows = snap.ewbs.filter((ewb) => inRange(ewb.generatedAt, range)).map((ewb) => ({ ewbNumber: ewb.ewbNumber, generatedAt: ewb.generatedAt, status: ewb.status, provider: ewb.provider, invoiceNumber: ewb.invoiceNumber, invoiceDate: ewb.invoiceDate, totalRupees: (ewb.totalPaise / 100).toFixed(2), creditsCharged: ewb.creditsCharged, userEmail: email(ewb.uid), sellerGstin: ewb.sellerGstin, buyerName: ewb.buyerName }));
   } else if (report === "payments") {

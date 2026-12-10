@@ -28,7 +28,7 @@ export async function grantWelcomeCredits(workspaceId: string, gstin: string): P
     const claimed = await withDoc<Claim, boolean>("welcome_grants", gstin, (current) =>
       current ? { next: current, result: current.workspaceId === workspaceId } : { next: { gstin, workspaceId, credits, at: new Date().toISOString() }, result: true });
     if (!claimed) return { granted: 0, reason: "gstin_used" };
-    return await withWorkspace(workspaceId, (workspace) => {
+    const result = await withWorkspace<WelcomeResult>(workspaceId, (workspace) => {
       if (workspace.welcomeGstin) return { granted: 0, reason: "account_used" as const };
       workspace.welcomeGstin = gstin;
       workspace.wallet.balance += credits;
@@ -36,6 +36,12 @@ export async function grantWelcomeCredits(workspaceId: string, gstin: string): P
       workspace.wallet.ledger.push({ id: randomUUID(), at: new Date().toISOString(), kind: "grant", credits, status: "credited", note: `Free trial credits for ${gstin}` });
       return { granted: credits, balance: workspace.wallet.balance };
     });
+    // Another GSTIN of this account won the credits in the meantime (two logins saved at once):
+    // give this GSTIN's claim back, so it can still bring credits to another account.
+    if (result.reason === "account_used") {
+      await withDoc<Claim, null>("welcome_grants", gstin, (current) => ({ next: current && current.workspaceId === workspaceId ? null : current, result: null }));
+    }
+    return result;
   } catch (error) {
     logger.error({ err: (error as Error).message }, "Welcome credits failed");
     return { granted: 0 };

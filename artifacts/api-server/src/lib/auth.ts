@@ -2,6 +2,7 @@ import { createPublicKey, verify } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import { runWithContext } from "./context";
 import { isSuspended } from "./suspensions";
+import { clientOfHeader } from "./clients";
 
 /**
  * Identifies the calling workspace.
@@ -32,13 +33,44 @@ declare global {
   }
 }
 
+/** Google's signing keys could not be loaded (network or Google trouble): not the user's fault, so not a 401. */
+export class KeysUnavailableError extends Error {}
+
+const CERT_TIMEOUT_MS = 5_000;
+let inFlight: Promise<Record<string, string>> | null = null;
+
+async function fetchKeys() {
+  const response = await fetch(CERT_URL, { signal: AbortSignal.timeout(CERT_TIMEOUT_MS) });
+  if (!response.ok) throw new Error(`Firebase signing keys: HTTP ${response.status}`);
+  const keys = (await response.json()) as Record<string, string>;
+  if (!keys || typeof keys !== "object" || !Object.keys(keys).length) throw new Error("Firebase signing keys: empty response");
+  const maxAge = Number(/max-age=(\d+)/.exec(response.headers.get("cache-control") ?? "")?.[1] ?? 3600);
+  certs = { keys, expiresAt: Date.now() + maxAge * 1000 };
+  return keys;
+}
+
+/**
+ * Google's public keys, cached for their max-age. Parallel requests share one
+ * fetch (5 s timeout). When a refresh fails the last keys keep being used; with
+ * no keys at all it throws KeysUnavailableError.
+ */
 async function publicKeys() {
   if (certs && certs.expiresAt > Date.now()) return certs.keys;
-  const response = await fetch(CERT_URL);
-  if (!response.ok) throw new Error("Could not fetch Firebase signing keys.");
-  const maxAge = Number(/max-age=(\d+)/.exec(response.headers.get("cache-control") ?? "")?.[1] ?? 3600);
-  certs = { keys: (await response.json()) as Record<string, string>, expiresAt: Date.now() + maxAge * 1000 };
-  return certs.keys;
+  inFlight ??= fetchKeys().finally(() => {
+    inFlight = null;
+  });
+  try {
+    return await inFlight;
+  } catch (error) {
+    if (certs) return certs.keys;
+    throw new KeysUnavailableError(error instanceof Error ? error.message : "Could not fetch Firebase signing keys.");
+  }
+}
+
+/** Test hook: replace or clear the cached keys. */
+export function setCachedKeysForTest(keys: Record<string, string> | null, expiresAt = Date.now() + 3_600_000) {
+  certs = keys ? { keys, expiresAt } : null;
+  inFlight = null;
 }
 
 function decodeSegment(segment: string) {
@@ -109,8 +141,12 @@ export async function requireWorkspace(req: Request, res: Response, next: NextFu
       return res.status(403).json({ error: "account_suspended", message: "This account is suspended. Contact support." });
     }
     // Provider calls made while serving this request are logged against this account.
-    return runWithContext({ workspaceId: req.workspaceId, requestId: String(req.id ?? "") }, next);
-  } catch {
+    // `client` (website or mobile app) is for the admin panel only, never for what the request may do.
+    return runWithContext({ workspaceId: req.workspaceId, requestId: String(req.id ?? ""), client: clientOfHeader(req.header("x-client")) }, next);
+  } catch (error) {
+    if (error instanceof KeysUnavailableError) {
+      return res.status(503).json({ error: "auth_unavailable", message: "We could not check your sign-in just now. Please try again in a moment." });
+    }
     return res.status(401).json({ error: "auth_invalid", message: "Your session expired. Sign in again." });
   }
 }

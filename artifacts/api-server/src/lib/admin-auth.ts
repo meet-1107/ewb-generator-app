@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
-import { projectId, verifyIdToken } from "./auth";
+import { KeysUnavailableError, projectId, verifyIdToken } from "./auth";
 import { directory } from "./admin-directory";
 import { logger } from "./logger";
 import { appendLog } from "./store";
@@ -38,6 +38,10 @@ export const PERMISSIONS = {
   /** Support chat: read and reply to users. */
   support: ["super", "finance", "support"],
   admins: ["super"],
+  /** Admin intelligence pages (overview, API setup, repeat customers); names/GSTINs still need pii. */
+  bi: ["super", "finance", "support", "tech"],
+  /** Revenue intelligence (also needs payments): finance-level money figures. */
+  "bi.revenue": ["super", "finance"],
 } as const satisfies Record<string, readonly AdminRole[]>;
 export type Permission = keyof typeof PERMISSIONS;
 
@@ -105,7 +109,8 @@ export async function requireAdmin(req: Request, res: Response, next: NextFuncti
   let claims;
   try {
     claims = await verifyIdToken(token);
-  } catch {
+  } catch (error) {
+    if (error instanceof KeysUnavailableError) return res.status(503).json({ error: "auth_unavailable", message: "We could not check your sign-in just now. Please try again in a moment." });
     return res.status(401).json({ error: "auth_invalid", message: "Your session expired. Sign in again." });
   }
   if (!claims.emailVerified || !claims.email) return res.status(403).json({ error: "email_unverified", message: "Verify your email first." });

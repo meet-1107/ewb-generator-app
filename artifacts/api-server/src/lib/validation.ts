@@ -76,12 +76,43 @@ export const VEHICLE_PATTERN = /^([A-Z]{2}\d{1,2}[A-Z]{0,3}\d{4}|\d{2}BH\d{4}[A-
 
 export type FieldIssue = { field: string; section: "seller" | "buyer" | "invoice" | "items" | "transport"; message: string };
 
+/**
+ * Why goods move on a delivery challan, as the portal lists it (outward), with NIC's sub-supply code.
+ * Only these may travel on a challan; an outward supply needs a tax invoice or bill of supply.
+ */
+export const CHALLAN_TYPES: Record<string, string> = {
+  "Job work": "4",
+  "SKD/CKD/Lots": "9",
+  "For own use": "5",
+  "Exhibition or fairs": "12",
+  "Line sales": "10",
+  "Recipient not known": "11",
+  Others: "8",
+};
+/** Challans where the goods stay with the supplier: the portal wants the supplier's own GSTIN as consignee. */
+export const SELF_CHALLAN = new Set(["For own use", "Exhibition or fairs", "Line sales", "Recipient not known"]);
+
+/** NIC document type for the app's document type; null for ones the portal has no outward e-way bill for. */
+export function nicDocType(documentType: string): "INV" | "BIL" | "CHL" | null {
+  const type = (documentType || "Tax invoice").trim().toLowerCase();
+  if (type === "tax invoice") return "INV";
+  if (type === "bill of supply") return "BIL";
+  if (type === "delivery challan") return "CHL";
+  return null;
+}
+
 export type EwbInput = {
   invoiceId: string;
   invoiceNumber: string;
   invoiceDate: string;
   documentType: string;
+  /** Delivery challan only: why the goods move (a CHALLAN_TYPES key). */
+  challanType?: string;
+  /** Delivery challan "Others": what it is. */
+  challanDesc?: string;
   supplyType: "intra" | "inter";
+  /** State where the goods are supplied (decides CGST+SGST vs IGST); the buyer's state when absent. */
+  placeOfSupply?: string;
   seller: { name: string; gstin: string; address: string; state: string; pincode: string };
   buyer: { name: string; gstin: string; address: string; state: string; pincode: string };
   /** Where the goods leave from, when not the seller's address. */
@@ -114,6 +145,20 @@ export function validateEwb(input: EwbInput, now = new Date()): { issues: FieldI
   const warnings: string[] = [];
   const push = (section: FieldIssue["section"], field: string, message: string) => issues.push({ section, field, message });
 
+  // The document must be one the portal takes for an outward movement.
+  const docType = nicDocType(input.documentType);
+  const selfChallan = docType === "CHL" && SELF_CHALLAN.has(input.challanType ?? "");
+  if (!docType) {
+    push("invoice", "documentType", `The e-way bill portal has no e-way bill for a ${input.documentType.toLowerCase()}. For goods coming back from a buyer, the buyer makes the e-way bill (or use a delivery challan). For goods you send, use a tax invoice, bill of supply or delivery challan.`);
+  } else if (docType === "CHL") {
+    // Apps before 1.3.21 have no field for it: tell them to update rather than leave them stuck.
+    if (!input.challanType) push("invoice", "challanType", "A delivery challan e-way bill needs the reason the goods move (job work, own use, exhibition, line sales…), as the portal asks. Update E-Way Easy to the latest version, then choose it under Invoice details.");
+    else if (!CHALLAN_TYPES[input.challanType]) push("invoice", "challanType", "Choose why the goods move on this delivery challan (job work, own use, exhibition, line sales…). The portal allows a challan only for these.");
+    else if (input.challanType === "Others" && !input.challanDesc?.trim()) push("invoice", "challanDesc", "Describe the movement for a delivery challan of type Others.");
+  } else if (docType === "BIL" && input.lines.some((line) => line.taxablePaise > 0 && line.taxRate > 0)) {
+    push("items", "lines", "A bill of supply carries no GST. Set GST to 0% on every item, or make a tax invoice instead.");
+  }
+
   if (!input.seller.name.trim()) push("seller", "sellerName", "Seller name is required.");
   const sellerGstinIssue = gstinProblem(input.seller.gstin);
   if (sellerGstinIssue) push("seller", "sellerGstin", sellerGstinIssue);
@@ -128,6 +173,10 @@ export function validateEwb(input: EwbInput, now = new Date()): { issues: FieldI
   if (input.buyer.gstin.trim() && input.buyer.gstin.trim().toUpperCase() !== "URP") {
     const buyerIssue = gstinProblem(input.buyer.gstin);
     if (buyerIssue) push("buyer", "buyerGstin", buyerIssue);
+    // The portal refuses an outward supply invoice to the supplier's own GSTIN (own-use style challans go to self anyway).
+    else if (!selfChallan && input.challanType !== "Others" && input.buyer.gstin.trim().toUpperCase() === input.seller.gstin.trim().toUpperCase()) {
+      push("buyer", "buyerGstin", "Receiver GSTIN is the same as the seller GSTIN. The e-way bill portal does not accept a bill to yourself; choose the real buyer.");
+    }
   }
   if (!/^[1-9]\d{5}$/.test(input.buyer.pincode.trim())) push("buyer", "buyerPincode", "Receiver PIN code must be 6 digits.");
   if (input.dispatch && !/^[1-9]\d{5}$/.test(input.dispatch.pincode.trim())) push("seller", "dispatchPincode", "Dispatch PIN code must be 6 digits.");
@@ -136,12 +185,13 @@ export function validateEwb(input: EwbInput, now = new Date()): { issues: FieldI
   if (input.shipTo && !stateFromName(input.shipTo.state)) push("buyer", "shipToState", "Choose the delivery state.");
   const buyerState = stateFromName(input.buyer.state);
   if (!buyerState) push("buyer", "buyerState", "Choose the receiver state from the list.");
-  if (sellerState && buyerState) {
-    const expected = sellerState.code === buyerState.code ? "intra" : "inter";
+  const supplyState = (input.placeOfSupply && stateFromName(input.placeOfSupply)) || buyerState;
+  if (sellerState && supplyState) {
+    const expected = sellerState.code === supplyState.code ? "intra" : "inter";
     if (expected !== input.supplyType) {
       push("invoice", "supplyType", expected === "intra"
-        ? "Seller and receiver are in the same state, so supply must be within state (CGST + SGST)."
-        : "Seller and receiver are in different states, so supply must be inter-state (IGST).");
+        ? "Seller and place of supply are in the same state, so supply must be within state (CGST + SGST)."
+        : "Place of supply is in another state than the seller, so supply must be inter-state (IGST).");
     }
   }
 

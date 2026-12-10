@@ -20,12 +20,12 @@ export const MAX_PURCHASE = 100_000;
 
 type PaymentLink = { id: string; short_url: string; status: string; amount: number; amount_paid?: number; payments?: { payment_id: string; status: string }[] | null };
 
-async function razorpay<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+async function razorpay<T>(method: "GET" | "POST", path: string, body?: unknown, timeoutMs = 20_000): Promise<T> {
   const response = await fetch(`${baseUrl}${path}`, {
     method,
     headers: { authorization: `Basic ${Buffer.from(`${keyId}:${keySecret}`).toString("base64")}`, "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(20_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const json = (await response.json().catch(() => ({}))) as T & { error?: { description?: string } };
   if (!response.ok) throw new Error(json.error?.description ?? `Razorpay request failed (${response.status}).`);
@@ -50,8 +50,9 @@ export async function createPaymentLink(args: { workspaceId: string; credits: nu
 }
 
 /** Current state of a payment link: "paid" once the full amount is captured. */
-export async function fetchPaymentLink(id: string) {
-  const link = await razorpay<PaymentLink>("GET", `/v1/payment_links/${encodeURIComponent(id)}`);
+/** `timeoutMs`: shorter for background re-checks (default 20 s). */
+export async function fetchPaymentLink(id: string, { timeoutMs }: { timeoutMs?: number } = {}) {
+  const link = await razorpay<PaymentLink>("GET", `/v1/payment_links/${encodeURIComponent(id)}`, undefined, timeoutMs);
   const paid = link.status === "paid" && (link.amount_paid ?? 0) >= link.amount;
   return { status: paid ? ("paid" as const) : link.status === "expired" ? ("expired" as const) : link.status === "cancelled" ? ("cancelled" as const) : ("created" as const), amountPaid: link.amount_paid ?? 0, paymentId: link.payments?.find((item) => item.status === "captured")?.payment_id };
 }

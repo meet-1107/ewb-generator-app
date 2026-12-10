@@ -1,17 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { grantWelcomeCredits } from "../lib/welcome";
-import { rateLimit } from "../lib/rate-limit";
 import { Router, type IRouter, type Response } from "express";
 import { z } from "zod";
 import { ewbProvider, type ProviderContext } from "../providers/ewb-provider";
-import { placeOf, testCredentials, transactionTypeOf } from "../providers/gstinapi-ewb-provider";
+import { LOGIN_MESSAGES, placeOf, testCredentials, transactionTypeOf } from "../providers/gstinapi-ewb-provider";
 import { currentContext } from "../lib/context";
 import { audit, currentPeriod, withWorkspace, type CewbRecord, type EwbRecord, type Workspace } from "../lib/store";
 import { decryptSecret, encryptSecret, loginFingerprint, secretsConfigured } from "../lib/secrets";
+import { logAttempt, loginHints, noteAttempt } from "../lib/login-checks";
 import { holdCredits, refundCredits, settleCredits, walletSummary } from "../lib/wallet";
 import { noticeEwbGenerated, pushNotices } from "../lib/notify";
 import { bump } from "../lib/metrics";
-import { gstinProblem, stateFromName, VEHICLE_PATTERN, type EwbInput } from "../lib/validation";
+import { computeValidity, gstinProblem, nicDocType, stateFromName, VEHICLE_PATTERN, type EwbInput } from "../lib/validation";
 
 const router: IRouter = Router();
 
@@ -21,7 +21,10 @@ const inputSchema = z.object({
   invoiceNumber: z.string().max(40),
   invoiceDate: z.string().max(10),
   documentType: z.string().max(40),
+  challanType: z.string().max(30).optional(),
+  challanDesc: z.string().max(40).optional(),
   supplyType: z.enum(["intra", "inter"]),
+  placeOfSupply: z.string().max(60).optional(),
   seller: party,
   buyer: party,
   dispatch: z.object({ address: z.string().max(400), state: z.string().max(60), pincode: z.string().max(6) }).optional(),
@@ -53,9 +56,27 @@ function providerMissing(res: Response) {
 }
 
 /** Re-derives time-based status so clients never see a stale "active". */
+/** NIC lets Part-B be added to a Part-A-only bill for 15 days; its validity starts only then. */
+export const PART_B_WINDOW_MS = 15 * 86_400_000;
+
 export function refreshStatus(record: EwbRecord, now = Date.now()) {
-  if (record.status !== "cancelled" && now > Date.parse(record.validUntil)) record.status = "expired";
+  if (record.status === "cancelled") return record;
+  // Older servers saved Part-A-only bills as expired after a day; they still have their 15 days for Part-B.
+  const transport = record.transport as Partial<EwbRecord["transport"]> | undefined;
+  const noPartB = Boolean(transport) && (transport!.mode === "Road" || !transport!.mode ? !transport!.vehicleNumber : !transport!.docNumber);
+  if (record.status === "expired" && noPartB && !record.extensionCount && now <= Date.parse(record.generatedAt) + PART_B_WINDOW_MS) record.status = "part_b_pending";
+  if (record.status === "expired") return record;
+  const end = record.status === "part_b_pending" ? Math.max(Date.parse(record.validUntil), Date.parse(record.generatedAt) + PART_B_WINDOW_MS) : Date.parse(record.validUntil);
+  if (now > end) record.status = "expired";
   return record;
+}
+
+/** A Part-A-only bill getting its first Part-B: its validity starts now. */
+function startValidity(record: EwbRecord) {
+  const km = record.nicDistanceKm ?? Number(record.transport.distanceKm);
+  const fresh = computeValidity(new Date(), km || 1, record.transport.vehicleType);
+  record.validUntil = fresh.validUntil.toISOString();
+  record.validityDays = fresh.days;
 }
 
 /** Provider context for `gstin`: its decrypted portal login, or null when the provider doesn't need one. */
@@ -117,7 +138,11 @@ function outcomeUnknown(res: Response, reference: string) {
 }
 
 /** Document numbers compare without case or surrounding spaces. */
-const docKey = (gstin: string, number: string) => `${gstin.trim().toUpperCase()}|${number.trim().toUpperCase()}`;
+/** The portal keeps one bill per GSTIN + document type + number: challan 5 and invoice 5 are different documents. */
+const docKey = (gstin: string, number: string, documentType = "") => {
+  const type = nicDocType(documentType) ?? "INV";
+  return `${gstin.trim().toUpperCase()}|${type === "INV" ? "" : `${type}:`}${number.trim().toUpperCase()}`;
+};
 
 function rollUsage(workspace: Workspace) {
   const period = currentPeriod();
@@ -162,7 +187,7 @@ router.post("/ewb/generate", async (req, res) => {
   // Requests are stored under their idempotency key.
   const requestKey = key.data;
   // One submission per document number at a time, whatever key it carries (two queued taps make two keys).
-  const lockKey = `doc|${docKey(input.seller.gstin, input.invoiceNumber)}`;
+  const lockKey = `doc|${docKey(input.seller.gstin, input.invoiceNumber, input.documentType)}`;
   const claim = await withWorkspace(req.workspaceId, (workspace) => {
     const existing = workspace.requests[requestKey];
     if (existing?.state === "generated" && existing.ewbId) return { kind: "replay" as const, ewb: workspace.ewbs[existing.ewbId] };
@@ -181,7 +206,7 @@ router.post("/ewb/generate", async (req, res) => {
     const duplicate = live.find((ewb) => ewb.invoiceId === input.invoiceId);
     if (duplicate) return { kind: "duplicate" as const, ewb: duplicate };
     // The portal keys bills by GSTIN + document number: another invoice with this number would get its bill back.
-    const sameNumber = live.find((ewb) => docKey(ewb.sellerGstin, ewb.invoiceNumber) === docKey(input.seller.gstin, input.invoiceNumber));
+    const sameNumber = live.find((ewb) => docKey(ewb.sellerGstin, ewb.invoiceNumber, ewb.documentType) === docKey(input.seller.gstin, input.invoiceNumber, input.documentType));
     if (sameNumber) return { kind: "duplicate_number" as const, ewb: sameNumber };
     const knownNumbers = Object.values(workspace.ewbs).map((ewb) => ewb.ewbNumber);
     const lock = workspace.requests[lockKey];
@@ -240,7 +265,12 @@ router.post("/ewb/generate", async (req, res) => {
     const request = workspace.requests[requestKey]!;
     request.completedAt = new Date().toISOString();
     // Released whatever the outcome; the bill itself (or its absence) now guards the number.
-    workspace.requests[lockKey]!.state = result.ok ? "generated" : "rejected";
+    // An unknown outcome may have made a bill at the portal: a later attempt (any key) may claim it.
+    workspace.requests[lockKey]!.state = result.ok ? "generated" : UNKNOWN_OUTCOME.has(result.code) ? "unknown" : "rejected";
+    // The bill shows whether the saved portal login works: remember it for the login screen.
+    const login = workspace.ewbCredentials[input.seller.gstin.trim().toUpperCase()];
+    if (login && result.ok) Object.assign(login, { status: "verified", verifiedAt: new Date().toISOString() });
+    if (login && !result.ok && result.code === "LOGIN_INVALID") login.status = "refused";
     if (!result.ok) {
       const unknown = UNKNOWN_OUTCOME.has(result.code);
       request.state = unknown ? "unknown" : "rejected";
@@ -252,7 +282,8 @@ router.post("/ewb/generate", async (req, res) => {
       audit(workspace, req.actor, "ewb.generate", input.invoiceId, `${unknown ? "unknown" : "rejected"}:${result.code}`);
       return { ok: false as const, unknown, result };
     }
-    if (result.alreadyExisted && !claim.retry) {
+    // "Already existed" after the client's own automatic retry is the bill its first try made.
+    if (result.alreadyExisted && !claim.retry && !result.afterRetry) {
       // The document number already had a bill on the portal (made there, or by an invoice since deleted):
       // that old bill is not this invoice's. Not charged; the invoice needs a new number.
       request.state = "rejected";
@@ -296,6 +327,7 @@ router.post("/ewb/generate", async (req, res) => {
       history: [{ at: now, action: "Generated", detail: `Valid for ${result.validityDays} day${result.validityDays === 1 ? "" : "s"}` }],
       extensionCount: 0,
       documentType: input.documentType,
+      ...(input.challanType ? { challanType: input.challanType } : {}),
       transactionType: transactionTypeOf(input),
       dispatch: (({ address, state, pincode }) => ({ place: placeOf({ address, state }), state: stateFromName(state)?.name ?? state, pincode }))(input.dispatch ?? input.seller),
       delivery: (({ address, state, pincode }) => ({ place: placeOf({ address, state }), state: stateFromName(state)?.name ?? state, pincode }))(input.shipTo ?? input.buyer),
@@ -323,7 +355,7 @@ router.post("/ewb/generate", async (req, res) => {
     if ("duplicateOf" in outcome) return res.status(409).json({ error: "duplicate_number", message: `Invoice number ${input.invoiceNumber} already has e-way bill ${outcome.duplicateOf}. Each invoice needs its own number.` });
     if (outcome.unknown) return outcomeUnknown(res, claim.requestId.slice(0, 8));
     const failed = outcome.result as Extract<typeof result, { ok: false }>;
-    return res.status(422).json({ error: "rejected", message: failed.message, issues: failed.issues, reference: claim.requestId.slice(0, 8) });
+    return res.status(422).json({ error: "rejected", code: failed.code, message: failed.message, issues: failed.issues, reference: claim.requestId.slice(0, 8) });
   }
   await pushNotices(req.workspaceId);
   return res.status(201).json({ ewb: outcome.record, balance: outcome.wallet });
@@ -439,7 +471,9 @@ router.post("/ewb/:id/actions", async (req, res) => {
       record.history.push({ at: now, action: "Cancelled", detail: body.reason });
     } else if (body.action === "extend") {
       record.validUntil = result.validUntil!.toISOString();
-      record.status = record.transport.vehicleNumber ? "active" : "part_b_pending";
+      // Rail / air / ship bills carry a transport document instead of a vehicle number.
+      const partB = record.transport.mode === "Road" || !record.transport.mode ? Boolean(record.transport.vehicleNumber) : Boolean(record.transport.docNumber);
+      record.status = partB ? "active" : "part_b_pending";
       record.extensionCount += 1;
       record.history.push({ at: now, action: "Validity extended", detail: `${body.reason} · ${body.remainingKm} km remaining` });
     } else {
@@ -447,6 +481,8 @@ router.post("/ewb/:id/actions", async (req, res) => {
       record.history.push({ at: now, action: "Vehicle updated", detail: `${record.transport.vehicleNumber || "None"} → ${vehicle} · ${body.reason}` });
       record.transport = { ...record.transport, vehicleNumber: vehicle };
       if (result.validUntil) record.validUntil = result.validUntil.toISOString();
+      // NIC starts the validity when Part-B is first entered, not when Part-A was made.
+      else if (record.status === "part_b_pending") startValidity(record);
       if (record.status === "part_b_pending") record.status = "active";
     }
     record.updatedAt = now;
@@ -460,8 +496,12 @@ router.post("/ewb/:id/actions", async (req, res) => {
 /* ---------- Consolidated e-way bills ---------- */
 
 const consolidateSchema = z.object({
-  ewbIds: z.array(z.string().min(1).max(80)).min(1).max(100),
-  vehicleNumber: z.string().min(1).max(15),
+  ewbIds: z.array(z.string().min(1).max(80)).max(100).default([]),
+  /** Bills not made in this workspace (a transporter carrying other suppliers' goods), by 12-digit number. */
+  otherEwbNumbers: z.array(z.string().regex(/^\d{12}$/)).max(100).default([]),
+  /** Whose portal login makes the consolidated bill; defaults to the selected bills' supplier. */
+  gstin: z.string().max(15).optional(),
+  vehicleNumber: z.string().max(15).default(""),
   fromPlace: z.string().min(1).max(50),
   fromState: z.string().min(1).max(60),
   transMode: z.enum(["Road", "Rail", "Air", "Ship"]).default("Road"),
@@ -478,11 +518,20 @@ router.post("/ewb-consolidated", async (req, res) => {
   if (!ewbProvider) return providerMissing(res);
   const parsed = consolidateSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "bad_request", message: "Choose bills and add the vehicle, place and state." });
-  const body = { ...parsed.data, vehicleNumber: parsed.data.vehicleNumber.replace(/[\s-]/g, "").toUpperCase(), ewbIds: [...new Set(parsed.data.ewbIds)] };
+  const body = {
+    ...parsed.data,
+    vehicleNumber: parsed.data.vehicleNumber.replace(/[\s-]/g, "").toUpperCase(),
+    ewbIds: [...new Set(parsed.data.ewbIds)],
+    otherEwbNumbers: [...new Set(parsed.data.otherEwbNumbers)],
+    gstin: parsed.data.gstin?.trim().toUpperCase() || undefined,
+  };
+  if (!body.ewbIds.length && !body.otherEwbNumbers.length) return res.status(400).json({ error: "bad_request", message: "Choose at least one e-way bill." });
+  if (body.ewbIds.length + body.otherEwbNumbers.length > 100) return res.status(400).json({ error: "bad_request", message: "A consolidated bill can carry up to 100 e-way bills." });
+  if (body.otherEwbNumbers.length && !body.gstin) return res.status(400).json({ error: "bad_request", message: "Choose the GSTIN whose portal login makes the consolidated bill." });
   if (body.transMode === "Road" && !VEHICLE_PATTERN.test(body.vehicleNumber)) return res.status(400).json({ error: "vehicle_format", message: "Vehicle number format looks wrong (example: MH12AB1234)." });
   if (!stateFromName(body.fromState)) return res.status(400).json({ error: "bad_request", message: "Choose the state the vehicle starts from." });
   if (body.transMode !== "Road" && (!body.transDocNo?.trim() || !body.transDocDate?.trim())) return res.status(400).json({ error: "bad_request", message: "Add the transport document number and date for rail, air or ship." });
-  const target = `cewb|${[...body.ewbIds].sort().join(",")}`.slice(0, 300);
+  const target = `cewb|${[...body.ewbIds, ...body.otherEwbNumbers].sort().join(",")}`.slice(0, 300);
 
   const claim = await withWorkspace(req.workspaceId, (workspace) => {
     const bills = body.ewbIds.map((id) => workspace.ewbs[id]);
@@ -490,16 +539,24 @@ router.post("/ewb-consolidated", async (req, res) => {
     const records = bills.map((bill) => refreshStatus(bill!));
     const unusable = records.find((bill) => bill.status === "cancelled" || bill.status === "expired");
     if (unusable) return { kind: "error" as const, status: 409, message: `${unusable.ewbNumber} is ${unusable.status}; only active bills can be consolidated.` };
+    const moved = records.find((bill) => bill.consolidatedInto);
+    if (moved) return { kind: "error" as const, status: 409, message: `${moved.ewbNumber} is already in consolidated bill ${moved.consolidatedInto}.` };
+    // The same bills sent again within minutes (a double tap, a retry): that trip already has its bill.
+    const wanted = [...records.map((bill) => bill.ewbNumber), ...body.otherEwbNumbers].sort().join(",");
+    const recent = Object.values(workspace.cewbs).find((cewb) => Date.now() - Date.parse(cewb.createdAt) < 10 * 60_000 && [...cewb.ewbNumbers].sort().join(",") === wanted);
+    if (recent) return { kind: "error" as const, status: 409, message: `These bills already have consolidated bill ${recent.cewbNumber}, made a few minutes ago.` };
     const gstins = new Set(records.map((bill) => bill.sellerGstin));
-    if (gstins.size > 1) return { kind: "error" as const, status: 409, message: "Consolidate bills from one GSTIN at a time." };
-    const gstin = records[0]!.sellerGstin;
+    if (!body.gstin && gstins.size > 1) return { kind: "error" as const, status: 409, message: "Consolidate bills from one GSTIN at a time." };
+    const gstin = body.gstin ?? records[0]!.sellerGstin;
+    const own = new Set(records.map((bill) => bill.ewbNumber));
+    const others = body.otherEwbNumbers.filter((number) => !own.has(number));
     const ctx = contextFor(workspace, gstin);
     if ("missing" in ctx) return { kind: "credentials" as const, gstin };
     if (claimTarget(workspace, target, req.actor) === "busy") return { kind: "busy" as const };
     const held = holdCredits(workspace, "consolidate", target);
     if (!held.ok) return { kind: "credits" as const, cost: held.cost, balance: held.balance };
-    return { kind: "held" as const, holdId: held.entryId, ctx, ewbNumbers: records.map((bill) => bill.ewbNumber) };
-  }, { ewbs: body.ewbIds });
+    return { kind: "held" as const, holdId: held.entryId, ctx, gstin, others, ewbNumbers: [...records.map((bill) => bill.ewbNumber), ...others] };
+  }, { ewbs: body.ewbIds, cewbs: "all" });
   if (claim.kind === "error") return res.status(claim.status).json({ error: "not_allowed", message: claim.message });
   if (claim.kind === "credentials") return credentialsMissing(res, claim.gstin);
   if (claim.kind === "busy") return busy(res);
@@ -526,6 +583,8 @@ router.post("/ewb-consolidated", async (req, res) => {
       provider: ewbProvider!.id,
       ewbIds: body.ewbIds,
       ewbNumbers: claim.ewbNumbers,
+      ...(claim.others.length ? { otherEwbNumbers: claim.others } : {}),
+      gstin: claim.gstin,
       vehicleNumber: body.vehicleNumber,
       fromPlace: body.fromPlace.trim(),
       fromState: stateFromName(body.fromState)!.name,
@@ -539,9 +598,13 @@ router.post("/ewb-consolidated", async (req, res) => {
     for (const id of body.ewbIds) {
       const record = workspace.ewbs[id]!;
       record.consolidatedInto = cewb.cewbNumber;
-      record.transport = { ...record.transport, vehicleNumber: body.vehicleNumber };
-      if (record.status === "part_b_pending") record.status = "active";
-      record.history.push({ at: now, action: "Consolidated", detail: `Moved under consolidated bill ${cewb.cewbNumber} · vehicle ${body.vehicleNumber}` });
+      if (body.transMode === "Road") record.transport = { ...record.transport, vehicleNumber: body.vehicleNumber };
+      if (record.status === "part_b_pending") {
+        startValidity(record);
+        record.status = "active";
+      }
+      const carrier = body.transMode === "Road" ? `vehicle ${body.vehicleNumber}` : `${body.transMode.toLowerCase()} doc ${body.transDocNo ?? ""}`.trim();
+      record.history.push({ at: now, action: "Consolidated", detail: `Moved under consolidated bill ${cewb.cewbNumber} · ${carrier}` });
       record.updatedAt = now;
     }
     settleCredits(workspace, claim.holdId, { ewbNumber: cewb.cewbNumber, targetId: cewb.id });
@@ -555,54 +618,97 @@ router.post("/ewb-consolidated", async (req, res) => {
 
 router.get("/ewb-credentials", async (req, res) => {
   const credentials = await withWorkspace(req.workspaceId, (workspace) =>
-    Object.values(workspace.ewbCredentials).map(({ gstin, username, updatedAt }) => ({ gstin, username, updatedAt })),
+    Object.values(workspace.ewbCredentials).map(({ gstin, username, updatedAt, status, verifiedAt }) => ({ gstin, username, updatedAt, status: status ?? null, verifiedAt: verifiedAt ?? null })),
   );
   // provider: "none" when the server has no e-way bill provider (e.g. GSTINAPI_KEY missing), so the app does not call it sandbox.
   res.json({ credentials, required: Boolean(ewbProvider?.needsCredentials), canStore: secretsConfigured, provider: ewbProvider ? (ewbProvider.sandbox ? "test" : "live") : "none", providerId: ewbProvider?.id ?? null });
 });
 
-/** Saving a login asks the portal to check it: a few per account, so it cannot be used to probe logins. */
-const credentialLimit = rateLimit({ windowMs: 15 * 60_000, max: 20, by: "workspace" });
-
-router.put("/ewb-credentials", credentialLimit, async (req, res) => {
+/**
+ * Saving a login asks the portal to check it. No limit of our own: gstinapi.in already allows only
+ * 3 checks per GSTIN every 15 minutes, and its 429 is explained to the user (the login is saved unchecked).
+ */
+router.put("/ewb-credentials", async (req, res) => {
   const parsed = z.object({ gstin: z.string().length(15), username: z.string().min(1).max(60), password: z.string().min(1).max(100) }).safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: "bad_request", message: "Enter the GSTIN, API username and password." });
-  const gstin = parsed.data.gstin.toUpperCase();
+  if (!parsed.success) return res.status(400).json({ error: "bad_request", message: "Please enter your GSTIN, API username and password." });
+  const gstin = parsed.data.gstin.trim().toUpperCase();
   if (gstinProblem(gstin)) return res.status(400).json({ error: "bad_request", message: gstinProblem(gstin) });
   if (!secretsConfigured) return res.status(503).json({ error: "not_configured", message: "The server cannot store passwords securely yet (EWB_CREDENTIALS_SECRET is not set)." });
   // Check the login with the portal first so a typo is caught now, not at generation.
-  let check: { valid: boolean | null; message: string; rateLimited?: boolean } = { valid: null, message: "" };
-  const username = parsed.data.username.trim();
-  const fingerprint = loginFingerprint(gstin, username, parsed.data.password);
-  // Every check is kept in the account's audit log (valid / refused / unchecked), for support.
-  const note = (outcome: string) => withWorkspace(req.workspaceId, (workspace) => audit(workspace, req.actor, "ewb.credentials.check", gstin, outcome)).catch(() => undefined);
+  let check: { valid: boolean | null; message: string; rateLimited?: boolean; detail?: string } = { valid: null, message: "" };
+  // Pasted logins often carry spaces or invisible characters, which the portal refuses.
+  const username = cleanLogin(parsed.data.username);
+  const password = parsed.data.password.replace(INVISIBLE, "").trim();
+  if (!username || !password) return res.status(400).json({ error: "bad_request", message: "Please enter your GSTIN, API username and password." });
+  const fingerprint = loginFingerprint(gstin, username, password);
+  // Every check is kept in the account's audit log and its login attempts (what changed, the portal's words), for support.
+  const note = (outcome: string, portal?: string) => withWorkspace(req.workspaceId, (workspace) => {
+    audit(workspace, req.actor, "ewb.credentials.check", gstin, outcome);
+    return noteAttempt(workspace, { gstin, username, password, outcome, portal });
+  }).then((attempt) => logAttempt(req.workspaceId, attempt)).catch(() => undefined);
+  const hintsFor = () => withWorkspace(req.workspaceId, (workspace) => loginHints(gstin, username, password, workspace.loginAttempts ?? [])).catch(() => []);
+  let checksLeft: number | undefined;
+  let retryAt: string | undefined;
   if (ewbProvider?.id === "gstinapi") {
-    try {
-      check = await testCredentials({ gstin, username, password: parsed.data.password });
-    } catch {
-      check = { valid: null, message: "Could not check the login right now; it was saved and will be checked on first use." };
+    // gstinapi.in allows 3 checks per GSTIN every 15 minutes. Spend one only when it can help:
+    // never on a login the portal just refused, never while the provider is refusing checks anyway.
+    const gate = await withWorkspace(req.workspaceId, (workspace) => {
+      const now = Date.now();
+      const refused = workspace.refusedLogins?.[gstin];
+      if (refused && refused.fingerprint === fingerprint && now - Date.parse(refused.at) < REFUSED_MEMORY_MS) return { kind: "refused" as const, at: refused.at };
+      const record = ((workspace.credentialChecks ??= {})[gstin] ??= { at: [] });
+      record.at = record.at.filter((at) => now - Date.parse(at) < CHECK_WINDOW_MS);
+      const blockedUntil = Math.max(record.blockedUntil ? Date.parse(record.blockedUntil) : 0, record.at.length >= CHECKS_PER_WINDOW ? Date.parse(record.at[0]!) + CHECK_WINDOW_MS : 0);
+      if (blockedUntil > now) return { kind: "blocked" as const, until: new Date(blockedUntil).toISOString() };
+      record.at.push(new Date(now).toISOString());
+      return { kind: "go" as const, left: CHECKS_PER_WINDOW - record.at.length };
+    });
+    if (gate.kind === "refused") {
+      const hints = await hintsFor();
+      await note("refused_again_skipped", PORTAL_108);
+      return res.status(400).json({ error: "credentials_invalid", repeated: true, portal: PORTAL_108, hints, message: `You entered the same username and password that the portal refused at ${istTime(gate.at)}. It was not sent again (only 3 checks are allowed every 15 minutes). Change the wrong field and try again.` });
     }
-    if (check.valid === false) {
-      await withWorkspace(req.workspaceId, (workspace) => {
-        (workspace.refusedLogins ??= {})[gstin] = { fingerprint, at: new Date().toISOString() };
-        audit(workspace, req.actor, "ewb.credentials.check", gstin, "refused");
-      });
-      return res.status(400).json({ error: "credentials_invalid", message: `The portal refused this login: ${check.message}` });
-    }
-    // Not checked (check limit reached, portal slow or down): a login the portal refused
-    // a moment ago is not saved just because it could not be checked again.
-    if (check.valid === null) {
-      const refused = await withWorkspace(req.workspaceId, (workspace) => workspace.refusedLogins?.[gstin]);
-      if (refused && refused.fingerprint === fingerprint && Date.now() - Date.parse(refused.at) < 30 * 60_000) {
-        await note("refused_again");
-        return res.status(400).json({ error: "credentials_invalid", message: "The portal refused this same username and password a few minutes ago. Check the API username (grey part + your 3 letters) and the password, or create a new API login on the portal." });
+    if (gate.kind === "blocked") {
+      // No call: it could only come back 429. Saved unchecked; the first bill checks it.
+      retryAt = gate.until;
+      check = { valid: null, rateLimited: true, message: `${LOGIN_MESSAGES.rateLimited} Next check possible after ${istTime(gate.until)}.` };
+    } else {
+      checksLeft = gate.left;
+      try {
+        check = await testCredentials({ gstin, username, password });
+      } catch {
+        check = { valid: null, message: LOGIN_MESSAGES.unavailable };
+      }
+      if (check.rateLimited) {
+        // The provider counted checks we did not see (another device, an earlier version): wait it out.
+        retryAt = new Date(Date.now() + CHECK_WINDOW_MS).toISOString();
+        checksLeft = 0;
+        check = { ...check, message: `${LOGIN_MESSAGES.rateLimited} Next check possible after ${istTime(retryAt)}.` };
+        await withWorkspace(req.workspaceId, (workspace) => {
+          const record = ((workspace.credentialChecks ??= {})[gstin] ??= { at: [] });
+          record.blockedUntil = retryAt;
+        });
       }
     }
-    await note(check.valid === true ? "valid" : check.rateLimited ? "unchecked_rate_limited" : "unchecked");
+    if (check.valid === false) {
+      // Hints are worked out before this attempt is added, so it is not counted against itself.
+      const hints = await hintsFor();
+      await withWorkspace(req.workspaceId, (workspace) => {
+        (workspace.refusedLogins ??= {})[gstin] = { fingerprint, at: new Date().toISOString() };
+      });
+      await note("refused", check.detail || PORTAL_108);
+      // A saved login that works is left as it is: only this new one was refused.
+      const left = checksLeft !== undefined ? ` Checks left in this 15-minute window: ${checksLeft} of ${CHECKS_PER_WINDOW}.` : "";
+      const portal = (check.detail || PORTAL_108).slice(0, 200);
+      // The portal's own words lead the message, so apps of every version show them.
+      return res.status(400).json({ error: "credentials_invalid", message: `Portal said: "${portal}". The portal gives this answer whether the username, the password or the GSP is wrong. ${check.message}${left}`, checksLeft, portal, hints, ...(check.detail ? { detail: check.detail.slice(0, 200) } : {}) });
+    }
+    await note(check.valid === true ? "valid" : check.rateLimited ? "unchecked_rate_limited" : "unchecked", check.detail);
   }
   const saved = await withWorkspace(req.workspaceId, (workspace) => {
     const updatedAt = new Date().toISOString();
-    workspace.ewbCredentials[gstin] = { gstin, username, passwordEnc: encryptSecret(parsed.data.password), updatedAt };
+    const status = check.valid === true || ewbProvider?.id !== "gstinapi" ? "verified" as const : "unchecked" as const;
+    workspace.ewbCredentials[gstin] = { gstin, username, passwordEnc: encryptSecret(password), updatedAt, status, ...(status === "verified" ? { verifiedAt: updatedAt } : {}) };
     // Saved: a refusal of an earlier login no longer applies.
     if (check.valid === true) delete workspace.refusedLogins?.[gstin];
     audit(workspace, req.actor, "ewb.credentials.save", gstin, "ok");
@@ -611,8 +717,21 @@ router.put("/ewb-credentials", credentialLimit, async (req, res) => {
   // First portal login of a GSTIN that never had free credits: the trial credits, only once the
   // portal has accepted the login (an unchecked one could be made up to collect them).
   const welcome = check.valid === true || ewbProvider?.id !== "gstinapi" ? await grantWelcomeCredits(req.workspaceId, gstin) : { granted: 0, balance: undefined };
-  return res.json({ credential: saved, checked: check.valid === true, message: check.message, welcomeCredits: welcome.granted, balance: welcome.balance });
+  return res.json({ credential: saved, checked: check.valid === true, rateLimited: Boolean(check.rateLimited), checksLeft, retryAt, message: check.message || LOGIN_MESSAGES.verified, welcomeCredits: welcome.granted, balance: welcome.balance });
 });
+
+/** What the portal answers for every wrong login, whichever field is wrong. */
+const PORTAL_108 = "Invalid login credentials. (code 108)";
+
+/** gstinapi.in's own limit on login checks (its docs: 3 per GSTIN every 15 minutes). */
+const CHECKS_PER_WINDOW = 3;
+const CHECK_WINDOW_MS = 15 * 60_000;
+/** A refused login is not sent again for this long (it would only be refused again and use up a check). */
+const REFUSED_MEMORY_MS = 24 * 60 * 60_000;
+const INVISIBLE = /[​-‍⁠﻿­]/g;
+/** Usernames never contain spaces: drop them along with invisible characters from copy-paste. */
+const cleanLogin = (value: string) => value.replace(INVISIBLE, "").replace(/\s+/g, "");
+const istTime = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata" });
 
 router.delete("/ewb-credentials/:gstin", async (req, res) => {
   const gstin = req.params.gstin.toUpperCase();

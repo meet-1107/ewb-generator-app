@@ -28,6 +28,7 @@ export function historyOf(workspace: Workspace) {
     add(ewb.generatedAt, "ewbAttempts");
     counts.ewbs += 1;
     if (!counts.lastEwbAt || ewb.generatedAt > counts.lastEwbAt) counts.lastEwbAt = ewb.generatedAt;
+    if (!counts.firstEwbAt || ewb.generatedAt < counts.firstEwbAt) counts.firstEwbAt = ewb.generatedAt;
     seen(ewb.generatedAt);
     if (ewb.status === "cancelled") {
       add(ewb.cancelledAt ?? ewb.updatedAt, "ewbsCancelled");

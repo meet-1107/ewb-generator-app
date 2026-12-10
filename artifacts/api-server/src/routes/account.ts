@@ -14,6 +14,10 @@ import { mailer } from "../lib/mailer";
 import { creditCosts } from "../lib/wallet";
 import { distanceConfigured } from "../lib/distance";
 import { consentOf, LEGAL_VERSION, recordConsent } from "../lib/legal";
+import { directory } from "../lib/admin-directory";
+import { logger } from "../lib/logger";
+import { clientOfPlatform } from "../lib/clients";
+import { currentContext } from "../lib/context";
 
 const router: IRouter = Router();
 
@@ -48,6 +52,8 @@ router.get("/config", async (_req, res) => {
     // Android versions still allowed (older ones must update from the Play Store), and the latest one.
     androidUpdate: { minVersionCode: version.minVersionCode, latestVersionCode: version.latestVersionCode, message: version.message, storeUrl: PLAY_STORE_URL },
     // Link for "Video tutorial" in Help & data (e.g. a YouTube video or playlist); changed without an app update.
+    // Microsoft Clarity project for session insights in the app (empty = off); changed without an app update.
+    clarityProjectId: process.env["CLARITY_PROJECT_ID"]?.trim() || null,
     tutorialVideoUrl: /^https:\/\/\S+$/.test(process.env["TUTORIAL_VIDEO_URL"]?.trim() ?? "") ? process.env["TUTORIAL_VIDEO_URL"]!.trim() : null,
   });
 });
@@ -97,7 +103,7 @@ const syncSchema = z.object({
   since: z.string().optional(),
   collections: z.record(z.string().regex(/^[a-z]{3,20}$/), z.array(z.object({
     id: z.string().min(1).max(100),
-    updatedAt: z.string().max(40),
+    updatedAt: z.string().max(40).refine((value) => !Number.isNaN(Date.parse(value)), { message: "updatedAt must be an ISO date" }),
     deleted: z.boolean().optional(),
     data: z.unknown().default(null),
   })).max(2000)),
@@ -109,17 +115,34 @@ const counted = (record: { deleted?: boolean; data?: unknown } | undefined) => {
   const data = record?.data as InvoiceData;
   return Boolean(record && !record.deleted && data && !data.unsaved && data.status !== "draft");
 };
-function countInvoice(workspace: Workspace, before: SyncRecord | undefined, after: { deleted?: boolean; data?: unknown; updatedAt: string }) {
+/** A record's own date when it is a real date, else the server time (a bad date must never fail the sync). */
+const validDate = (value: unknown, fallback: string) => (typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : fallback);
+function countInvoice(workspace: Workspace, before: SyncRecord | undefined, after: { deleted?: boolean; data?: unknown; updatedAt: string }, serverTime: string) {
   const kind = ((after.data ?? before?.data) as InvoiceData)?.kind === "purchase" ? "purchaseBills" : "invoices";
-  if (counted(after) && !counted(before)) bump(workspace, kind, 1, ((after.data as InvoiceData)?.createdAt) ?? after.updatedAt);
+  if (counted(after) && !counted(before)) bump(workspace, kind, 1, validDate((after.data as InvoiceData)?.createdAt, validDate(after.updatedAt, serverTime)));
   else if (!counted(after) && counted(before) && after.deleted) adjustAccount(workspace, kind, -1);
 }
 
+/** How far before the client's `since` a sync reads back (covers concurrent syncs and clock skew). */
+const SYNC_OVERLAP_MS = 5 * 60_000;
+
 router.post("/sync", async (req, res) => {
   const parsed = syncSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: "bad_request", message: "Sync payload could not be read." });
+  if (!parsed.success) {
+    const badDate = parsed.error.issues.find((issue) => issue.path[issue.path.length - 1] === "updatedAt");
+    if (badDate) {
+      const [, name, index] = badDate.path;
+      return res.status(400).json({ error: "bad_date", message: `A ${String(name)} record (#${Number(index) + 1}) has an invalid updatedAt date.` });
+    }
+    return res.status(400).json({ error: "bad_request", message: "Sync payload could not be read." });
+  }
   if (JSON.stringify(req.body).length > 5_000_000) return res.status(413).json({ error: "too_large", message: "Too much data in one sync." });
-  const { since, collections } = parsed.data;
+  const { collections } = parsed.data;
+  // Read back a few minutes before `since`: another device whose sync started earlier but saved
+  // later stamps its records before our last `serverTime`; without the overlap we would never see
+  // them. Records sent twice are harmless (the app keeps the newest).
+  const asked = parsed.data.since && !Number.isNaN(Date.parse(parsed.data.since)) ? parsed.data.since : undefined;
+  const since = asked ? new Date(Date.parse(asked) - SYNC_OVERLAP_MS).toISOString() : undefined;
   const serverTime = new Date().toISOString();
   const changes = await withWorkspace(req.workspaceId, (workspace) => {
     for (const [name, records] of Object.entries(collections)) {
@@ -127,7 +150,7 @@ router.post("/sync", async (req, res) => {
       for (const record of records) {
         const existing = target[record.id];
         if (!existing || existing.updatedAt < record.updatedAt) {
-          if (name === "invoices") countInvoice(workspace, existing, record);
+          if (name === "invoices") countInvoice(workspace, existing, record, serverTime);
           if (name === "business" && record.id === "profile" && !record.deleted) {
             const profile = record.data as { name?: string; gstin?: string } | undefined;
             workspace.profile = { businessName: profile?.name?.trim() || null, gstin: profile?.gstin?.trim().toUpperCase() || null };
@@ -155,6 +178,9 @@ router.post("/activity/open", rateLimit({ windowMs: 60_000, max: 6, by: "workspa
   const parsed = z.object({ platform: z.enum(["android", "ios", "web"]), appVersion: z.string().max(20) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "bad_request", message: "Activity could not be read." });
   await appendLog("app_opens", { at: new Date().toISOString(), workspaceId: req.workspaceId, platform: parsed.data.platform, appVersion: parsed.data.appVersion });
+  // Which app the account uses (admin panel): the stated platform; written only when new or an hour old.
+  currentContext().client = clientOfPlatform(parsed.data.platform);
+  await withWorkspace(req.workspaceId, () => undefined);
   return res.status(204).end();
 });
 
@@ -173,6 +199,65 @@ router.post("/activity/payment", rateLimit({ windowMs: 60_000, max: 30, by: "wor
   const { step, credits, purchaseId, note, appVersion } = parsed.data;
   await appendLog("payment_steps", { at: new Date().toISOString(), workspaceId: req.workspaceId, step, ...(credits !== undefined ? { credits } : {}), ...(purchaseId ? { purchaseId } : {}), ...(note ? { note } : {}), ...(appVersion ? { appVersion } : {}) });
   return res.status(204).end();
+});
+
+/** A repeated deletion request within this window returns the first one (no new e-mails). */
+const DELETION_REPEAT_MS = 7 * 86_400_000;
+
+/** Where account deletion requests go: SUPPORT_EMAIL, else the first of SUPER_ADMIN_EMAILS. */
+function supportAddress() {
+  const direct = process.env["SUPPORT_EMAIL"]?.trim();
+  if (direct) return direct;
+  return (process.env["SUPER_ADMIN_EMAILS"] ?? "").split(",").map((email) => email.trim()).find(Boolean) ?? null;
+}
+
+const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
+
+/**
+ * "Delete my account": records the request on the workspace, tells support and
+ * confirms to the user. The team deletes the account and data within 7 days.
+ */
+router.post("/account/delete-request", rateLimit({ windowMs: 60 * 60_000, max: 5, by: "workspace" }), async (req, res) => {
+  const parsed = z.object({ reason: z.string().trim().max(500).optional() }).safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: "bad_request", message: "The reason can be at most 500 characters." });
+  const reason = parsed.data.reason || undefined;
+  const user = await directory().get(req.workspaceId).catch(() => null);
+  const email = user?.email ?? undefined;
+  const outcome = await withWorkspace(req.workspaceId, (workspace) => {
+    const previous = workspace.deletionRequest;
+    if (previous && Date.now() - Date.parse(previous.at) < DELETION_REPEAT_MS) return { request: previous, fresh: false, businessName: workspace.profile?.businessName ?? null };
+    const request = { at: new Date().toISOString(), ...(reason ? { reason } : {}), ...(email ? { email } : {}) };
+    workspace.deletionRequest = request;
+    audit(workspace, req.actor, "account.delete_request", req.workspaceId, "requested");
+    return { request, fresh: true, businessName: workspace.profile?.businessName ?? null };
+  });
+
+  if (outcome.fresh && mailer.configured) {
+    const to = supportAddress();
+    const lines = [
+      `Account deletion requested at ${outcome.request.at}.`,
+      `UID: ${req.workspaceId}`,
+      `E-mail: ${email ?? "(unknown)"}`,
+      `Business: ${outcome.businessName ?? "(not set)"}`,
+      `Reason: ${reason ?? "(none given)"}`,
+      "",
+      "Delete the account and its data within 7 days.",
+    ];
+    const jobs: Promise<void>[] = [];
+    if (to) {
+      jobs.push(mailer.send({ to, subject: `Account deletion request: ${email ?? req.workspaceId}`, text: lines.join("\n"), html: lines.map((line) => `<p>${escapeHtml(line)}</p>`).join("") }));
+    } else {
+      logger.warn({ workspaceId: req.workspaceId }, "Account deletion requested but no SUPPORT_EMAIL or SUPER_ADMIN_EMAILS is set");
+    }
+    if (email) {
+      const text = "We received your request to delete your E-Way Easy account. Your account and data will be deleted within 7 days.\n\nE-way bills you already filed stay on the government e-way bill portal; we cannot delete them there.\n\nIf you did not ask for this, reply to this e-mail or contact support right away.";
+      jobs.push(mailer.send({ to: email, subject: "We received your account deletion request", text, html: text.split("\n\n").map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join("") }));
+    }
+    for (const result of await Promise.allSettled(jobs)) {
+      if (result.status === "rejected") logger.error({ workspaceId: req.workspaceId, err: (result.reason as Error)?.message }, "Account deletion e-mail failed");
+    }
+  }
+  return res.json({ ok: true, requestedAt: outcome.request.at });
 });
 
 router.get("/audit", async (req, res) => {

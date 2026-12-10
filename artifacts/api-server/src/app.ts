@@ -1,5 +1,6 @@
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import cors from "cors";
+import { corsOptions } from "./lib/cors-policy";
 import pinoHttp from "pino-http";
 import router from "./routes";
 import { logger } from "./lib/logger";
@@ -36,7 +37,7 @@ app.use((_req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
   next();
 });
-app.use(cors());
+app.use(cors(corsOptions));
 app.use(rateLimit({ windowMs: 60_000, max: 240 }));
 // PDF imports arrive base64-encoded (8 MB file ≈ 11 MB body).
 // The raw body is kept for webhook signature checks (Razorpay signs the exact bytes).

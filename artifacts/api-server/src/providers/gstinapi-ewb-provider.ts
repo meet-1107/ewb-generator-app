@@ -1,5 +1,7 @@
-import { ewaybillCall, gstinApiTestMode, GstinApiError, type EwbCredentials } from "../lib/gstinapi";
-import { computeValidity, stateFromName, validateEwb, type EwbInput } from "../lib/validation";
+import { attemptsOf, ewaybillCall, gstinApiTestMode, GstinApiError, type EwbCredentials } from "../lib/gstinapi";
+
+const istDay = (date: Date) => Math.floor((date.getTime() + 5.5 * 3_600_000) / 86_400_000);
+import { CHALLAN_TYPES, computeValidity, nicDocType, SELF_CHALLAN, stateFromName, validateEwb, type EwbInput } from "../lib/validation";
 import type { ActionResult, ConsolidateResult, EwbProvider, GenerateResult, Movement, ProviderContext } from "./ewb-provider";
 
 /**
@@ -74,6 +76,11 @@ function failure(error: unknown): { ok: false; code: string; message: string } {
   if (error instanceof GstinApiError) {
     if (error.code === "INSUFFICIENT_CREDITS") return { ok: false, code: "PROVIDER_CREDITS", message: "The e-way bill service is temporarily unavailable. Nothing was charged; try again later." };
     if (error.code === "UNAUTHORIZED" || error.code === "NOT_CONFIGURED") return { ok: false, code: "PROVIDER_SETUP", message: "The e-way bill service is not set up correctly on the server." };
+    // The portal refused the saved API login (error 108): say how to fix it, not just the code.
+    const providerCode = (error.body as { error_code?: unknown } | null)?.error_code;
+    if (error.status === 400 && isLoginRefusal(error.message, providerCode !== undefined ? String(providerCode) : undefined)) {
+      return { ok: false, code: "LOGIN_INVALID", message: `${LOGIN_MESSAGES.invalid} Open E-way bill portal login, save the correct login, then generate again. (Portal: ${error.message})` };
+    }
     // A 400 here is the filing system rejecting the document (never charged by gstinapi.in).
     const message = /distance/i.test(error.message) && /pin ?code/i.test(error.message)
       ? `${error.message} The road distance must be within 10% of the portal's own PIN-to-PIN distance; check both PIN codes and the distance.`
@@ -125,7 +132,11 @@ export function buildGeneratePayload(input: EwbInput) {
   const exact = input.totals.taxable + taxTotal;
   const roundOff = Math.abs(input.totals.total - exact) <= 100 ? input.totals.total - exact : 0;
   const fromState = stateCode(input.seller.state);
-  const toState = stateCode(input.buyer.state);
+  // Own use, exhibition, line sales, recipient not known: the goods stay the supplier's, so the consignee is the supplier.
+  const docType = nicDocType(input.documentType) ?? "INV";
+  const selfChallan = docType === "CHL" && SELF_CHALLAN.has(input.challanType ?? "");
+  // NIC checks the tax type against fromStateCode vs toStateCode, so toStateCode is the place of supply.
+  const toState = selfChallan ? fromState : stateCode(input.placeOfSupply && stateFromName(input.placeOfSupply) ? input.placeOfSupply : input.buyer.state);
   // The goods move from the dispatch place to the delivery place; the GSTIN states stay the parties'.
   const from = input.dispatch ?? input.seller;
   const to = input.shipTo ?? input.buyer;
@@ -133,9 +144,10 @@ export function buildGeneratePayload(input: EwbInput) {
   const transactionType = transactionTypeOf(input);
   return {
     supplyType: "O",
-    subSupplyType: "1",
-    // A bill of supply is "BIL"; everything else this app makes is reported as a tax invoice.
-    docType: input.documentType === "Bill of supply" ? "BIL" : "INV",
+    // Invoice / bill of supply: Supply. Delivery challan: the movement chosen (job work, own use, …).
+    subSupplyType: docType === "CHL" ? CHALLAN_TYPES[input.challanType ?? ""] ?? "8" : "1",
+    ...(docType === "CHL" && input.challanType === "Others" ? { subSupplyDesc: (input.challanDesc ?? "").trim().slice(0, 20) } : {}),
+    docType,
     docNo: input.invoiceNumber,
     docDate: nicDate(input.invoiceDate),
     fromGstin: input.seller.gstin,
@@ -145,8 +157,8 @@ export function buildGeneratePayload(input: EwbInput) {
     fromPincode: Number(from.pincode),
     fromStateCode: fromState,
     actFromStateCode: stateCode(from.state),
-    toGstin: input.buyer.gstin || "URP",
-    toTrdName: input.buyer.name,
+    toGstin: selfChallan ? input.seller.gstin : input.buyer.gstin || "URP",
+    toTrdName: selfChallan ? input.seller.name : input.buyer.name,
     toAddr1: to.address.slice(0, 120),
     toPlace: placeOf(to),
     toPincode: Number(to.pincode),
@@ -207,7 +219,13 @@ export class GstinApiEwbProvider implements EwbProvider {
       // Safe to retry: the same docNo returns the original bill (already_existed).
       body = await ewaybillCall("", credentials, { payload: buildGeneratePayload(input) }, { retries: 2 });
     } catch (error) {
-      return { ...failure(error), issues: [] };
+      const failed = failure(error);
+      // NIC does not say which line's HSN it refused: list them so the user knows what to check.
+      if (/invalid\s+hsn/i.test(failed.message)) {
+        const codes = [...new Set(input.lines.filter((line) => line.description.trim() && line.taxablePaise > 0).map((line) => `${line.hsn} (${line.description.trim().slice(0, 30)})`))];
+        failed.message = `${failed.message} The portal does not recognise one of these HSN codes: ${codes.join(", ")}. Correct it in Products and on the invoice, then try again.`;
+      }
+      return { ...failed, issues: [] };
     }
     const ewbNumber = String(pick(body, ["ewaybill_no", "ewayBillNo", "ewbNo"]) ?? "");
     if (!ewbNumber) return { ok: false, code: "NO_NUMBER", message: "The provider did not return an e-way bill number.", issues: [] };
@@ -215,24 +233,27 @@ export class GstinApiEwbProvider implements EwbProvider {
     const stamped = parseNicTime(pick(body, ["ewaybill_date", "ewayBillDate"]));
     // ewaybill_date may be date-only; never place generation before today's midnight or in the future.
     const generatedAt = stamped && stamped.getTime() <= now.getTime() && now.getTime() - stamped.getTime() < 86_400_000 ? now : stamped ?? now;
-    const fallback = computeValidity(generatedAt, Number(input.transport.distanceKm), input.transport.vehicleType);
-    const validUntil = parseNicTime(pick(body, ["valid_upto", "validUpto"]), "end") ?? fallback.validUntil;
     // When 0 km is sent NIC fills in its own distance; its reply may carry it, or an alert naming it.
     const reported = pick(body, ["distance", "trans_distance", "transDistance"]);
     const alert = pick(body, ["alert", "info"]);
     // Only a number that follows the word "distance" (e.g. "Distance between these two pincodes is 13").
     const fromAlert = typeof alert === "string" ? /distance\D{0,60}?(\d{1,4})\b/i.exec(alert)?.[1] : undefined;
     const nicKm = Number(reported ?? fromAlert ?? 0) || undefined;
+    // No validity in the reply: work it out from the distance NIC used (it can differ from the entered one).
+    const fallback = computeValidity(generatedAt, nicKm ?? Number(input.transport.distanceKm), input.transport.vehicleType);
+    const validUntil = parseNicTime(pick(body, ["valid_upto", "validUpto"]), "end") ?? fallback.validUntil;
     return {
       ok: true,
       providerBillId: ewbNumber,
       ewbNumber,
       generatedAt,
       validUntil,
-      validityDays: Math.max(1, Math.ceil((validUntil.getTime() - generatedAt.getTime()) / 86_400_000)),
+      // NIC days are calendar days in IST: made at 10:00, valid to 23:59 the next day = 1 day.
+      validityDays: Math.max(1, istDay(validUntil) - istDay(generatedAt)),
       partBPending: !hasPartB(input),
       ...(nicKm ? { distanceKm: nicKm } : {}),
       ...(pick(body, ["already_existed", "alreadyExisted"]) === true ? { alreadyExisted: true } : {}),
+      ...(attemptsOf(body) > 1 ? { afterRetry: true } : {}),
     };
   }
 
@@ -246,6 +267,8 @@ export class GstinApiEwbProvider implements EwbProvider {
       await ewaybillCall("/cancel", credentials, { ewaybill_no: ewbNumber, cancel_reason_code: CANCEL_REASON[reason] ?? "4", cancel_remark: reason.slice(0, 50) });
       return { ok: true };
     } catch (error) {
+      // An earlier cancel whose reply was lost already went through: the bill is cancelled.
+      if (error instanceof GstinApiError && error.status === 400 && /already\s+(been\s+)?cancel/i.test(error.message)) return { ok: true };
       return failure(error);
     }
   }
@@ -318,25 +341,62 @@ export class GstinApiEwbProvider implements EwbProvider {
   }
 }
 
+/**
+ * Words the portal uses when the username or password itself is wrong. Anything else
+ * (session / token errors, "try again", busy, check limits) is a passing problem: the
+ * login is saved unchecked rather than refused, so a correct login is never turned away.
+ */
+const BAD_LOGIN = /invalid\s+(user|login|credential|password|gsp|api)|incorrect\s+(user|password|credential)|wrong\s+(user|password)|(user\s*name|username|user\s*id|password)\s+(is\s+)?(invalid|incorrect|wrong|not\s+valid|does\s+not\s+match|mismatch)|authentication\s+failed|not\s+(a\s+)?(registered|authori[sz]ed)\s+(gsp|api)?\s*user|user\s+(does\s+not|doesn't)\s+exist|account\s+(is\s+)?(locked|blocked|suspended)/i;
+const PASSING = /try\s+(again|after)|later|timeout|timed\s+out|busy|unavailable|temporar|rate\s*limit|too\s+many|server\s+error|internal\s+error/i;
+const UNCHECKED = "Could not check the login right now; it was saved and will be checked on first use.";
+
+/** What users are told, by what the portal answered (shared by the login check and bill generation). */
+export const LOGIN_MESSAGES = {
+  invalid: "Your e-way bill API username or password is not accepted. These are NOT your GST portal login: create them on ewaybillgst.gov.in → Registration → For GSP → Chartered Information Systems Private Limited, and use only letters and digits in the password.",
+  rateLimited: "The government login service allows only 3 checks per GSTIN every 15 minutes, so this login could not be checked now. It is saved and will be checked on your first e-way bill. If that bill fails with a login error, wait 15 minutes and save the login again.",
+  unavailable: "The login check service is not answering right now. Your login is saved and will be checked on your first e-way bill.",
+  network: "Could not reach the login check service. Your login is saved and will be checked on your first e-way bill.",
+  verified: "Login verified with the e-way bill portal. You can generate e-way bills now.",
+};
+
+/** The portal refused the API login itself (error 108 "Invalid login credentials", INVALID_LOGIN, wrong GSP…). */
+export function isLoginRefusal(message: string, code?: string) {
+  return code === "108" || /\b108\b/.test(message) || /invalid[\s_]+login/i.test(message) || isBadLogin(message);
+}
+
+/** True only when the portal clearly says the login itself is wrong. */
+export function isBadLogin(message: string) {
+  return BAD_LOGIN.test(message) && !PASSING.test(message);
+}
+
 /** Checks a portal API login with gstinapi.in (free; limited to 3 per GSTIN per 15 min). */
-export async function testCredentials(credentials: EwbCredentials): Promise<{ valid: boolean | null; message: string; rateLimited?: boolean }> {
+export async function testCredentials(credentials: EwbCredentials): Promise<{ valid: boolean | null; message: string; rateLimited?: boolean; detail?: string }> {
   try {
     // Kept short: a slow portal must not keep the user waiting. A login that cannot be
     // checked in time is saved anyway and checked on first use.
     const body = await ewaybillCall("/credentials/test", credentials, {}, { testMode: false, timeoutMs: 25_000 });
     // The answer may carry `valid` at the top or under `data` (the API log reads both too).
     const data = (body["data"] && typeof body["data"] === "object" ? body["data"] : {}) as Record<string, unknown>;
-    const valid = body["valid"] !== false && data["valid"] !== false;
-    const message = typeof body["message"] === "string" ? body["message"] : typeof data["message"] === "string" ? data["message"] : valid ? "Login works." : "Invalid username or password.";
-    return { valid, message };
+    const text = (value: unknown) => (typeof value === "string" ? value : "");
+    const message = text(body["message"]) || text(data["message"]) || text(body["error"]) || text(data["error"]);
+    const code = body["error_code"] ?? data["error_code"];
+    const detail = code !== undefined ? `${message} (code ${String(code)})` : message;
+    const noVerdict = body["valid"] === undefined && data["valid"] === undefined;
+    if (body["valid"] === true || data["valid"] === true || (noVerdict && body["success"] === true)) return { valid: true, message: LOGIN_MESSAGES.verified };
+    if (body["valid"] === false || data["valid"] === false) {
+      // gstinapi.in answers HTTP 200 with valid:false when the portal refuses the login: trust it
+      // (whatever its wording), unless it plainly says to try again later.
+      if (message && PASSING.test(message) && !isLoginRefusal(message, code !== undefined ? String(code) : undefined)) return { valid: null, message: UNCHECKED, detail };
+      return { valid: false, message: LOGIN_MESSAGES.invalid, detail: detail || "INVALID_LOGIN" };
+    }
+    // An answer without a clear yes/no (empty or unreadable body) proves nothing.
+    return { valid: null, message: UNCHECKED };
   } catch (error) {
-    if (error instanceof GstinApiError && error.code === "RATE_LIMITED") {
-      return { valid: null, rateLimited: true, message: "Could not check the login right now; it was saved and will be checked on first use." };
-    }
-    if (error instanceof GstinApiError && (error.code === "PROVIDER_UNAVAILABLE" || error.code === "TIMEOUT" || error.code === "NETWORK")) {
-      return { valid: null, message: "Could not check the login right now; it was saved and will be checked on first use." };
-    }
-    if (error instanceof GstinApiError && error.status === 400) return { valid: false, message: error.message };
+    if (error instanceof GstinApiError && error.code === "RATE_LIMITED") return { valid: null, rateLimited: true, message: LOGIN_MESSAGES.rateLimited };
+    if (error instanceof GstinApiError && error.code === "PROVIDER_UNAVAILABLE") return { valid: null, message: LOGIN_MESSAGES.unavailable };
+    if (error instanceof GstinApiError && (error.code === "TIMEOUT" || error.code === "NETWORK")) return { valid: null, message: LOGIN_MESSAGES.network };
+    // A 400 is a refusal only when it says the login is wrong; other 400s are portal hiccups.
+    if (error instanceof GstinApiError && error.status === 400) return isLoginRefusal(error.message) ? { valid: false, message: LOGIN_MESSAGES.invalid, detail: error.message } : { valid: null, message: UNCHECKED, detail: error.message };
     throw error;
   }
 }

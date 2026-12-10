@@ -2,6 +2,7 @@ import { directory, type DirectoryUser } from "./admin-directory";
 import { metricsReady } from "./admin-counters";
 import { listWorkspaceIds, peekWorkspace, queryLogs, queryUserIndex, readDoc, type CreditPurchase, type EwbRecord, type LogRecord, type WalletEntry, type Workspace } from "./store";
 import { suspendedAccounts } from "./suspensions";
+import { clientMixOf, clientsOf, type ClientKind, type ClientMix } from "./clients";
 
 /**
  * Platform-wide views for the admin panel, built from the real records:
@@ -49,6 +50,13 @@ export type UserRow = {
   lastActivityAt: string | null;
   planId: string;
   planState: string;
+  /** Which apps the account uses (lib/clients.ts); accounts from before it was recorded count as mobile (`signupLegacy`). */
+  clients: ClientKind[];
+  clientMix: ClientMix;
+  signupClient: ClientKind;
+  signupLegacy: boolean;
+  androidLastAt: string | null;
+  webLastAt: string | null;
 };
 
 export type EwbRow = {
@@ -93,7 +101,12 @@ export function invalidateSnapshot() {
   cached = null;
 }
 
-const liveStatus = (ewb: EwbRecord, now = Date.now()) => (ewb.status !== "cancelled" && now > Date.parse(ewb.validUntil) ? "expired" : ewb.status);
+// Same rule as the bill routes: a Part-A-only bill has 15 days to get Part-B.
+const liveStatus = (ewb: EwbRecord, now = Date.now()) => {
+  if (ewb.status === "cancelled" || ewb.status === "expired") return ewb.status;
+  const end = ewb.status === "part_b_pending" ? Math.max(Date.parse(ewb.validUntil), Date.parse(ewb.generatedAt) + 15 * 86_400_000) : Date.parse(ewb.validUntil);
+  return now > end ? "expired" : ewb.status;
+};
 
 async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
@@ -143,7 +156,7 @@ export function rowFor(uid: string, account: DirectoryUser | undefined, workspac
       });
     }
     const ownPurchases = Object.values(workspace?.purchases ?? {});
-    const paid = ownPurchases.filter((purchase) => purchase.status === "paid" && purchase.provider === "razorpay");
+    const paid = ownPurchases.filter((purchase) => purchase.status === "paid" && purchase.provider !== "sandbox");
     const business = workspace?.sync["business"]?.["profile"]?.data as { name?: string; gstin?: string } | undefined;
     const docs = invoiceStats(workspace);
     const activity = [account?.lastSignInAt, ...own.map((ewb) => ewb.updatedAt), entries.at(-1)?.at, docs.lastAt].filter(Boolean) as string[];
@@ -180,6 +193,12 @@ export function rowFor(uid: string, account: DirectoryUser | undefined, workspac
       lastActivityAt: activity.sort().at(-1) ?? null,
       planId: workspace?.subscription.planId ?? "free",
       planState: workspace?.subscription.entitlementState ?? "trial",
+      clients: clientsOf(workspace ?? {}),
+      clientMix: clientMixOf(clientsOf(workspace ?? {})),
+      signupClient: workspace?.signupClient ?? "android",
+      signupLegacy: !workspace?.signupClient,
+      androidLastAt: workspace?.clients?.android?.lastAt ?? null,
+      webLastAt: workspace?.clients?.web?.lastAt ?? null,
     };
   })();
   const entries = workspace?.wallet.ledger ?? [];
@@ -195,7 +214,7 @@ export function rowFor(uid: string, account: DirectoryUser | undefined, workspac
 async function build(): Promise<Snapshot> {
   const [accounts, ids, suspended] = await Promise.all([directory().list(), listWorkspaceIds(), suspendedAccounts()]);
   const workspaces = new Map<string, Workspace>();
-  const loaded = await mapLimit(ids, 10, (id) => peekWorkspace(id, { ewbs: true, syncKeys: ["business/profile"], syncNames: ["invoices"] }));
+  const loaded = await mapLimit(ids, 10, (id) => peekWorkspace(id, { ewbs: true, requests: true, syncKeys: ["business/profile"], syncNames: ["invoices"] }));
   loaded.forEach((workspace, index) => { if (workspace) workspaces.set(ids[index]!, workspace); });
 
   const byUid = new Map<string, DirectoryUser>(accounts.map((account) => [account.uid, account]));
@@ -456,7 +475,7 @@ export async function overview(range: Range) {
   const generated = snap.ewbs.filter((ewb) => inRange(ewb.generatedAt, range));
   const ledgerIn = snap.ledger.filter((entry) => inRange(entry.at, range));
   const sumCredits = (filter: (entry: LedgerRow) => boolean) => ledgerIn.filter(filter).reduce((total, entry) => total + entry.credits, 0);
-  const real = snap.purchases.filter((purchase) => purchase.provider === "razorpay");
+  const real = snap.purchases.filter((purchase) => purchase.provider !== "sandbox");
   const paidIn = real.filter((purchase) => purchase.status === "paid" && inRange(purchase.paidAt, range));
   const paidToday = real.filter((purchase) => purchase.status === "paid" && purchase.paidAt && istDay(purchase.paidAt) === today);
 

@@ -1,7 +1,7 @@
 import { directory } from "./admin-directory";
 import { logger } from "./logger";
 import { mailer } from "./mailer";
-import { peekWorkspace, readDoc, withDoc, withWorkspace } from "./store";
+import { peekWorkspace, readDoc, withDoc, withDocPair, withWorkspace } from "./store";
 
 /**
  * Invoices for credit purchases, numbered in one series per Indian financial year
@@ -25,7 +25,7 @@ export type BillingInvoice = {
   issuedAt: string;
   paidAt: string;
   paymentId: string | null;
-  provider: "razorpay" | "sandbox";
+  provider: "razorpay" | "sandbox" | "upi" | "play";
   credits: number;
   amountPaise: number;
   ratePaise: number;
@@ -34,7 +34,10 @@ export type BillingInvoice = {
   emailedAt?: string;
 };
 
-type Counter = { next: number; issued: Record<string, number> };
+/** `issued`: purchase → serial, written by older servers only (kept for those purchases, never grown: one document per year would outgrow Firestore's 1 MiB). */
+type Counter = { next: number; issued?: Record<string, number> };
+/** The serial a purchase was given, in `billing_serials/<purchaseId>`. */
+type SerialDoc = { fy: string; serial: number };
 
 /** Financial year (April–March, India time) of a date: "2026-27". */
 export function financialYear(iso: string) {
@@ -44,13 +47,15 @@ export function financialYear(iso: string) {
 }
 
 /** Next number of the year's series; asking again for the same purchase returns its number. */
-async function serialFor(fy: string, purchaseId: string) {
-  return withDoc<Counter, number>("counters", `billing-${fy}`, (current) => {
-    const counter = current ?? { next: 1, issued: {} };
-    const existing = counter.issued[purchaseId];
-    if (existing) return { next: counter, result: existing };
-    const number = counter.next;
-    return { next: { next: number + 1, issued: { ...counter.issued, [purchaseId]: number } }, result: number };
+export async function serialFor(fy: string, purchaseId: string) {
+  // The purchase's serial and the year's counter change in one transaction, so a retry gets the same serial.
+  return withDocPair<SerialDoc, Counter, number>({ collection: "billing_serials", id: purchaseId }, { collection: "counters", id: `billing-${fy}` }, (saved, current) => {
+    if (saved) return { first: null, second: null, result: saved.serial };
+    const counter = current ?? { next: 1 };
+    const legacy = counter.issued?.[purchaseId];
+    if (legacy) return { first: { fy, serial: legacy }, second: null, result: legacy };
+    const serial = counter.next;
+    return { first: { fy, serial }, second: { ...counter, next: serial + 1 }, result: serial };
   });
 }
 
@@ -254,7 +259,7 @@ ${email ? `<div style="max-width:640px;margin:0 auto 14px;font-size:15px;line-he
       <tr><td style="padding:12px 16px 4px;${label}" colspan="2">Payment details</td></tr>
       <tr><td style="padding:4px 16px;font-size:13px;color:${muted};">Status</td><td style="padding:4px 16px;font-size:13px;text-align:right;font-weight:700;color:${green};">Paid</td></tr>
       <tr><td style="padding:4px 16px;font-size:13px;color:${muted};">Paid on</td><td style="padding:4px 16px;font-size:13px;text-align:right;">${date(invoice.paidAt, true)}</td></tr>
-      <tr><td style="padding:4px 16px;font-size:13px;color:${muted};">Method</td><td style="padding:4px 16px;font-size:13px;text-align:right;">${invoice.provider === "razorpay" ? "Online · Razorpay" : "Test purchase"}</td></tr>
+      <tr><td style="padding:4px 16px;font-size:13px;color:${muted};">Method</td><td style="padding:4px 16px;font-size:13px;text-align:right;">${invoice.provider === "razorpay" ? "Online · Razorpay" : invoice.provider === "upi" ? "UPI" : invoice.provider === "play" ? "Google Play" : "Test purchase"}</td></tr>
       ${invoice.paymentId ? `<tr><td style="padding:4px 16px;font-size:13px;color:${muted};">Payment ID</td><td style="padding:4px 16px;font-size:13px;text-align:right;font-family:monospace;">${esc(invoice.paymentId)}</td></tr>` : ""}
       <tr><td style="padding:4px 16px 12px;font-size:13px;color:${muted};">Credits added</td><td style="padding:4px 16px 12px;font-size:13px;text-align:right;font-weight:700;">+${invoice.credits.toLocaleString("en-IN")}</td></tr>
     </table>

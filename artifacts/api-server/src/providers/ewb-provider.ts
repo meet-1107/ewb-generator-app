@@ -11,7 +11,7 @@ import { GstinApiEwbProvider } from "./gstinapi-ewb-provider";
 
 export type GenerateResult =
   /** `alreadyExisted`: the portal returned a bill it already had for this document number instead of a new one. */
-  | { ok: true; providerBillId: string; ewbNumber: string; generatedAt: Date; validUntil: Date; validityDays: number; partBPending: boolean; distanceKm?: number; alreadyExisted?: boolean }
+  | { ok: true; providerBillId: string; ewbNumber: string; generatedAt: Date; validUntil: Date; validityDays: number; partBPending: boolean; distanceKm?: number; alreadyExisted?: boolean; /** The answer came from an automatic repeat of this same request. */ afterRetry?: boolean }
   | { ok: false; code: string; message: string; issues: FieldIssue[] };
 
 export type ActionResult = { ok: true; validUntil?: Date } | { ok: false; code: string; message: string };
@@ -98,10 +98,10 @@ class SandboxEwbProvider implements EwbProvider {
     return { ok: true };
   }
 
-  async consolidate({ ewbNumbers, vehicleNumber, fromPlace }: { ewbNumbers: string[]; vehicleNumber: string } & Movement): Promise<ConsolidateResult> {
+  async consolidate({ ewbNumbers, vehicleNumber, fromPlace, transMode }: { ewbNumbers: string[]; vehicleNumber: string } & Movement): Promise<ConsolidateResult> {
     await latency();
     if (!ewbNumbers.length) return { ok: false, code: "NO_BILLS", message: "Choose at least one e-way bill." };
-    if (!VEHICLE_PATTERN.test(vehicleNumber)) return { ok: false, code: "VEHICLE_FORMAT", message: "Vehicle number format looks wrong (example: MH12AB1234)." };
+    if (transMode === "Road" && !VEHICLE_PATTERN.test(vehicleNumber)) return { ok: false, code: "VEHICLE_FORMAT", message: "Vehicle number format looks wrong (example: MH12AB1234)." };
     if (!fromPlace.trim()) return { ok: false, code: "PLACE_REQUIRED", message: "Enter the place the vehicle starts from." };
     return { ok: true, cewbNumber: `9${String(randomInt(10 ** 9, 10 ** 10 - 1))}`, generatedAt: new Date() };
   }

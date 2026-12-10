@@ -1,4 +1,5 @@
 import type { Workspace } from "./store";
+import { clientMixOf, clientsOf, type ClientKind, type ClientMix } from "./clients";
 
 /**
  * Counters for the admin panel, so it never has to read every account.
@@ -32,7 +33,12 @@ export type AccountCounts = {
   lastInvoiceAt: string | null;
   lastEwbAt: string | null;
   lastActivityAt: string | null;
+  /** When the account's first e-way bill was generated (set live from the first bill, or by the rebuild). */
+  firstEwbAt?: string | null;
 };
+
+/** The account's e-way bill portal API login, as the admin intelligence pages count it. */
+export type ApiLoginState = "none" | "unchecked" | "refused" | "verified";
 
 export type UserIndex = {
   uid: string;
@@ -49,13 +55,39 @@ export type UserIndex = {
   paidPaise: number;
   hasPortalLogin: boolean;
   lastActivityAt: string | null;
+  /*
+   * Added for the admin intelligence pages (docs/admin-intelligence). Rows written before
+   * this change lack them until the account is next written or the index is rebuilt;
+   * readers must treat a missing field as unknown.
+   */
+  apiLogin?: ApiLoginState;
+  firstVerifiedAt?: string | null;
+  firstEwbAt?: string | null;
+  firstPaidAt?: string | null;
+  /** Paid purchases that are real money (not sandbox). */
+  paidPurchasesReal?: number;
+  /*
+   * Which apps the account uses (lib/clients.ts). Accounts from before this was recorded count
+   * as mobile: `signupLegacy` marks a sign-up client that was not recorded. Missing on rows not
+   * rewritten since (run the rebuild); readers treat a missing field as mobile.
+   */
+  clients?: ClientKind[];
+  clientMix?: ClientMix;
+  signupClient?: ClientKind;
+  signupLegacy?: boolean;
+  /** When the account last used the Android app and the website (null: never, or not recorded). */
+  androidLastAt?: string | null;
+  webLastAt?: string | null;
 };
 
 const PENDING = Symbol("pendingStats");
 type Pending = { day: string; key: StatKey; n: number }[];
 
-/** YYYY-MM-DD in India time. */
-export const istDay = (iso: string) => new Date(Date.parse(iso) + 5.5 * 3_600_000).toISOString().slice(0, 10);
+/** YYYY-MM-DD in India time. A value that is not a date counts as now (never throws). */
+export const istDay = (iso: string) => {
+  const ms = Date.parse(iso);
+  return new Date((Number.isNaN(ms) ? Date.now() : ms) + 5.5 * 3_600_000).toISOString().slice(0, 10);
+};
 
 export const emptyCounts = (): AccountCounts => ({ ewbs: 0, ewbsCancelled: 0, invoices: 0, purchaseBills: 0, paidPayments: 0, paidPaise: 0, lastInvoiceAt: null, lastEwbAt: null, lastActivityAt: null });
 export const emptyTotals = (): StatTotals => Object.fromEntries(STAT_KEYS.map((key) => [key, 0])) as StatTotals;
@@ -76,6 +108,8 @@ export function bump(workspace: Workspace, key: StatKey, n = 1, at = new Date().
   (holder[PENDING] ??= []).push({ day: istDay(at), key, n });
   const counts = (workspace.counts ??= emptyCounts());
   const field = ACCOUNT_FIELD[key];
+  // The account's very first bill (none counted before it); older accounts get the date from the rebuild.
+  if (key === "ewbsGenerated" && n > 0 && counts.ewbs === 0 && !counts.firstEwbAt) counts.firstEwbAt = at;
   if (field) counts[field] = Math.max(0, counts[field] + n);
   if (key === "invoices" || key === "purchaseBills") counts.lastInvoiceAt = !counts.lastInvoiceAt || at > counts.lastInvoiceAt ? at : counts.lastInvoiceAt;
   if (key === "ewbsGenerated") counts.lastEwbAt = at;
@@ -109,9 +143,48 @@ export function takePending(workspace: Workspace): Map<string, Partial<StatTotal
   return docs;
 }
 
+/** Purchases that are real revenue: paid, through a real payment provider (never sandbox). */
+export const REVENUE_PROVIDERS: readonly string[] = ["razorpay", "upi", "play"];
+export const isRevenuePurchase = (purchase: { status: string; provider: string; paidAt?: string }) => purchase.status === "paid" && REVENUE_PROVIDERS.includes(purchase.provider) && Boolean(purchase.paidAt);
+
+type AttemptLike = { at: string; outcome: string };
+const attemptState = (outcome: string): ApiLoginState | null =>
+  outcome === "valid" ? "verified"
+    : outcome === "refused" || outcome === "refused_again_skipped" || outcome === "blocked_input" ? "refused"
+      : outcome === "unchecked" || outcome === "rate_limited" ? "unchecked" : null;
+type LoginHolder = { ewbCredentials?: Workspace["ewbCredentials"]; loginAttempts?: AttemptLike[] };
+
+/**
+ * The account's API login state: "verified" when any saved login is verified (or a check was
+ * accepted); otherwise the state of the latest saved login or check; "none" when the account
+ * never saved or checked one. Logins saved before their status was recorded count as unchecked.
+ */
+export function apiLoginOf(workspace: LoginHolder): ApiLoginState {
+  const events: { at: string; state: ApiLoginState }[] = [];
+  for (const login of Object.values(workspace.ewbCredentials ?? {})) events.push({ at: login.updatedAt ?? "", state: login.status ?? "unchecked" });
+  for (const attempt of workspace.loginAttempts ?? []) {
+    const state = attemptState(attempt.outcome);
+    if (state) events.push({ at: attempt.at, state });
+  }
+  if (!events.length) return "none";
+  if (events.some((event) => event.state === "verified")) return "verified";
+  return events.sort((a, b) => a.at.localeCompare(b.at)).at(-1)!.state;
+}
+
+/** When the account's API login was first verified, when known (older logins carry no date). */
+export function firstVerifiedAtOf(workspace: LoginHolder): string | null {
+  const dates = [
+    ...Object.values(workspace.ewbCredentials ?? {}).filter((login) => login.status === "verified" && login.verifiedAt).map((login) => login.verifiedAt!),
+    ...(workspace.loginAttempts ?? []).filter((attempt) => attempt.outcome === "valid").map((attempt) => attempt.at),
+  ].sort();
+  return dates[0] ?? null;
+}
+
 /** What the Users page shows for an account. */
 export function indexOf(workspace: Workspace): UserIndex {
   const counts = workspace.counts ?? emptyCounts();
+  const paid = Object.values(workspace.purchases ?? {}).filter(isRevenuePurchase);
+  const clients = clientsOf(workspace);
   return {
     uid: workspace.id,
     createdAt: workspace.createdAt,
@@ -127,6 +200,17 @@ export function indexOf(workspace: Workspace): UserIndex {
     paidPaise: counts.paidPaise,
     hasPortalLogin: Object.keys(workspace.ewbCredentials ?? {}).length > 0,
     lastActivityAt: counts.lastActivityAt,
+    apiLogin: apiLoginOf(workspace),
+    firstVerifiedAt: firstVerifiedAtOf(workspace),
+    firstEwbAt: counts.firstEwbAt ?? null,
+    firstPaidAt: paid.map((purchase) => purchase.paidAt!).sort()[0] ?? null,
+    paidPurchasesReal: paid.length,
+    clients,
+    clientMix: clientMixOf(clients),
+    signupClient: workspace.signupClient ?? "android",
+    signupLegacy: !workspace.signupClient,
+    androidLastAt: workspace.clients?.android?.lastAt ?? null,
+    webLastAt: workspace.clients?.web?.lastAt ?? null,
   };
 }
 

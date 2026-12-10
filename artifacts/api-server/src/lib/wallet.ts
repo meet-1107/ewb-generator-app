@@ -37,8 +37,35 @@ export const ACTION_LABELS: Record<WalletEntry["kind"], string> = {
 
 const LEDGER_LIMIT = 1000;
 
+type MonthTotals = { count: number; added: number; used: number };
+type Trimmed = NonNullable<Wallet["trimmed"]>;
+
+/** Adds one visible (not held) entry to month and all-time totals, the same way historyMonths and walletSummary count it. */
+function tally(totals: Trimmed, entry: WalletEntry) {
+  if (entry.status === "held") return;
+  const month = istMonth(entry.at);
+  const row: MonthTotals = (totals.months[month] ??= { count: 0, added: 0, used: 0 });
+  row.count++;
+  if (entry.credits > 0) row.added += entry.credits;
+  else if (entry.status === "charged") {
+    row.used -= entry.credits;
+    totals.creditsUsed -= entry.credits;
+    const kind = entry.kind as WalletAction;
+    totals.counts[kind] = (totals.counts[kind] ?? 0) + 1;
+  }
+}
+
+/**
+ * Keeps the last LEDGER_LIMIT entries. Entries dropped off the front are folded
+ * into `wallet.trimmed` first, so month totals, action counts and credits used
+ * stay right for busy accounts. Older workspaces without `trimmed` are counted
+ * from the ledger alone.
+ */
 function trim(wallet: Wallet) {
-  if (wallet.ledger.length > LEDGER_LIMIT) wallet.ledger.splice(0, wallet.ledger.length - LEDGER_LIMIT);
+  if (wallet.ledger.length <= LEDGER_LIMIT) return;
+  const dropped = wallet.ledger.splice(0, wallet.ledger.length - LEDGER_LIMIT);
+  const totals = (wallet.trimmed ??= { months: {}, counts: {}, creditsUsed: 0 });
+  for (const entry of dropped) tally(totals, entry);
 }
 
 export type Hold = { ok: true; entryId: string | null; cost: number } | { ok: false; cost: number; balance: number };
@@ -72,10 +99,13 @@ export function refundCredits(workspace: Workspace, entryId: string | null, note
   workspace.wallet.balance += -entry.credits;
 }
 
-/** `targetId`: the purchase the credits were bought with, so payments and credits can be reconciled. */
-export function addCredits(workspace: Workspace, credits: number, note: string, targetId?: string) {
+/**
+ * `targetId`: the purchase the credits were bought with, so payments and credits can be reconciled.
+ * `id`: a fixed ledger id (e.g. from an idempotency reference); random when left out.
+ */
+export function addCredits(workspace: Workspace, credits: number, note: string, targetId?: string, id: string = randomUUID()) {
   workspace.wallet.balance += credits;
-  workspace.wallet.ledger.push({ id: randomUUID(), at: new Date().toISOString(), kind: "topup", credits, status: "credited", note, ...(targetId ? { targetId } : {}) });
+  workspace.wallet.ledger.push({ id, at: new Date().toISOString(), kind: "topup", credits, status: "credited", note, ...(targetId ? { targetId } : {}) });
   trim(workspace.wallet);
 }
 
@@ -106,9 +136,10 @@ function istMonth(iso: string) {
 const visible = (workspace: Workspace) => workspace.wallet.ledger.filter((entry) => entry.status !== "held");
 const labelled = (entry: WalletEntry) => ({ ...entry, label: ACTION_LABELS[entry.kind] });
 
-/** Months that have history, newest first, with credits added and used in each. */
-function historyMonths(entries: WalletEntry[]) {
+/** Months that have history, newest first, with credits added and used in each (including entries trimmed off the ledger). */
+function historyMonths(entries: WalletEntry[], trimmed?: Wallet["trimmed"]) {
   const months = new Map<string, { month: string; count: number; added: number; used: number }>();
+  for (const [month, totals] of Object.entries(trimmed?.months ?? {})) months.set(month, { month, ...totals });
   for (const entry of entries) {
     const month = istMonth(entry.at);
     const row = months.get(month) ?? { month, count: 0, added: 0, used: 0 };
@@ -138,17 +169,18 @@ export function walletHistory(workspace: Workspace, month: string, page?: { befo
 
 export function walletSummary(workspace: Workspace) {
   const charged = workspace.wallet.ledger.filter((entry) => entry.status === "charged");
-  const count = (kind: WalletAction) => charged.filter((entry) => entry.kind === kind).length;
+  const trimmed = workspace.wallet.trimmed;
+  const count = (kind: WalletAction) => charged.filter((entry) => entry.kind === kind).length + (trimmed?.counts[kind] ?? 0);
   return {
     balance: workspace.wallet.balance,
     costs: creditCosts,
     counts: { generate: count("generate"), part_b: count("part_b"), consolidate: count("consolidate"), cancel: count("cancel"), extend: count("extend"), gst_verify: count("gst_verify") },
     gstLookups: { free: FREE_GST_LOOKUPS, used: Object.keys(workspace.gstLookups ?? {}).length },
-    creditsUsed: charged.reduce((sum, entry) => sum - entry.credits, 0),
+    creditsUsed: charged.reduce((sum, entry) => sum - entry.credits, trimmed?.creditsUsed ?? 0),
     // The first page only; the rest loads as the user taps Show more.
     ledger: visible(workspace).slice(-HISTORY_PAGE).reverse().map(labelled),
     ledgerMore: visible(workspace).length > HISTORY_PAGE,
-    historyMonths: historyMonths(visible(workspace)),
+    historyMonths: historyMonths(visible(workspace), trimmed),
     // Free trial credits still to come: given when the first GSTIN's portal login is saved.
     // None once a login is saved, even if it brought no credits (GSTIN already used, or not checked).
     welcomeCredits: workspace.welcomeGstin || Object.keys(workspace.ewbCredentials ?? {}).length || workspace.wallet.ledger.some((entry) => entry.kind === "grant") ? 0 : welcomeCredits(),

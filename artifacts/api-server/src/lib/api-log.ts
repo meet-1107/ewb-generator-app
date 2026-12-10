@@ -15,6 +15,8 @@ export type ApiCall = {
   outcome: ApiOutcome;
   httpStatus: number;
   errorCode?: string;
+  /** The provider's own error text (short), so support can see why the portal refused. */
+  errorMessage?: string;
   durationMs: number;
   attempt: number;
   testMode?: boolean;

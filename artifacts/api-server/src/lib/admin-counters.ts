@@ -129,8 +129,10 @@ export function indexQueryOf(params: Record<string, string>): IndexQuery {
   const direction = params["dir"] === "asc" ? "asc" : "desc";
   const ago30 = new Date(Date.now() - 30 * 86_400_000).toISOString();
   // One filter at a time (the first one set wins); see the panel's note.
+  const client = params["client"];
   const where: IndexQuery["where"] =
-    params["paid"] === "yes" ? { field: "paidPaise", op: ">", value: 0 }
+    client === "mobile" || client === "web" || client === "both" ? { field: "clientMix", op: "==", value: client }
+    : params["paid"] === "yes" ? { field: "paidPaise", op: ">", value: 0 }
     : params["paid"] === "no" ? { field: "paidPaise", op: "==", value: 0 }
     : params["bills"] === "yes" ? { field: "ewbTotal", op: ">", value: 0 }
     : params["bills"] === "no" ? { field: "ewbTotal", op: "==", value: 0 }

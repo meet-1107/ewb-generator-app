@@ -1,5 +1,7 @@
 import "./functions-env";
 import { onRequest } from "firebase-functions/https";
+import { onSchedule } from "firebase-functions/scheduler";
+import { runNudges } from "./lib/nudges";
 import app from "./app";
 
 /**
@@ -14,3 +16,8 @@ export const api = onRequest(
   { region: "asia-south1", memory: "1GiB", cpu: 1, timeoutSeconds: 300, maxInstances: 100, concurrency: 80 },
   app,
 );
+
+/** Every hour: reminders for users who stopped opening the app, at their usual hour (lib/nudges.ts). */
+export const nudges = onSchedule({ schedule: "0 * * * *", timeZone: "Asia/Kolkata", region: "asia-south1", memory: "512MiB", timeoutSeconds: 540, maxInstances: 1 }, async () => {
+  await runNudges();
+});

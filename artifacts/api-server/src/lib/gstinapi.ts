@@ -43,6 +43,13 @@ const CODES: Record<number, string> = {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const ATTEMPTS = Symbol("attempts");
+/** How many tries a successful gstinapi.in answer took (1 unless it was automatically repeated). */
+export function attemptsOf(body: unknown): number {
+  const attempts = body && typeof body === "object" ? (body as Record<symbol, number | undefined>)[ATTEMPTS] : undefined;
+  return attempts ?? 1;
+}
+
 /** The operation a gstinapi.in path stands for, as the admin panel counts it. */
 function operationOf(path: string) {
   if (path.startsWith("/v1/gstin/")) return "gstin_lookup";
@@ -57,8 +64,8 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown, { t
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const started = Date.now();
     const testMode = Boolean((body as { test_mode?: boolean } | undefined)?.test_mode);
-    const log = (httpStatus: number, outcome: ReturnType<typeof outcomeFor>, errorCode?: string, ewbNumber?: string) =>
-      recordApiCall({ provider: "gstinapi", operation: operationOf(path), outcome, httpStatus, durationMs: Date.now() - started, attempt: attempt + 1, ...(testMode ? { testMode } : {}), ...(errorCode ? { errorCode } : {}), ...(ewbNumber ? { ewbNumber } : {}) });
+    const log = (httpStatus: number, outcome: ReturnType<typeof outcomeFor>, errorCode?: string, ewbNumber?: string, errorMessage?: string) =>
+      recordApiCall({ provider: "gstinapi", operation: operationOf(path), outcome, httpStatus, durationMs: Date.now() - started, attempt: attempt + 1, ...(testMode ? { testMode } : {}), ...(errorCode ? { errorCode } : {}), ...(ewbNumber ? { ewbNumber } : {}), ...(errorMessage ? { errorMessage: errorMessage.slice(0, 300) } : {}) });
     let response: Response;
     let json: Record<string, unknown> = {};
     try {
@@ -85,10 +92,15 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown, { t
       const number = data["ewaybill_no"] ?? data["consolidated_ewaybill_no"];
       // A login check answers 200 either way; `valid: false` means the portal refused the login.
       const invalidLogin = json["valid"] === false || data["valid"] === false;
-      await log(response.status, invalidLogin ? "rejected" : "ok", invalidLogin ? "INVALID_LOGIN" : undefined, number ? String(number) : undefined);
+      // A refused login: keep the provider's own words (and code) so support can see why (wrong GSP, typo, password…).
+      const said = invalidLogin ? [json["message"], data["message"], json["error"], data["error"], json["error_code"] ?? data["error_code"]].filter((part) => typeof part === "string" || typeof part === "number").map(String).join(" · ") : undefined;
+      await log(response.status, invalidLogin ? "rejected" : "ok", invalidLogin ? "INVALID_LOGIN" : undefined, number ? String(number) : undefined, said || undefined);
+      // Tells the caller this answer came from an automatic repeat (see attemptsOf).
+      if (attempt > 0) Object.defineProperty(json, ATTEMPTS, { value: attempt + 1, enumerable: false });
       return json as T;
     }
-    await log(response.status, response.ok ? "rejected" : outcomeFor(response.status), providerCode);
+    const said = typeof json["error"] === "string" ? json["error"] : typeof json["message"] === "string" ? json["message"] : undefined;
+    await log(response.status, response.ok ? "rejected" : outcomeFor(response.status), providerCode, undefined, said);
     // Only 429 and 502 are worth repeating; a 402 or 404 will not change.
     if ((response.status === 429 || response.status === 502) && attempt < retries) {
       await sleep(2 ** attempt * 500);

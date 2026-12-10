@@ -64,11 +64,77 @@ function existingAccountEmail(google: boolean): Email {
   };
 }
 
-export function createEmailOtpService(deps: { store: DocStore; identity: Identity; mailer: Mailer; secret: string; now?: () => number }) {
+/**
+ * The code store shared by registration and sign-in codes: one document per
+ * email (keyed by an HMAC of the email) holding the newest code's HMAC, its
+ * expiry, wrong attempts and the send times of the last hour. `scope`
+ * separates the two flows, so a registration code never signs anyone in.
+ */
+export function createOtpChallenges(deps: { store: DocStore; secret: string; collection: string; scope?: string; now?: () => number }) {
   const now = deps.now ?? Date.now;
   if (deps.secret.length < 16) throw new Error("OTP_PEPPER must be at least 16 characters.");
-  const keyFor = (email: string) => createHmac("sha256", deps.secret).update(`key:${email}`).digest("hex");
-  const hashCode = (email: string, code: string) => createHmac("sha256", deps.secret).update(`code:${email}:${code}`).digest("hex");
+  const scope = deps.scope ?? "";
+  const keyFor = (email: string) => createHmac("sha256", deps.secret).update(`${scope}key:${email}`).digest("hex");
+  const hashCode = (email: string, code: string) => createHmac("sha256", deps.secret).update(`${scope}code:${email}:${code}`).digest("hex");
+
+  /** Records a send (cooldown and hourly limit) with a new code; `usable: false` stores no code. */
+  async function reserve(email: string, usable = true) {
+    const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+    const reserved = await deps.store<Challenge, { at: number; previous: Challenge | null }>(deps.collection, keyFor(email), (current) => {
+      const at = now();
+      const sends = (current?.sends ?? []).filter((time) => at - time < 3_600_000);
+      const last = sends[sends.length - 1];
+      if (last !== undefined && at - last < RESEND_COOLDOWN_MS) {
+        const wait = Math.ceil((RESEND_COOLDOWN_MS - (at - last)) / 1000);
+        throw new OtpError("cooldown", 429, `Wait ${wait} seconds before asking for another code.`, wait);
+      }
+      if (sends.length >= MAX_SENDS_PER_HOUR) {
+        const wait = Math.ceil((3_600_000 - (at - sends[0]!)) / 1000);
+        throw new OtpError("too_many_codes", 429, "Too many codes requested for this email. Try again later.", wait);
+      }
+      return {
+        next: { codeHash: usable ? hashCode(email, code) : null, expiresAt: at + CODE_TTL_MS, attempts: 0, sends: [...sends, at] },
+        result: { at, previous: current },
+      };
+    });
+    return { code, ...reserved };
+  }
+
+  /** Undoes a reservation whose email could not be sent: the earlier code (if any) still works and no cooldown applies. */
+  async function release(email: string, reserved: { at: number; previous: Challenge | null }) {
+    await deps.store<Challenge, null>(deps.collection, keyFor(email), (current) =>
+      current?.sends.at(-1) === reserved.at ? { next: reserved.previous, result: null } : { next: current, result: null },
+    ).catch(() => undefined);
+  }
+
+  /** Checks a code: 5 attempts per code, consumed on success. Throws invalid_code / too_many_attempts. */
+  async function check(email: string, rawCode: unknown) {
+    const code = String(rawCode ?? "").trim();
+    const invalid = new OtpError("invalid_code", 400, "That code is incorrect or has expired.");
+    if (!/^\d{6}$/.test(code)) throw invalid;
+    const outcome = await deps.store<Challenge, "ok" | "invalid" | "locked">(deps.collection, keyFor(email), (current) => {
+      const at = now();
+      if (!current || !current.codeHash || at > current.expiresAt) return { next: current ? { ...current, codeHash: null } : null, result: "invalid" };
+      if (current.attempts >= MAX_ATTEMPTS) return { next: { ...current, codeHash: null }, result: "locked" };
+      const expected = Buffer.from(current.codeHash, "hex");
+      const actual = Buffer.from(hashCode(email, code), "hex");
+      if (expected.length === actual.length && timingSafeEqual(expected, actual)) {
+        // Consumed: the same code can never be used again.
+        return { next: { ...current, codeHash: null }, result: "ok" };
+      }
+      const attempts = current.attempts + 1;
+      return { next: { ...current, attempts, codeHash: attempts >= MAX_ATTEMPTS ? null : current.codeHash }, result: attempts >= MAX_ATTEMPTS ? "locked" : "invalid" };
+    });
+    if (outcome === "locked") throw new OtpError("too_many_attempts", 429, "Too many wrong codes. Request a new code.");
+    if (outcome !== "ok") throw invalid;
+  }
+
+  return { reserve, release, check };
+}
+
+export function createEmailOtpService(deps: { store: DocStore; identity: Identity; mailer: Mailer; secret: string; now?: () => number }) {
+  const now = deps.now ?? Date.now;
+  const challenges = createOtpChallenges({ store: deps.store, secret: deps.secret, collection: "auth-otp", now });
   const grantId = (grant: string) => createHash("sha256").update(grant).digest("hex");
 
   async function send(rawEmail: unknown) {
@@ -84,35 +150,14 @@ export function createEmailOtpService(deps: { store: DocStore; identity: Identit
 
     // Reserve the send (limits, new code) first; the store may retry this
     // function, so the email itself goes out only after it is saved.
-    const key = keyFor(email);
-    const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
-    const reserved = await deps.store<Challenge, { at: number; previous: Challenge | null }>("auth-otp", key, (current) => {
-      const at = now();
-      const sends = (current?.sends ?? []).filter((time) => at - time < 3_600_000);
-      const last = sends[sends.length - 1];
-      if (last !== undefined && at - last < RESEND_COOLDOWN_MS) {
-        const wait = Math.ceil((RESEND_COOLDOWN_MS - (at - last)) / 1000);
-        throw new OtpError("cooldown", 429, `Wait ${wait} seconds before asking for another code.`, wait);
-      }
-      if (sends.length >= MAX_SENDS_PER_HOUR) {
-        const wait = Math.ceil((3_600_000 - (at - sends[0]!)) / 1000);
-        throw new OtpError("too_many_codes", 429, "Too many codes requested for this email. Try again later.", wait);
-      }
-      return {
-        // An existing account gets no usable code.
-        next: { codeHash: alreadyActive ? null : hashCode(email, code), expiresAt: at + CODE_TTL_MS, attempts: 0, sends: [...sends, at] },
-        result: { at, previous: current },
-      };
-    });
+    // An existing account gets no usable code.
+    const reserved = await challenges.reserve(email, !alreadyActive);
 
-    const message = alreadyActive ? existingAccountEmail(Boolean(existing?.providers.includes("google.com"))) : codeEmail(code);
+    const message = alreadyActive ? existingAccountEmail(Boolean(existing?.providers.includes("google.com"))) : codeEmail(reserved.code);
     try {
       await deps.mailer.send({ ...message, to: email });
     } catch {
-      // Undo the reservation, so the earlier code (if any) still works and no cooldown applies.
-      await deps.store<Challenge, null>("auth-otp", key, (current) =>
-        current?.sends.at(-1) === reserved.at ? { next: reserved.previous, result: null } : { next: current, result: null },
-      ).catch(() => undefined);
+      await challenges.release(email, reserved);
       throw new OtpError("email_failed", 502, "We could not send the email. Check the address and try again.");
     }
     return { cooldownSeconds: RESEND_COOLDOWN_MS / 1000 };
@@ -120,25 +165,7 @@ export function createEmailOtpService(deps: { store: DocStore; identity: Identit
 
   async function verify(rawEmail: unknown, rawCode: unknown) {
     const email = normalizeEmail(rawEmail);
-    const code = String(rawCode ?? "").trim();
-    const invalid = new OtpError("invalid_code", 400, "That code is incorrect or has expired.");
-    if (!/^\d{6}$/.test(code)) throw invalid;
-
-    const outcome = await deps.store<Challenge, "ok" | "invalid" | "locked">("auth-otp", keyFor(email), (current) => {
-      const at = now();
-      if (!current || !current.codeHash || at > current.expiresAt) return { next: current ? { ...current, codeHash: null } : null, result: "invalid" };
-      if (current.attempts >= MAX_ATTEMPTS) return { next: { ...current, codeHash: null }, result: "locked" };
-      const expected = Buffer.from(current.codeHash, "hex");
-      const actual = Buffer.from(hashCode(email, code), "hex");
-      if (expected.length === actual.length && timingSafeEqual(expected, actual)) {
-        // Consumed: the same code can never be used again.
-        return { next: { ...current, codeHash: null }, result: "ok" };
-      }
-      const attempts = current.attempts + 1;
-      return { next: { ...current, attempts, codeHash: attempts >= MAX_ATTEMPTS ? null : current.codeHash }, result: attempts >= MAX_ATTEMPTS ? "locked" : "invalid" };
-    });
-    if (outcome === "locked") throw new OtpError("too_many_attempts", 429, "Too many wrong codes. Request a new code.");
-    if (outcome !== "ok") throw invalid;
+    await challenges.check(email, rawCode);
 
     const grant = randomBytes(32).toString("base64url");
     await deps.store<Grant, null>("auth-grants", grantId(grant), () => ({ next: { email, expiresAt: now() + GRANT_TTL_MS }, result: null }));
