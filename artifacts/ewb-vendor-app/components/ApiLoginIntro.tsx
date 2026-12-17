@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Animated, Easing, Image, Linking, Modal, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
+import { setAudioModeAsync, useAudioPlayer } from 'expo-audio';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, TextBlock } from '@/components/AppUI';
@@ -26,6 +27,20 @@ const FRAMES = [
 ];
 /** Milliseconds each frame stays while playing: a little longer for the intro and the end. */
 const FRAME_MS = (index: number) => (index === 0 || index === FRAMES.length - 1 ? 3000 : 2000);
+/** The Hindi voice for each frame, made in ElevenLabs from docs/api-login-guide-voice-hindi.md. */
+const VOICE = [
+  require('@/assets/audio/ewb-guide/frame-0.mp3'),
+  require('@/assets/audio/ewb-guide/frame-1.mp3'),
+  require('@/assets/audio/ewb-guide/frame-2.mp3'),
+  require('@/assets/audio/ewb-guide/frame-3.mp3'),
+  require('@/assets/audio/ewb-guide/frame-4.mp3'),
+  require('@/assets/audio/ewb-guide/frame-5.mp3'),
+  require('@/assets/audio/ewb-guide/frame-6.mp3'),
+  require('@/assets/audio/ewb-guide/frame-7.mp3'),
+];
+/** With the voice on: the next frame comes this long after a clip ends, or after this long at most. */
+const VOICE_GAP_MS = 700;
+const VOICE_MAX_MS = 35000;
 const GIF_RATIO = 720 / 900;
 /** Page padding (16 each side) and the box border; the content column is at most 720 wide. */
 const GIF_INSET = 34;
@@ -73,7 +88,7 @@ export function ApiLoginHero({ onShowHow, onEnter, done }: { onShowHow: () => vo
     return (
       <Pressable onPress={onShowHow} style={[styles.quiet, { borderColor: colors.border }]} accessibilityRole="button">
         <Feather name="play-circle" size={18} color={colors.primary} />
-        <TextBlock size={13} color={colors.primary} weight="semibold">How to create an API login (1 min guide)</TextBlock>
+        <TextBlock size={13} color={colors.primary} weight="semibold">How to create an API login (2 min guide)</TextBlock>
       </Pressable>
     );
   }
@@ -120,17 +135,72 @@ export function ApiLoginHero({ onShowHow, onEnter, done }: { onShowHow: () => vo
 function GuidePlayer({ width, height, frame, setFrame }: { width: number; height: number; frame: number; setFrame: (next: number) => void }) {
   const colors = useColors();
   const [playing, setPlaying] = useState(true);
+  // The Hindi voice: each frame stays until its clip ends. Turned off, the frames keep the fixed timing.
+  const [voice, setVoice] = useState(true);
+  const player = useAudioPlayer(VOICE[0]);
+  /** The frame whose clip is in the player, and when it was put there (or restarted). */
+  const loaded = useRef({ frame: 0, at: 0 });
+  /** The last clip that played to its end; `finishes` counts them so the effect below runs. */
+  const finished = useRef({ frame: -1, at: 0 });
+  const [finishes, setFinishes] = useState(0);
+  const last = FRAMES.length - 1;
+  const clipEnded = () => finished.current.frame === loaded.current.frame && finished.current.at >= loaded.current.at;
   useEffect(() => {
-    if (!playing) return;
+    void setAudioModeAsync({ playsInSilentMode: true }).catch(() => undefined);
+    const subscription = player.addListener('playbackStatusUpdate', (status) => {
+      if (!status.didJustFinish) return;
+      finished.current = { frame: loaded.current.frame, at: Date.now() };
+      setFinishes((count) => count + 1);
+    });
+    return () => subscription.remove();
+  }, [player]);
+  // Voice off: each frame for a fixed time, as before.
+  useEffect(() => {
+    if (!playing || voice) return;
     const timer = setTimeout(() => setFrame((frame + 1) % FRAMES.length), FRAME_MS(frame));
     return () => clearTimeout(timer);
-  }, [playing, frame, setFrame]);
+  }, [playing, voice, frame, setFrame]);
+  // Voice on: this frame's clip, from the start on a new frame (or once it has ended), else on from where it paused.
+  useEffect(() => {
+    if (!voice || !playing) {
+      player.pause();
+      return;
+    }
+    if (loaded.current.frame !== frame) {
+      player.replace(VOICE[frame]);
+      loaded.current = { frame, at: Date.now() };
+    } else if (clipEnded()) {
+      void player.seekTo(0);
+      loaded.current = { frame, at: Date.now() };
+    }
+    player.play();
+  }, [voice, playing, frame, player]);
+  // After the clip ends: the next frame a moment later; after the last one, stop.
+  useEffect(() => {
+    if (!finishes || !voice || !playing || loaded.current.frame !== frame || !clipEnded()) return;
+    if (frame === last) {
+      setPlaying(false);
+      return;
+    }
+    const timer = setTimeout(() => setFrame(frame + 1), VOICE_GAP_MS);
+    return () => clearTimeout(timer);
+  }, [finishes, voice, playing, frame, last, setFrame]);
+  // Safety net: should a clip never report its end, move on anyway (longer than the longest clip).
+  useEffect(() => {
+    if (!voice || !playing || frame === last) return;
+    const timer = setTimeout(() => setFrame(frame + 1), VOICE_MAX_MS);
+    return () => clearTimeout(timer);
+  }, [voice, playing, frame, last, setFrame]);
   const go = (next: number) => setFrame(Math.max(0, Math.min(FRAMES.length - 1, next)));
-  const last = FRAMES.length - 1;
+  /** Play again after the end starts from the beginning. */
+  const toggle = () => {
+    if (!playing && voice && frame === last && clipEnded()) setFrame(0);
+    setPlaying(!playing);
+  };
   const label = frame === 0 ? 'Intro' : frame === last ? 'Done' : `Step ${frame} of ${FRAMES.length - 2}`;
   return (
     <View style={{ gap: 10 }}>
-      <Pressable onPress={() => setPlaying(!playing)} accessibilityRole="button" accessibilityLabel={`${label}. ${playing ? 'Tap to pause' : 'Tap to play'}`}>
+      <Pressable onPress={toggle} accessibilityRole="button" accessibilityLabel={`${label}. ${playing ? 'Tap to pause' : 'Tap to play'}`}>
         <Image source={FRAMES[frame]} style={{ width, height }} resizeMode="contain" fadeDuration={0} />
         {!playing ? (
           <View style={styles.pausedBadge}>
@@ -157,13 +227,16 @@ function GuidePlayer({ width, height, frame, setFrame }: { width: number; height
         <Pressable onPress={() => go(frame - 1)} disabled={frame === 0} style={[styles.controlButton, { borderColor: colors.border, opacity: frame === 0 ? 0.4 : 1 }]} accessibilityRole="button" accessibilityLabel="Previous step">
           <Feather name="skip-back" size={20} color={colors.foreground} />
         </Pressable>
-        <Pressable onPress={() => setPlaying(!playing)} style={[styles.playButton, { backgroundColor: colors.brand }]} accessibilityRole="button" accessibilityLabel={playing ? 'Pause' : 'Play'}>
+        <Pressable onPress={toggle} style={[styles.playButton, { backgroundColor: colors.brand }]} accessibilityRole="button" accessibilityLabel={playing ? 'Pause' : 'Play'}>
           <Feather name={playing ? 'pause' : 'play'} size={24} color="#ffffff" />
         </Pressable>
         <Pressable onPress={() => go(frame + 1)} disabled={frame === last} style={[styles.controlButton, { borderColor: colors.border, opacity: frame === last ? 0.4 : 1 }]} accessibilityRole="button" accessibilityLabel="Next step">
           <Feather name="skip-forward" size={20} color={colors.foreground} />
         </Pressable>
-        <TextBlock size={13} weight="semibold" color={colors.mutedForeground} style={{ marginLeft: 6 }}>{label}</TextBlock>
+        <TextBlock size={13} weight="semibold" color={colors.mutedForeground} style={{ marginLeft: 6, flex: 1 }}>{label}</TextBlock>
+        <Pressable onPress={() => setVoice(!voice)} style={[styles.controlButton, { borderColor: voice ? colors.primary : colors.border }]} accessibilityRole="button" accessibilityLabel={voice ? 'Turn off the Hindi voice' : 'Turn on the Hindi voice'} testID="api-login-voice">
+          <Feather name={voice ? 'volume-2' : 'volume-x'} size={20} color={voice ? colors.primary : colors.mutedForeground} />
+        </Pressable>
       </View>
       </View>
     </View>
@@ -195,7 +268,7 @@ export function ApiLoginWorkflow({ visible, onClose, onEnter }: { visible: boole
           <View style={[styles.gifBox, { borderColor: colors.border }]}>
             <GuidePlayer width={gifWidth} height={gifHeight} frame={frame} setFrame={setFrame} />
           </View>
-          <TextBlock size={12} color={colors.mutedForeground}>Plays each step for 2 seconds. Pause, go back or forward, or tap a step below.</TextBlock>
+          <TextBlock size={12} color={colors.mutedForeground}>A Hindi voice explains each step. Pause, go back or forward, or tap a step below. Tap the speaker to turn the voice off.</TextBlock>
           <View style={{ gap: 12 }}>
             {WORKFLOW.map((step, index) => (
               <Pressable
