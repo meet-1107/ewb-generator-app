@@ -58,6 +58,8 @@ const body = (req: IncomingMessage): Promise<Record<string, any>> => new Promise
 const links = new Map<string, { amount: number; status: string; amount_paid: number }>();
 let seq = 0;
 let rejectNext = false;
+/** How the mock portal answers a login check: accepts it, refuses it (code 108), or is down. */
+let loginAnswer: "valid" | "refused" | "down" = "valid";
 const servers: Server[] = [];
 async function serve(handler: (req: IncomingMessage, res: ServerResponse) => void) {
   const server = createServer(handler);
@@ -71,7 +73,11 @@ const SECRET_VALUES = ["gak_admin_secret_key", "rzp_secret_value_123", "whsec_ad
 before(async () => {
   const gstinBase = await serve(async (req, res) => {
     const data = await body(req);
-    if (req.url === "/v1/ewaybill/credentials/test") return json(res, 200, { success: true, valid: true });
+    if (req.url === "/v1/ewaybill/credentials/test") {
+      if (loginAnswer === "refused") return json(res, 200, { valid: false, message: "Invalid login credentials", error_code: "108" });
+      if (loginAnswer === "down") return json(res, 503, { success: false, error: "Service temporarily unavailable" });
+      return json(res, 200, { success: true, valid: true });
+    }
     if (req.url === "/v1/ewaybill") {
       if (rejectNext) { rejectNext = false; return json(res, 400, { success: false, error: "Invalid HSN", error_code: "235" }); }
       return json(res, 200, { success: true, credits_remaining: 4321, data: { ewaybill_no: String(171000000000 + ++seq), valid_upto: "14/10/2026 11:59:00 PM", docNo: data.payload.docNo } });
@@ -327,5 +333,195 @@ describe("admin panel API", () => {
       assert.equal(result.status, 200, route);
       for (const secret of SECRET_VALUES) assert.ok(!result.text.includes(secret), `${route} leaks a secret`);
     }
+  });
+});
+
+describe("admin: onboarding emails", () => {
+  it("shows the Email page to every admin role, but only a super admin changes it", async () => {
+    for (const who of [T.boss, T.fin, T.sup, T.tec]) {
+      const overview = await call("GET", "/admin/email/overview", who());
+      assert.equal(overview.status, 200);
+      assert.equal(overview.body.settings.enabled, false, "off until turned on");
+      assert.equal(overview.body.campaigns.length, 7);
+      assert.equal(overview.body.smtp.configured, false);
+    }
+    assert.equal((await call("GET", "/admin/email/overview", T.a())).status, 403, "customers: no");
+    assert.equal((await call("POST", "/admin/email/settings", T.sup(), { enabled: true })).status, 403);
+
+    const saved = await call("POST", "/admin/email/settings", T.boss(), { dailyCap: 40, campaigns: { welcome: true, bogus: true } });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.settings.dailyCap, 40);
+    assert.equal(saved.body.settings.campaigns.welcome, true);
+    assert.equal(saved.body.settings.campaigns.api_setup, false);
+    assert.equal("bogus" in saved.body.settings.campaigns, false);
+    assert.equal((await call("POST", "/admin/email/settings", T.boss(), { dailyCap: 5000 })).status, 400);
+    const audit = await call("GET", "/admin/audit?action=admin.email.settings", T.boss());
+    assert.ok(audit.body.items.length >= 1);
+  });
+
+  it("previews each email, and says why a test cannot be sent yet", async () => {
+    const preview = await call("GET", "/admin/email/preview/api_setup", T.sup());
+    assert.equal(preview.status, 200);
+    assert.match(preview.body.subject, /API Setup/);
+    assert.match(preview.body.html, /Unsubscribe/);
+    assert.equal((await call("GET", "/admin/email/preview/nope", T.sup())).status, 404);
+    const test = await call("POST", "/admin/email/test", T.boss(), { campaign: "welcome" });
+    assert.equal(test.status, 502);
+    assert.match(test.body.message, /SMTP_PASSWORD/);
+    for (const route of ["/admin/email/sends", "/admin/email/unsubscribes", "/admin/email/results", "/admin/email/queue"]) {
+      assert.equal((await call("GET", route, T.boss())).status, 200, route);
+    }
+  });
+});
+
+describe("admin: API login help email", () => {
+  const UID = "custccc1";
+  const GSTIN = "24ABIFR9607F1Z2";
+  const PASSWORD = "Shree@2020pass";
+  const outbox: { to: string; subject: string; html: string; text: string }[] = [];
+  const customer = () => token(UID, "c@shop.in");
+  let store: typeof import("../src/lib/store");
+  let nurture: typeof import("../src/lib/nurture");
+  let smtp: typeof import("../src/lib/smtp-mailer");
+
+  before(async () => {
+    accounts.set(UID, account(UID, "c@shop.in"));
+    store = await import("../src/lib/store");
+    nurture = await import("../src/lib/nurture");
+    smtp = await import("../src/lib/smtp-mailer");
+    smtp.setLogoBytes(Buffer.from("png"));
+    smtp.setNurtureMailer({ configured: () => true, sender: () => "Meet <meet.akabari@ewayeasy.in>", async send(message) { outbox.push(message); return { messageId: "m" }; } });
+    const on = await call("POST", "/admin/email/settings", T.boss(), { enabled: true, campaigns: { api_login_help: true } });
+    assert.equal(on.status, 200);
+  });
+  after(async () => {
+    loginAnswer = "valid";
+    smtp.setNurtureMailer(null);
+  });
+
+  /** Saves a login like the app and the web app do, then hands the account change to the trigger (functions.ts: emailAccountEvents). */
+  async function tryLogin(gstin: string, username: string, password: string) {
+    const before = JSON.stringify(await store.peekWorkspace(UID));
+    const response = await call("PUT", "/ewb-credentials", customer(), { gstin, username, password });
+    const after = JSON.stringify(await store.peekWorkspace(UID));
+    return { response, email: await nurture.onLoginRefused(UID, before, after) };
+  }
+
+  it("emails the user once when the portal refuses the login, never when the provider is down", async () => {
+    loginAnswer = "down";
+    const down = await tryLogin("24AAGCP5430N1Z8", "SHREE2020", PASSWORD);
+    assert.equal(down.response.status, 200, "saved unchecked");
+    assert.equal(down.email, null);
+    assert.equal(outbox.length, 0);
+
+    loginAnswer = "refused";
+    const refused = await tryLogin(GSTIN, "SHREE2020", PASSWORD);
+    assert.equal(refused.response.status, 400);
+    assert.equal(refused.response.body.error, "credentials_invalid");
+    assert.equal(refused.email?.ok, true);
+    assert.equal(outbox.length, 1);
+    const message = outbox[0]!;
+    assert.equal(message.to, "c@shop.in");
+    assert.match(message.subject, /API Login verify नहीं हुआ/);
+    assert.match(message.text, new RegExp(GSTIN));
+    assert.match(message.text, /Chartered Information Systems Private Limited/);
+    // Tracked links (opens and clicks count like the other emails) to the setup screen and the guide.
+    assert.match(message.text, /API Login दोबारा डालें: \S+\/api\/email\/c\/\S+\?to=api-setup/);
+    assert.match(message.text, /\/api\/email\/c\/\S+\?to=guide/);
+    const all = `${message.subject}\n${message.html}\n${message.text}`;
+    assert.ok(!all.includes(PASSWORD), "the password is never in the email");
+    assert.ok(!all.includes("SHREE2020"), "the attempted username is never in the email");
+
+    // Tries again with another password: refused again, but no second email today.
+    const again = await tryLogin(GSTIN, "SHREE2020", "Other1234");
+    assert.equal(again.response.status, 400);
+    assert.deepEqual(again.email, { ok: false, reason: "already_sent" });
+    assert.equal(outbox.length, 1);
+  });
+
+  it("lists each send in the Email page with the user, GSTIN, reason, time and delivery result", async () => {
+    const overview = await call("GET", "/admin/email/overview", T.boss());
+    const help = overview.body.campaigns.find((c: { id: string }) => c.id === "api_login_help");
+    assert.equal(help.name, "API login help");
+    assert.equal(help.approved, true);
+    assert.equal(help.sent, 1);
+
+    const sends = await call("GET", "/admin/email/sends?campaign=api_login_help", T.boss());
+    assert.equal(sends.status, 200);
+    assert.equal(sends.body.total, 1);
+    const row = sends.body.items[0];
+    assert.equal(row.workspaceId, UID);
+    assert.equal(row.email, "c@shop.in");
+    assert.equal(row.gstin, GSTIN);
+    assert.equal(row.campaignName, "API login help");
+    assert.equal(row.status, "sent");
+    assert.ok(row.at);
+    assert.match(row.reasonText, /_API_/);
+    assert.match(row.reasonText, /special characters/);
+    // Search by GSTIN; an admin without PII access sees it masked.
+    assert.equal((await call("GET", `/admin/email/sends?q=${GSTIN}`, T.boss())).body.total, 1);
+    const tech = (await call("GET", "/admin/email/sends?campaign=api_login_help", T.tec())).body.items[0];
+    assert.equal(tech.gstin, `${GSTIN.slice(0, 2)}•••••••${GSTIN.slice(9)}`);
+    assert.notEqual(tech.email, "c@shop.in");
+    // Not part of the schedule, so the queue has no count for it.
+    assert.equal("api_login_help" in (await call("GET", "/admin/email/queue", T.boss())).body.byCampaign, false);
+  });
+});
+
+describe("portal login re-check (lib/login-recheck.ts)", () => {
+  const UID = "custddd1";
+  const customer = () => token(UID, "d@shop.in");
+  const MIN = 60_000;
+  let store: typeof import("../src/lib/store");
+  let recheck: typeof import("../src/lib/login-recheck");
+  const statusOf = async (gstin: string) => ((await call("GET", "/ewb-credentials", customer())).body.credentials as { gstin: string; status: string }[]).find((item) => item.gstin === gstin)?.status;
+  const lastNotice = async () => (await store.peekWorkspace(UID))?.notices?.at(-1);
+
+  before(async () => {
+    accounts.set(UID, account(UID, "d@shop.in"));
+    store = await import("../src/lib/store");
+    recheck = await import("../src/lib/login-recheck");
+  });
+  after(() => { loginAnswer = "valid"; });
+
+  it("checks a login saved without a check again after 15 minutes, marks it verified and tells the user", async () => {
+    loginAnswer = "down";
+    const saved = await call("PUT", "/ewb-credentials", customer(), { gstin: SELLER, username: "SHREE2020_API_ABC", password: "Shree2020pass" });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.checked, false);
+    assert.match(saved.body.message, /check it again ourselves/);
+    assert.equal(await statusOf(SELLER), "unchecked");
+
+    loginAnswer = "valid";
+    // Not due yet: nothing is sent to the portal.
+    await recheck.runLoginRechecks(Date.now());
+    assert.equal(await statusOf(SELLER), "unchecked");
+
+    const result = await recheck.runLoginRechecks(Date.now() + 16 * MIN);
+    assert.ok(result.verified >= 1, JSON.stringify(result));
+    assert.equal(await statusOf(SELLER), "verified");
+    const notice = await lastNotice();
+    assert.equal(notice?.title, "Your e-way bill API login is verified");
+    assert.match(notice?.body ?? "", new RegExp(SELLER));
+
+    // Checked once only.
+    const again = await recheck.runLoginRechecks(Date.now() + 60 * MIN);
+    assert.equal(again.verified + again.refused, 0);
+  });
+
+  it("marks a login the portal refuses on the re-check, and leaves a login saved again meanwhile alone", async () => {
+    const GSTIN = "24AAACR5055K1ZD";
+    loginAnswer = "down";
+    assert.equal((await call("PUT", "/ewb-credentials", customer(), { gstin: GSTIN, username: "KRISHNA20_API_XYZ", password: "Krishna2020" })).status, 200);
+    loginAnswer = "refused";
+    await recheck.runLoginRechecks(Date.now() + 16 * MIN);
+    assert.equal(await statusOf(GSTIN), "refused");
+    const notice = await lastNotice();
+    assert.equal(notice?.title, "API login not accepted");
+    assert.equal(notice?.route, "setup");
+    // The refusal is kept like one from the app, so the API login help email can follow.
+    const attempt = (await store.peekWorkspace(UID))?.loginAttempts?.at(-1);
+    assert.equal(attempt?.outcome, "refused");
+    assert.equal(attempt?.gstin, GSTIN);
   });
 });

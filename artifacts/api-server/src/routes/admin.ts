@@ -27,6 +27,7 @@ import { decideClaim, listClaims } from "../lib/upi";
 import { addNotice } from "../lib/notify";
 import { appVersionSetting, PLAY_STORE_URL, setAppVersionSetting } from "../lib/app-version";
 import { apiSetup, businessOverview, parseBiRange, piiView, repeatCustomers, revenueIntelligence } from "../lib/admin-bi";
+import adminEmailRouter from "./admin-email";
 
 /**
  * Admin panel API, under /api/admin (the panel itself is /admin on Hosting).
@@ -904,6 +905,8 @@ router.get("/export/:report", allow("export"), async (req, res) => {
   await adminAudit(req, { action: "admin.export", target: report, outcome: `${rows.length} rows`, after: { from: range.from, to: range.to } });
   return csv(res, report, rows);
 });
+
+router.use("/email", adminEmailRouter);
 
 router.use((_req, res) => res.status(404).json({ error: "not_found", message: "Unknown admin route." }));
 

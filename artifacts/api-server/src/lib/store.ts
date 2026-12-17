@@ -730,7 +730,7 @@ export async function peekWorkspace(id: string, spec: PeekSpec = {}): Promise<Wo
 }
 
 /** Append-only logs. Records are never updated or deleted by the app. */
-export type LogCollection = "api_calls" | "payment_events" | "admin_audit" | "app_opens" | "payment_steps" | "login_checks";
+export type LogCollection = "api_calls" | "payment_events" | "admin_audit" | "app_opens" | "payment_steps" | "login_checks" | "email_events";
 export type LogRecord = Record<string, unknown> & { at: string };
 
 export async function appendLog(collection: LogCollection, record: LogRecord): Promise<void> {
@@ -746,7 +746,7 @@ export async function appendLog(collection: LogCollection, record: LogRecord): P
 }
 
 /** How long each log is kept before the TTL policy removes it. */
-const LOG_RETENTION_DAYS: Record<LogCollection, number> = { api_calls: 120, app_opens: 120, payment_steps: 180, payment_events: 400, admin_audit: 730, login_checks: 180 };
+const LOG_RETENTION_DAYS: Record<LogCollection, number> = { api_calls: 120, app_opens: 120, payment_steps: 180, payment_events: 400, admin_audit: 730, login_checks: 180, email_events: 400 };
 
 /** Log records with `at` in [from, to], newest first, at most `limit`. */
 export async function queryLogs(collection: LogCollection, { from, to, limit }: { from?: string; to?: string; limit: number }): Promise<LogRecord[]> {

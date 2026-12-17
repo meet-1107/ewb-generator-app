@@ -130,7 +130,11 @@ export type EwbInput = {
     docDate?: string;
     vehicleType?: "regular" | "odc";
   };
-  totals: { taxable: number; tax: number; total: number };
+  /**
+   * taxable and tax: the goods (lines). other: the invoice's additional charges with their GST, less its cash
+   * discount (can be negative). total: the rounded invoice total = taxable + tax + other ± round off.
+   */
+  totals: { taxable: number; tax: number; total: number; other?: number };
 };
 
 export function computeTotals(input: Pick<EwbInput, "lines">) {
@@ -218,9 +222,11 @@ export function validateEwb(input: EwbInput, now = new Date()): { issues: FieldI
   });
 
   const totals = computeTotals(input);
-  // The bill reports the taxable value and the invoice total; both must follow from the lines.
-  // The invoice total is rounded to the nearest rupee; the difference (up to ±₹1) is the round off.
-  if (Math.abs(totals.total - input.totals.total) > 100 || totals.taxable !== input.totals.taxable) push("items", "totals", "Totals changed since review. Re-open the invoice to recalculate.");
+  // The bill reports the taxable value and the invoice total; both must follow from the lines, plus the
+  // invoice's other amount (charges less cash discount). The total is rounded to the rupee (up to ±₹1 round off).
+  const other = Math.round(Number(input.totals.other) || 0);
+  if (Math.abs(totals.total + other - input.totals.total) > 100 || totals.taxable !== input.totals.taxable) push("items", "totals", "Totals changed since review. Re-open the invoice to recalculate.");
+  if (input.totals.total < 0) push("items", "totals", "The cash discount is more than the invoice. Reduce it and try again.");
   if (totals.total < 50_000_00) warnings.push("Consignment value is below ₹50,000. An e-way bill is generally optional here, but you may still generate one.");
 
   const distance = Number(input.transport.distanceKm);

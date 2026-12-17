@@ -23,6 +23,19 @@ describe("e-way bill validation", () => {
     assert.ok(!fields(base).includes("totals"));
   });
 
+  it("accepts an invoice total that includes the other amount (charges less cash discount)", () => {
+    assert.ok(!fields({ ...base, totals: { ...base.totals, other: 68_000, total: 1_247_900 } }).includes("totals"));
+    assert.ok(!fields({ ...base, totals: { ...base.totals, other: -50_000, total: 1_129_900 } }).includes("totals"));
+    // The other amount must be what makes up the difference.
+    assert.ok(fields({ ...base, totals: { ...base.totals, other: 10_000, total: 1_247_900 } }).includes("totals"));
+    // Without it, a larger invoice total is still refused (an older backend never sees it).
+    assert.ok(fields({ ...base, totals: { ...base.totals, total: 1_247_900 } }).includes("totals"));
+  });
+
+  it("refuses a cash discount bigger than the invoice", () => {
+    assert.ok(fields({ ...base, totals: { ...base.totals, other: -1_200_000, total: -20_000 } }).includes("totals"));
+  });
+
   it("still refuses totals that changed by more than a rupee", () => {
     assert.ok(fields({ ...base, totals: { ...base.totals, total: 1_179_700 } }).includes("totals"));
   });

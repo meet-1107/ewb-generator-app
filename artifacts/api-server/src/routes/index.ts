@@ -10,6 +10,7 @@ import authRouter from "./auth";
 import notificationsRouter from "./notifications";
 import supportRouter from "./support";
 import adminPanelRouter from "./admin";
+import emailLinksRouter from "./email-links";
 import { adminRouter, walletRouter } from "./wallet";
 import { requireWorkspace } from "../lib/auth";
 
@@ -18,6 +19,8 @@ const router: IRouter = Router();
 router.use(healthRouter);
 router.use(adminRouter);
 router.use(authRouter);
+// Open pixel, click and unsubscribe links in the onboarding emails: public, each carries a signed token.
+router.use(emailLinksRouter);
 // The admin panel has its own sign-in check (admins only); mounted after the token-based /admin/wallet/topup.
 router.use("/admin", adminPanelRouter);
 router.use(requireWorkspace);

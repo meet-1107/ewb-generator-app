@@ -42,6 +42,10 @@ export const PERMISSIONS = {
   bi: ["super", "finance", "support", "tech"],
   /** Revenue intelligence (also needs payments): finance-level money figures. */
   "bi.revenue": ["super", "finance"],
+  /** Onboarding emails: stats, who got what, unsubscribes (emails need pii). */
+  email: ["super", "finance", "support", "tech"],
+  /** Turn onboarding emails on or off, approve each one, set the daily limit, send tests. */
+  "email.manage": ["super"],
 } as const satisfies Record<string, readonly AdminRole[]>;
 export type Permission = keyof typeof PERMISSIONS;
 

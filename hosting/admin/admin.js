@@ -59,6 +59,7 @@
     active: "good", approved: "good", paid: "good", ok: "good", generated: "good", credited: "good", charged: "info", part_b_pending: "warn", created: "warn", pending: "warn", held: "warn",
     expired: "warn", unknown: "warn", cancelled: "", refunded: "", rejected: "bad", timeout: "bad", network: "bad", provider_down: "bad", auth: "bad", rate_limited: "warn", quota: "bad", error: "bad", not_found: "warn",
     high: "bad", medium: "warn", low: "info", suspended: "bad", verified: "good", unverified: "warn",
+    sent: "good", failed: "bad", opened: "info", unsubscribed: "bad",
   };
   const LABELS = { part_b_pending: "Part-B pending", created: "pending", provider_down: "provider down", rate_limited: "rate limited", not_found: "not found" };
   const badge = (value, label) => h("span", { class: `badge ${TONES[value] ?? ""}` }, label ?? LABELS[value] ?? value ?? "—");
@@ -324,6 +325,8 @@
     { id: "upi", label: "UPI payments", permission: "payments" },
     { id: "credits", label: "Application credits", permission: "credits" },
     { id: "reconciliation", label: "Reconciliation", permission: "reconcile" },
+    { group: "Growth" },
+    { id: "email", label: "Email", permission: "email" },
     { group: "Admin" },
     { id: "reports", label: "Reports & export", permission: "export" },
     { id: "audit", label: "Audit log", permission: "audit" },
@@ -1000,6 +1003,189 @@
           h("dt", {}, "Last changed"), h("dd", {}, setting.updatedAt ? `${when(setting.updatedAt)}${setting.updatedBy ? ` by ${setting.updatedBy}` : ""}` : "never")),
           canDo("admins") ? h("button", { class: "btn primary", onclick: edit }, "Change") : h("p", { class: "note" }, "Only a super admin can change this."));
       }
+    },
+
+    /* ---------- Growth: onboarding emails (server: lib/nurture.ts) ---------- */
+
+    async email(view) {
+      const state = biState("email", { tab: 0, campaign: "", status: "", q: "", page: 1, upage: 1 });
+      const manage = canDo("email.manage");
+      view.append(head("Email", "Onboarding emails from meet.akabari@ewayeasy.in: the welcome right after sign-up, API login help as soon as the portal refuses someone's API login, low credits as soon as a paying customer's balance drops, the rest between 9 and 11 AM. Unsubscribed people get nothing more.", rangePicker(render)));
+      const body = h("div", {}, loading());
+      view.append(body);
+      const d = await api(`/email/overview?${rangeQuery()}`);
+      const s = d.settings;
+      const k = d.kpis;
+      const approvedCount = Object.values(s.campaigns).filter(Boolean).length;
+      const failed = (error) => { if (error.code !== "reauth_cancelled") toast(error.message); };
+
+      const save = async (patch, done) => {
+        try { await api("/email/settings", { body: patch }); toast(done); render(); } catch (error) { failed(error); }
+      };
+      const toggleSending = async () => {
+        const ok = s.enabled
+          ? await confirmDialog({ title: "Stop all onboarding emails?", body: "Nothing more is sent until you turn it on again. Nobody's progress is lost.", confirm: "Stop sending", danger: true })
+          : await confirmDialog({ title: "Start sending onboarding emails?", body: `${approvedCount} of ${d.campaigns.length} emails are approved. New sign-ups get the welcome right away; the others go out between 9 and 11 AM, at most ${num(s.dailyCap)} a day.`, confirm: "Start sending" });
+        if (ok) save({ enabled: !s.enabled }, s.enabled ? "Sending stopped" : "Sending started");
+      };
+      const editCap = async () => {
+        const values = await formDialog({ title: "Daily limit", intro: "The most onboarding emails a day. Welcome and low-credits emails are never held back, but they count. Start low while the mailbox builds its reputation, then raise it slowly.", fields: [{ name: "cap", label: "Emails per day", type: "number", min: 0, max: 500, value: String(s.dailyCap) }], submit: "Save" });
+        if (values) save({ dailyCap: Number(values.cap) }, "Daily limit saved");
+      };
+      const approve = async (c) => {
+        if (!c.approved && !(await confirmDialog({ title: `Approve “${c.name}”?`, body: `Subject: ${c.subject} · Who gets it: ${c.when}`, confirm: "Approve" }))) return;
+        save({ campaigns: { [c.id]: !c.approved } }, c.approved ? `${c.name}: paused` : `${c.name}: approved`);
+      };
+      const test = async (c) => {
+        try { const result = await api("/email/test", { body: { campaign: c.id } }); toast(`Test sent to ${result.to}`); } catch (error) { failed(error); }
+      };
+      const preview = async (c) => {
+        let email;
+        try { email = await api(`/email/preview/${encodeURIComponent(c.id)}`); } catch (error) { return toast(error.message); }
+        // Sandboxed: the email's HTML cannot run scripts or reach this page.
+        const frame = h("iframe", { class: "email-frame", sandbox: "", title: `Preview: ${c.name}`, srcdoc: email.html });
+        const widths = h("div", { class: "seg", role: "group", "aria-label": "Preview width" });
+        [["Phone", "390px"], ["Desktop", "100%"]].forEach(([label, width], index) => widths.append(h("button", { type: "button", "aria-pressed": index === 0 ? "true" : "false", onclick: (e) => {
+          frame.style.width = width;
+          [...widths.children].forEach((b) => b.setAttribute("aria-pressed", b === e.currentTarget ? "true" : "false"));
+        } }, label)));
+        frame.style.width = "390px";
+        put(dialog, h("form", { method: "dialog", class: "email-preview" },
+          h("h2", {}, email.subject), h("p", { class: "note", style: "margin:0" }, `Inbox preview: ${email.preheader}`), widths, frame,
+          h("div", { class: "actions" }, manage ? h("button", { class: "btn", type: "button", onclick: () => test(c) }, "Send me a test") : null, h("button", { class: "btn primary", value: "close" }, "Close"))));
+        dialog.onclose = null;
+        dialog.showModal();
+      };
+
+      const statusCard = h("div", { class: "card" }, h("h2", {}, "Sending"),
+        h("dl", { class: "kv" },
+          h("dt", {}, "Status"), h("dd", {}, s.enabled ? badge("ok", "On") : badge("unknown", "Off: nothing is sent")),
+          h("dt", {}, "Mailbox"), h("dd", {}, d.smtp.configured ? [badge("ok", "Connected"), " ", d.smtp.sender] : [badge("error", "Not connected"), " SMTP_PASSWORD is not set yet"]),
+          h("dt", {}, "Today"), h("dd", {}, `${num(d.today.sent)} of ${num(d.today.cap)} sent`),
+          h("dt", {}, "Schedule"), h("dd", {}, `${d.schedule.window}, every 15 minutes`),
+          h("dt", {}, "Approved emails"), h("dd", {}, `${approvedCount} of ${d.campaigns.length}`),
+          h("dt", {}, "Last changed"), h("dd", {}, s.updatedAt ? `${when(s.updatedAt)}${s.updatedBy ? ` by ${s.updatedBy}` : ""}` : "never")),
+        manage ? h("div", { class: "filters", style: "margin:12px 0 0" },
+          h("button", { class: `btn ${s.enabled ? "danger" : "primary"}`, onclick: toggleSending }, s.enabled ? "Stop sending" : "Start sending"),
+          h("button", { class: "btn", onclick: editCap }, `Daily limit: ${num(s.dailyCap)}`)) : h("p", { class: "note" }, "Only a super admin can change these."));
+
+      const campaignTable = table([
+        { label: "Email (subject)", wrap: true, render: (c) => h("div", {}, h("div", { style: "font-weight:600" }, c.subject), h("div", { class: "note", style: "margin:0" }, `${c.name} · ${c.when}`)) },
+        { label: "Approved", render: (c) => (manage ? h("button", { class: `btn small ${c.approved ? "" : "primary"}`, onclick: () => approve(c) }, c.approved ? "✓ Approved · pause" : "Approve") : badge(c.approved ? "ok" : "unknown", c.approved ? "approved" : "not approved")) },
+        { label: "Sent", num: true, render: (c) => num(c.sent) },
+        { label: "Opened", num: true, render: (c) => `${num(c.opened)} (${pct(c.openRate)})` },
+        { label: "Clicked", num: true, render: (c) => `${num(c.clicked)} (${pct(c.clickRate)})` },
+        { label: "Unsubscribed", num: true, render: (c) => num(c.unsubscribed) },
+        { label: "Failed", num: true, render: (c) => num(c.failed) },
+        { label: "", render: (c) => h("button", { class: "btn small", onclick: () => preview(c) }, "Preview") },
+      ], d.campaigns);
+
+      // Tabs: who got what, unsubscribes, results, who is next.
+      const STATUS = [["", "All"], ["opened", "Opened"], ["unopened", "Not opened"], ["clicked", "Clicked"], ["unsubscribed", "Unsubscribed"], ["failed", "Failed"]];
+      const tabNames = ["Who got what", "Unsubscribed", "What emails led to", "Who gets emails next"];
+      const tabBar = h("div", { class: "tabs", role: "tablist" });
+      const panel = h("div", { role: "tabpanel" });
+      const showTab = async (index) => {
+        state.tab = index;
+        [...tabBar.children].forEach((button, i) => button.setAttribute("aria-selected", i === index ? "true" : "false"));
+        put(panel, h("div", { class: "spinner", style: "margin:24px auto" }));
+        try {
+          if (index === 0) await sendsTab();
+          else if (index === 1) await unsubscribesTab();
+          else if (index === 2) await resultsTab();
+          else await queueTab();
+        } catch (error) { put(panel, errorBox(error, () => showTab(index))); }
+      };
+      tabNames.forEach((label, index) => tabBar.append(h("button", { role: "tab", type: "button", onclick: () => showTab(index) }, label)));
+
+      async function sendsTab() {
+        const query = `${rangeQuery()}&page=${state.page}&campaign=${encodeURIComponent(state.campaign)}&status=${encodeURIComponent(state.status)}&q=${encodeURIComponent(state.q)}`;
+        const result = await api(`/email/sends?${query}`);
+        const search = h("input", { class: "input", type: "search", placeholder: "Search name, email or GSTIN", value: state.q, "aria-label": "Search", onchange: (e) => { state.q = e.target.value; state.page = 1; showTab(0); } });
+        put(panel,
+          h("div", { class: "filters" },
+            select("Email", state.campaign, [["", "All emails"], ...d.campaigns.map((c) => [c.id, c.name])], (value) => { state.campaign = value; state.page = 1; showTab(0); }),
+            select("Status", state.status, STATUS, (value) => { state.status = value; state.page = 1; showTab(0); }),
+            search),
+          table([
+            { label: "Sent", render: (r) => when(r.at) },
+            { label: "Person", wrap: true, render: (r) => h("div", {}, h("div", { style: "font-weight:600" }, r.name || "—"), h("div", { class: "note", style: "margin:0" }, r.email || "—")) },
+            // API login help rows also say which GSTIN was refused and what the login most likely got wrong.
+            { label: "Email", wrap: true, render: (r) => (r.gstin || r.reasonText ? h("div", {}, r.campaignName, h("div", { class: "note", style: "margin:0" }, [r.gstin ? `GSTIN ${r.gstin}` : "", r.reasonText || ""].filter(Boolean).join(" · "))) : r.campaignName) },
+            { label: "Status", wrap: true, render: (r) => (r.status === "failed" ? [badge("failed"), " ", h("span", { class: "note" }, r.error || "")] : badge("sent")) },
+            { label: "Opened", render: (r) => (r.firstOpenAt ? [badge("opened"), " ", when(r.firstOpenAt)] : "—") },
+            { label: "Clicks", num: true, render: (r) => num(r.clicks) },
+            { label: "Unsubscribed", render: (r) => (r.unsubscribed ? badge("unsubscribed", "yes") : "") },
+          ], result.items, { onRow: canDo("users") ? (r) => go(`users/${encodeURIComponent(r.workspaceId)}`) : null, empty: "No emails sent in this period." }),
+          pager(result, (page) => { state.page = page; showTab(0); }));
+      }
+
+      async function unsubscribesTab() {
+        const result = await api(`/email/unsubscribes?page=${state.upage}`);
+        put(panel,
+          h("p", { class: "note" }, "Everyone who unsubscribed (all time). They get no onboarding emails; login codes and receipts still arrive."),
+          table([
+            { label: "When", render: (r) => when(r.at) },
+            { label: "Email", render: (r) => r.email || "—" },
+            { label: "From", wrap: true, render: (r) => r.via || "—" },
+            { label: "Emails received", num: true, render: (r) => num(r.emailsReceived) },
+          ], result.items, { onRow: canDo("users") ? (r) => go(`users/${encodeURIComponent(r.workspaceId)}`) : null, empty: "Nobody has unsubscribed." }),
+          pager(result, (page) => { state.upage = page; showTab(1); }));
+      }
+
+      async function resultsTab() {
+        const result = await api(`/email/results?${rangeQuery()}`);
+        put(panel,
+          h("p", { class: "note" }, `For emails sent in ${rangeText()}: how many people did what the email asked, any time after getting it.${result.capped ? ` Counted for the first ${num(result.people)} people.` : ""}`),
+          table([
+            { label: "Email", wrap: true, render: (c) => h("div", {}, h("div", { style: "font-weight:600" }, c.name), h("div", { class: "note", style: "margin:0" }, c.subject)) },
+            { label: "Goal", wrap: true, key: "goal" },
+            { label: "Sent", num: true, render: (c) => num(c.sent) },
+            { label: "Reached goal", num: true, render: (c) => `${num(c.reached)} (${pct(c.rate)})` },
+            { label: "…of them clicked the email", num: true, render: (c) => num(c.reachedAfterClick) },
+          ], result.campaigns));
+      }
+
+      async function queueTab() {
+        put(panel, h("p", { class: "note" }, "Checks every account once to see who is due for which email (as if all emails were approved)."),
+          h("button", { class: "btn primary", onclick: async () => {
+            put(panel, h("div", { class: "spinner", style: "margin:24px auto" }));
+            try {
+              const q = await api("/email/queue");
+              put(panel,
+                h("div", { class: "grid kpis" }, d.campaigns.filter((c) => c.id in q.byCampaign).map((c) => tile(c.name, num(q.byCampaign[c.id] || 0), c.approved ? "approved" : "not approved yet"))),
+                h("p", { class: "note" }, `${num(q.total)} people are due now. At ${num(s.dailyCap)} a day, the schedule works through them most urgent first.`),
+                table([
+                  { label: "Person", wrap: true, render: (r) => h("div", {}, h("div", { style: "font-weight:600" }, r.name || "—"), h("div", { class: "note", style: "margin:0" }, r.email || "—")) },
+                  { label: "Next email", render: (r) => [r.campaignName, " ", r.approved ? "" : badge("unknown", "not approved")] },
+                  { label: "Signed up", render: (r) => day(r.signedUp) },
+                ], q.next, { empty: "Nobody is due for an email right now." }));
+            } catch (error) { put(panel, errorBox(error, () => showTab(3))); }
+          } }, "Check who is due"));
+      }
+
+      put(body,
+        h("div", { class: "grid kpis" },
+          tile("Sent", num(k.sent), rangeText()),
+          tile("Opened", num(k.opened), `${pct(k.openRate)} of sent`),
+          tile("Clicked", num(k.clicked), `${pct(k.clickRate)} of sent`),
+          tile("Unsubscribed", num(k.unsubscribed), "in this period"),
+          tile("Failed", num(k.failed), "not delivered; tried again later"),
+          tile("Sent today", `${num(d.today.sent)} / ${num(d.today.cap)}`, "daily limit")),
+        h("div", { class: "grid two section" }, statusCard,
+          h("div", { class: "card" }, h("h2", {}, "How to read this"), h("ul", { class: "note", style: "margin:0;padding-left:18px" },
+            h("li", {}, "Opened: the email's images loaded, or a link was clicked. Some mail apps block images, so real opens are higher."),
+            h("li", {}, "Clicked: a button or link in the email was used."),
+            h("li", {}, "Failed: not delivered. Usually our mail server dropped the connection (\"socket disconnected\", \"Connection closed unexpectedly\"); that send was already tried twice, and a later run tries again (API login help: the next refused login). Only a refused address (unknown user, mailbox unavailable) counts: after 3 of those in a row it gets no more emails."),
+            h("li", {}, "API login help: sent the moment the portal refuses an API login someone tries to save (web or app), with how to create it correctly. At most once a day and 3 times per GSTIN, never once that login is verified. Pick it under Who got what → Email to see each GSTIN and the likely mistake."),
+            h("li", {}, "Bounces that arrive later come to the mailbox as emails. Check meet.akabari@ewayeasy.in for them and for replies.")))),
+        h("div", { class: "grid three section" },
+          dayChart("Sent per day", d.days.map((x) => ({ day: x.day, value: x.sent }))),
+          dayChart("Opened per day", d.days.map((x) => ({ day: x.day, value: x.opened }))),
+          dayChart("Unsubscribed per day", d.days.map((x) => ({ day: x.day, value: x.unsubscribed })))),
+        h("div", { class: "card section" }, h("h2", {}, "Emails"), h("p", { class: "note", style: "margin-top:0" }, "Each email is named by its subject line. Nothing goes out until sending is on and the email is approved."), campaignTable),
+        h("div", { class: "card section" }, tabBar, panel));
+      showTab(state.tab);
     },
 
     async admins(view) {

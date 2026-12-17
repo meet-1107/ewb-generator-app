@@ -32,8 +32,10 @@ describe("sync between two devices", () => {
     // Phone A's next sync must receive B's change, although its updatedAt is older than A's last sync.
     const a2 = await sync(a1.serverTime, {});
     assert.ok(a2.changes["parties"]?.some((record) => record.id === "p2"), JSON.stringify(a2.changes));
-    // And nothing is sent again once A has it.
+    // Nothing new once A has it: within the 5-minute overlap (routes/account.ts: SYNC_OVERLAP_MS) the same
+    // versions may come again, which is harmless (the app keeps the newest).
     const a3 = await sync(a2.serverTime, {});
-    assert.equal(a3.changes["parties"]?.length ?? 0, 0);
+    const seen = new Set((a2.changes["parties"] ?? []).map((record) => `${record.id}@${record.updatedAt}`));
+    assert.ok((a3.changes["parties"] ?? []).every((record) => seen.has(`${record.id}@${record.updatedAt}`)), JSON.stringify(a3.changes));
   });
 });

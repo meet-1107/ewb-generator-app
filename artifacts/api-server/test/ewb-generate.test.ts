@@ -169,7 +169,8 @@ describe("e-way bill generation (gstinapi adapter, mocked provider)", () => {
     await ws.call("POST", "/ewb/generate", { idempotencyKey: "key-dist-1", input: invoice("dist1", "DIST-1") });
     assert.equal(gstin.lastDistance, "0");
     const local = invoice("dist2", "DIST-2");
-    local.buyer = { ...local.buyer, pincode: "411001", state: "Maharashtra", gstin: "27AAPFU0939F1ZV" };
+    // Another business in the same PIN code (a bill to the seller's own GSTIN is refused).
+    local.buyer = { ...local.buyer, pincode: "411001", state: "Maharashtra", gstin: "27AAACR5055K1Z7" };
     local.supplyType = "intra";
     local.transport.distanceKm = "12";
     await ws.call("POST", "/ewb/generate", { idempotencyKey: "key-dist-2", input: local });

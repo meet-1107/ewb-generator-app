@@ -26,7 +26,13 @@ import type { ActionResult, ConsolidateResult, EwbProvider, GenerateResult, Move
 
 // NIC master codes.
 const TRANS_MODE: Record<string, string> = { Road: "1", Rail: "2", Air: "3", Ship: "4" };
-const UNIT: Record<string, string> = { Nos: "NOS", Kgs: "KGS", Mtr: "MTR", Ltr: "LTR", Box: "BOX", Pcs: "PCS", Set: "SET", Ton: "TON", Hrs: "OTH", OTH: "OTH" };
+// All 45 unit quantity codes on the e-way bill master codes list; units saved before the full list ("Nos", "Kgs", "Hrs") still map.
+const UQC = new Set("BAG BAL BDL BKL BOU BOX BTL BUN CAN CBM CCM CMS CTN DOZ DRM GGK GMS GRS GYD KGS KLR KME LTR MLT MTR MTS NOS OTH PAC PCS PRS QTL ROL SET SQF SQM SQY TBS TGM THD TON TUB UGS UNT YDS".split(" "));
+const UNIT_ALIASES: Record<string, string> = { KG: "KGS", MTRS: "MTR", LTRS: "LTR", PC: "PCS", HRS: "OTH" };
+const qtyUnit = (unit: string) => {
+  const upper = (unit ?? "").trim().toUpperCase();
+  return UQC.has(upper) ? upper : UNIT_ALIASES[upper] ?? "OTH";
+};
 const CANCEL_REASON: Record<string, string> = { Duplicate: "1", "Order cancelled": "2", "Data entry mistake": "3", Others: "4" };
 const VEHICLE_REASON: Record<string, string> = { Breakdown: "1", Transhipment: "2", Others: "3", "First time": "4" };
 const EXTEND_REASON: Record<string, number> = { "Natural calamity": 1, "Law and order situation": 2, Transhipment: 4, Accident: 5, Others: 99 };
@@ -127,9 +133,11 @@ export function buildGeneratePayload(input: EwbInput) {
   const tax = (line: EwbInput["lines"][number]) => Math.round((line.taxablePaise * line.taxRate) / 100);
   const taxTotal = input.lines.reduce((sum, line) => sum + tax(line), 0);
   const half = Math.round(taxTotal / 2);
-  // The bill total is rounded to the rupee; that round off (at most a rupee) goes in "other value" so the
-  // portal's total invoice value matches the bill. Anything bigger is not a round off: send the exact total.
-  const exact = input.totals.taxable + taxTotal;
+  // "Other value" carries the invoice's additional charges (with their GST) less its cash discount, plus
+  // the round off of the rupee-rounded bill total (at most a rupee), so the portal's total invoice value
+  // matches the invoice. A bigger difference is not a round off: send the exact total.
+  const other = Math.round(Number(input.totals.other) || 0);
+  const exact = input.totals.taxable + taxTotal + other;
   const roundOff = Math.abs(input.totals.total - exact) <= 100 ? input.totals.total - exact : 0;
   const fromState = stateCode(input.seller.state);
   // Own use, exhibition, line sales, recipient not known: the goods stay the supplier's, so the consignee is the supplier.
@@ -171,7 +179,7 @@ export function buildGeneratePayload(input: EwbInput) {
     igstValue: inter ? rupees(taxTotal) : 0,
     cessValue: 0,
     cessNonAdvolValue: 0,
-    otherValue: rupees(roundOff),
+    otherValue: rupees(other + roundOff),
     totInvValue: rupees(exact + roundOff),
     transporterId: input.transport.transporterId,
     transporterName: input.transport.transporterName,
@@ -189,7 +197,7 @@ export function buildGeneratePayload(input: EwbInput) {
         productDesc: line.description.slice(0, 100),
         hsnCode: Number(line.hsn),
         quantity: Number(line.quantity),
-        qtyUnit: UNIT[line.unit] ?? "OTH",
+        qtyUnit: qtyUnit(line.unit),
         taxableAmount: rupees(line.taxablePaise),
         cgstRate: inter ? 0 : line.taxRate / 2,
         sgstRate: inter ? 0 : line.taxRate / 2,

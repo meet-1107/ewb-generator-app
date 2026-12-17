@@ -49,6 +49,42 @@ describe("NIC generate payload: round off", () => {
   });
 });
 
+describe("NIC generate payload: additional charges and cash discount", () => {
+  // ₹2,50,000 of goods at 18% IGST = ₹2,95,000.
+  const withOther = (other: number | undefined, total: number) =>
+    buildGeneratePayload({ ...base, totals: { ...base.totals, total, ...(other === undefined ? {} : { other }) }, transport: { transporterName: "", transporterId: "", vehicleNumber: "", mode: "Road", distanceKm: "700" } } as never);
+
+  it("puts the charges with their GST, less the cash discount, in other value so the totals match the invoice", () => {
+    // Freight ₹1,000 + 18% GST = ₹1,180, less ₹500 cash discount: other ₹680, invoice ₹2,95,680.
+    const body = withOther(68_000, 29_568_000);
+    assert.equal(body.totalValue, 250000);
+    assert.equal(body.igstValue, 45000);
+    assert.equal(body.otherValue, 680);
+    assert.equal(body.totInvValue, 295680);
+    assert.equal(body.itemList.length, 1);
+  });
+
+  it("sends a negative other value when the cash discount is bigger than the charges", () => {
+    // ₹2,000 cash discount, no charges: ₹2,93,000.
+    const body = withOther(-200_000, 29_300_000);
+    assert.equal(body.otherValue, -2000);
+    assert.equal(body.totInvValue, 293000);
+  });
+
+  it("adds the round off on top of the other amount", () => {
+    // Other ₹680.40 → invoice ₹2,95,680.40 billed as ₹2,95,680: other value ₹680.00.
+    const body = withOther(68_040, 29_568_000);
+    assert.equal(body.otherValue, 680);
+    assert.equal(body.totInvValue, 295680);
+  });
+
+  it("stays as before for apps that send no other amount", () => {
+    const body = withOther(undefined, 29_500_000);
+    assert.equal(body.otherValue, 0);
+    assert.equal(body.totInvValue, 295000);
+  });
+});
+
 describe("NIC generate payload: Part-B", () => {
   it("leaves the mode and vehicle blank when only the transporter ID is given", () => {
     const body = payload({ transporterId: "24AAACR5055K1ZD", transporterName: "Fast Movers" });
@@ -70,5 +106,25 @@ describe("NIC generate payload: Part-B", () => {
     assert.equal(body.transMode, "2");
     assert.equal(body.transDocNo, "RR123");
     assert.equal(body.transDocDate, "11/10/2026");
+  });
+});
+
+describe('NIC generate payload: unit quantity codes', () => {
+  const unitOf = (unit: string) =>
+    buildGeneratePayload({ ...base, lines: [{ ...base.lines[0], unit }], transport: { transporterName: '', transporterId: '', vehicleNumber: '', mode: 'Road', distanceKm: '700' } } as never).itemList[0].qtyUnit;
+
+  it('sends any of the 45 official codes as is', () => {
+    for (const code of ['BAG', 'CTN', 'QTL', 'SQF', 'MTS', 'UNT', 'YDS']) assert.equal(unitOf(code), code);
+  });
+
+  it('maps units saved before the full list', () => {
+    assert.equal(unitOf('Nos'), 'NOS');
+    assert.equal(unitOf('Kgs'), 'KGS');
+    assert.equal(unitOf('Hrs'), 'OTH');
+  });
+
+  it('sends OTH for anything not on the list', () => {
+    assert.equal(unitOf('Litre bottle'), 'OTH');
+    assert.equal(unitOf(''), 'OTH');
   });
 });

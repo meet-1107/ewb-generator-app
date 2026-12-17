@@ -8,6 +8,7 @@ import { currentContext } from "../lib/context";
 import { audit, currentPeriod, withWorkspace, type CewbRecord, type EwbRecord, type Workspace } from "../lib/store";
 import { decryptSecret, encryptSecret, loginFingerprint, secretsConfigured } from "../lib/secrets";
 import { logAttempt, loginHints, noteAttempt } from "../lib/login-checks";
+import { blockLoginChecks, CHECK_WINDOW_MS, CHECKS_PER_WINDOW, claimLoginCheck, dropRecheck, queueRecheck } from "../lib/login-recheck";
 import { holdCredits, refundCredits, settleCredits, walletSummary } from "../lib/wallet";
 import { noticeEwbGenerated, pushNotices } from "../lib/notify";
 import { bump } from "../lib/metrics";
@@ -48,7 +49,7 @@ const inputSchema = z.object({
     docDate: z.string().max(10).optional(),
     vehicleType: z.enum(["regular", "odc"]).optional(),
   }),
-  totals: z.object({ taxable: z.number(), tax: z.number(), total: z.number() }),
+  totals: z.object({ taxable: z.number(), tax: z.number(), total: z.number(), other: z.number().int().optional() }),
 });
 
 function providerMissing(res: Response) {
@@ -656,12 +657,7 @@ router.put("/ewb-credentials", async (req, res) => {
       const now = Date.now();
       const refused = workspace.refusedLogins?.[gstin];
       if (refused && refused.fingerprint === fingerprint && now - Date.parse(refused.at) < REFUSED_MEMORY_MS) return { kind: "refused" as const, at: refused.at };
-      const record = ((workspace.credentialChecks ??= {})[gstin] ??= { at: [] });
-      record.at = record.at.filter((at) => now - Date.parse(at) < CHECK_WINDOW_MS);
-      const blockedUntil = Math.max(record.blockedUntil ? Date.parse(record.blockedUntil) : 0, record.at.length >= CHECKS_PER_WINDOW ? Date.parse(record.at[0]!) + CHECK_WINDOW_MS : 0);
-      if (blockedUntil > now) return { kind: "blocked" as const, until: new Date(blockedUntil).toISOString() };
-      record.at.push(new Date(now).toISOString());
-      return { kind: "go" as const, left: CHECKS_PER_WINDOW - record.at.length };
+      return claimLoginCheck(workspace, gstin, now);
     });
     if (gate.kind === "refused") {
       const hints = await hintsFor();
@@ -684,10 +680,7 @@ router.put("/ewb-credentials", async (req, res) => {
         retryAt = new Date(Date.now() + CHECK_WINDOW_MS).toISOString();
         checksLeft = 0;
         check = { ...check, message: `${LOGIN_MESSAGES.rateLimited} Next check possible after ${istTime(retryAt)}.` };
-        await withWorkspace(req.workspaceId, (workspace) => {
-          const record = ((workspace.credentialChecks ??= {})[gstin] ??= { at: [] });
-          record.blockedUntil = retryAt;
-        });
+        await withWorkspace(req.workspaceId, (workspace) => blockLoginChecks(workspace, gstin, retryAt!));
       }
     }
     if (check.valid === false) {
@@ -717,15 +710,19 @@ router.put("/ewb-credentials", async (req, res) => {
   // First portal login of a GSTIN that never had free credits: the trial credits, only once the
   // portal has accepted the login (an unchecked one could be made up to collect them).
   const welcome = check.valid === true || ewbProvider?.id !== "gstinapi" ? await grantWelcomeCredits(req.workspaceId, gstin) : { granted: 0, balance: undefined };
-  return res.json({ credential: saved, checked: check.valid === true, rateLimited: Boolean(check.rateLimited), checksLeft, retryAt, message: check.message || LOGIN_MESSAGES.verified, welcomeCredits: welcome.granted, balance: welcome.balance });
+  // Saved unchecked: the server checks it again by itself (lib/login-recheck.ts) and notifies the user.
+  const unchecked = ewbProvider?.id === "gstinapi" && check.valid !== true;
+  if (unchecked) await queueRecheck(req.workspaceId, gstin, retryAt ?? new Date(Date.now() + CHECK_WINDOW_MS).toISOString()).catch(() => undefined);
+  else await dropRecheck(req.workspaceId, gstin).catch(() => undefined);
+  const message = !unchecked ? check.message || LOGIN_MESSAGES.verified
+    : check.rateLimited && retryAt ? `Saved. The portal allows only 3 checks every 15 minutes, so it could not be checked now. We will check it ourselves after ${istTime(retryAt)} and send you a notification.`
+      : "Saved. The portal did not answer just now. We will check it again ourselves and send you a notification.";
+  return res.json({ credential: saved, checked: check.valid === true, rateLimited: Boolean(check.rateLimited), checksLeft, retryAt, message, welcomeCredits: welcome.granted, balance: welcome.balance });
 });
 
 /** What the portal answers for every wrong login, whichever field is wrong. */
 const PORTAL_108 = "Invalid login credentials. (code 108)";
 
-/** gstinapi.in's own limit on login checks (its docs: 3 per GSTIN every 15 minutes). */
-const CHECKS_PER_WINDOW = 3;
-const CHECK_WINDOW_MS = 15 * 60_000;
 /** A refused login is not sent again for this long (it would only be refused again and use up a check). */
 const REFUSED_MEMORY_MS = 24 * 60 * 60_000;
 const INVISIBLE = /[​-‍⁠﻿­]/g;

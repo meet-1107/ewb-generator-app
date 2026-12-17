@@ -77,6 +77,27 @@ export function verdictFor(attempt: LoginAttempt, all: LoginAttempt[]): string |
   return "same login worked later: API user not active yet, or wrong GSP chosen then";
 }
 
+/**
+ * What a refused login most likely got wrong, from the attempt as it is kept (the username and the
+ * password's shape, never the password). Used for the API-login help email and its admin log.
+ * "portal_refused" when nothing stands out: a wrong password, or an API user not made for our GSP.
+ */
+export type LoginIssue = "username_gstin" | "username_email" | "username_no_api" | "password_special" | "password_long" | "portal_refused";
+export const LOGIN_ISSUES: readonly LoginIssue[] = ["username_gstin", "username_email", "username_no_api", "password_special", "password_long", "portal_refused"];
+
+export function loginIssuesOf(attempt: { username?: string; password?: Partial<LoginAttempt["password"]> }): LoginIssue[] {
+  const username = attempt.username ?? "";
+  const issues: LoginIssue[] = [];
+  // One username problem is enough: a GSTIN or an e-mail has no _API_ either.
+  if (/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/i.test(username)) issues.push("username_gstin");
+  else if (/@[a-z0-9-]+\.[a-z]{2,}$/i.test(username)) issues.push("username_email");
+  else if (!/_API_/i.test(username)) issues.push("username_no_api");
+  if (attempt.password?.special) issues.push("password_special");
+  // The portal allows at most 15 characters for an API password: a longer one is another password.
+  if ((attempt.password?.length ?? 0) > 15) issues.push("password_long");
+  return issues.length ? issues : ["portal_refused"];
+}
+
 /** Plain hints about which field to check, from what this login looks like and earlier attempts. */
 export function loginHints(gstin: string, username: string, password: string, earlier: LoginAttempt[]) {
   const hints: { field: "username" | "password" | "gsp"; text: string }[] = [];
