@@ -329,6 +329,7 @@ export default function EwbDetailScreen() {
           <Divider />
           <KeyValue label="Taxable value" value={formatInr(ewb.totals.taxable)} />
           <KeyValue label="Tax" value={formatInr(ewb.totals.tax)} />
+          {ewb.totals.other ? <KeyValue label="Other value" value={(ewb.totals.other > 0 ? '+' : '−') + formatInr(Math.abs(ewb.totals.other))} /> : null}
           <KeyValue label="Total value" value={formatInr(ewb.totals.total)} strong />
         </Card>
 

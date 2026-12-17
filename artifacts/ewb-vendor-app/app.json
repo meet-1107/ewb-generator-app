@@ -57,6 +57,7 @@
       "@react-native-firebase/messaging",
       "./plugins/with-notifications",
       "./plugins/with-r8-optimize",
+      "./plugins/with-nav-bar-theme",
       "@react-native-google-signin/google-signin",
       [
         "expo-build-properties",

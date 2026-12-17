@@ -190,7 +190,7 @@ function DialogHost({ request, onDone }: { request: Request; onDone: () => void 
                     value={text}
                     onChangeText={(value) => { setText(value); setError(''); }}
                     placeholder={request.options.placeholder}
-                    placeholderTextColor={colors.mutedForeground}
+                    placeholderTextColor={colors.placeholder}
                     keyboardType={request.options.keyboardType}
                     autoCapitalize={request.options.autoCapitalize}
                     autoFocus={!request.options.choices?.length}

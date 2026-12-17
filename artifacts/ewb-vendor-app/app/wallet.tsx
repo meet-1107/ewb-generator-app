@@ -4,6 +4,7 @@ import Constants from 'expo-constants';
 import { router } from 'expo-router';
 import { ActivityIndicator, AppState, Linking, Platform, Pressable, RefreshControl, Share, StyleSheet, TextInput, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, Card, Chip, ChipRow, Divider, EmptyState, Field, KeyValue, ListRow, Notice, ScreenHeader, SectionTitle, Sheet, StatCard, TextBlock } from '@/components/AppUI';
@@ -216,10 +217,12 @@ export default function WalletScreen() {
             </View>
           </Card>
         ) : null}
-        <Card style={{ ...styles.balance, backgroundColor: colors.primary }}>
-          <TextBlock size={12} weight="bold" color={colors.primaryForeground}>AVAILABLE CREDITS</TextBlock>
-          <TextBlock size={40} weight="bold" color={colors.primaryForeground}>{wallet ? String(wallet.balance) : '—'}</TextBlock>
-          <TextBlock size={12} color={colors.primaryForeground}>
+        {/* The same deep green as the dashboard's wallet strip, with gold for the chosen pack: readable in light and dark. */}
+        <LinearGradient colors={[colors.heroStart, colors.heroEnd]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.balance}>
+          <View style={styles.balanceDecor} />
+          <TextBlock size={11} weight="bold" color={colors.heroMuted} style={{ letterSpacing: 1 }}>AVAILABLE CREDITS</TextBlock>
+          <TextBlock size={40} weight="bold" color={colors.heroText}>{wallet ? String(wallet.balance) : '—'}</TextBlock>
+          <TextBlock size={12} color={colors.heroMuted}>
             {wallet ? `${wallet.creditsUsed} credits used so far` : store.online === false ? 'Offline — connect to see your balance' : 'Loading…'}
           </TextBlock>
           {play ? (
@@ -236,10 +239,10 @@ export default function WalletScreen() {
                       accessibilityRole="radio"
                       accessibilityState={{ selected }}
                       accessibilityLabel={`${credits} credits for ${rupees(credits)}`}
-                      style={[styles.quickPack, { borderColor: colors.primaryForeground, backgroundColor: selected ? colors.primaryForeground : 'transparent' }]}
+                      style={[styles.quickPack, { borderColor: selected ? colors.warmAccent : HERO_LINE, backgroundColor: selected ? colors.warmAccent : HERO_FILL }]}
                     >
-                      <TextBlock size={13} weight="bold" color={selected ? colors.primary : colors.primaryForeground}>{credits.toLocaleString('en-IN')}</TextBlock>
-                      <TextBlock size={10} color={selected ? colors.primary : colors.primaryForeground}>{rupees(credits)}</TextBlock>
+                      <TextBlock size={13} weight="bold" color={selected ? ON_GOLD : colors.heroText}>{credits.toLocaleString('en-IN')}</TextBlock>
+                      <TextBlock size={10} color={selected ? ON_GOLD : colors.heroText}>{rupees(credits)}</TextBlock>
                     </Pressable>
                   );
                 })}
@@ -248,11 +251,11 @@ export default function WalletScreen() {
                   accessibilityRole="radio"
                   accessibilityState={{ selected: other }}
                   accessibilityLabel="Other amount"
-                  style={[styles.quickPack, { borderColor: colors.primaryForeground, backgroundColor: other ? colors.primaryForeground : 'transparent' }]}
+                  style={[styles.quickPack, { borderColor: other ? colors.warmAccent : HERO_LINE, backgroundColor: other ? colors.warmAccent : HERO_FILL }]}
                   testID="wallet-quick-other"
                 >
-                  <TextBlock size={13} weight="bold" color={other ? colors.primary : colors.primaryForeground}>Other</TextBlock>
-                  <TextBlock size={10} color={other ? colors.primary : colors.primaryForeground}>any amount</TextBlock>
+                  <TextBlock size={13} weight="bold" color={other ? ON_GOLD : colors.heroText}>Other</TextBlock>
+                  <TextBlock size={10} color={other ? ON_GOLD : colors.heroText}>any amount</TextBlock>
                 </Pressable>
               </View>
               {other ? (
@@ -261,17 +264,16 @@ export default function WalletScreen() {
                   onChangeText={(value) => setCustom(value.replace(/\D/g, '').slice(0, 6))}
                   keyboardType="number-pad"
                   placeholder={`Credits, ${pricing.min} or more`}
-                  placeholderTextColor={colors.mutedForeground}
+                  placeholderTextColor="#848e88"
                   autoFocus
-                  style={[styles.quickInput, { backgroundColor: colors.primaryForeground, color: colors.primary }]}
+                  style={[styles.quickInput, { backgroundColor: '#ffffff', color: '#17231c' }]}
                   accessibilityLabel="Number of credits"
                   testID="wallet-quick-custom"
                 />
               ) : null}
-              <Button
+              <HeroButton
                 title={buying !== null && buying === quickPack ? 'Opening…' : quickPack ? `Add ${quickPack.toLocaleString('en-IN')} credits · ${rupees(quickPack)}` : 'Enter the credits to add'}
                 icon="plus"
-                variant="outline"
                 onPress={() => void buy(quickPack)}
                 disabled={buying !== null || !quickPack}
                 loading={buying !== null && buying === quickPack}
@@ -279,9 +281,9 @@ export default function WalletScreen() {
               />
             </View>
           ) : pricing ? (
-            <Button title="Request credits" icon="mail" variant="outline" onPress={() => void requestCredits()} style={{ marginTop: 10 }} />
+            <HeroButton title="Request credits" icon="mail" onPress={() => void requestCredits()} style={{ marginTop: 10 }} />
           ) : null}
-        </Card>
+        </LinearGradient>
 
         {welcomeCredits ? (
           <Notice tone="success" title={`Get ${welcomeCredits} free credits`} body="Save your e-way bill portal API login for your GSTIN and we add free credits to try E-Way Easy. Once per GSTIN." action="Add portal login" onAction={() => router.push('/ewb-login')} />
@@ -349,7 +351,7 @@ export default function WalletScreen() {
                 >
                   <TextBlock size={22} weight="bold">{credits.toLocaleString('en-IN')}</TextBlock>
                   <TextBlock size={11} color={colors.mutedForeground}>credits</TextBlock>
-                  <TextBlock size={14} weight="semibold" color={colors.primary}>{buying === credits ? 'Opening…' : rupees(credits)}</TextBlock>
+                  <View style={[styles.packPrice, { backgroundColor: colors.accent }]}><TextBlock size={13} weight="bold" color={colors.accentForeground}>{buying === credits ? 'Opening…' : rupees(credits)}</TextBlock></View>
                   <TextBlock size={10} color={colors.mutedForeground}>≈ {Math.floor(credits / (wallet?.costs.generate || 5))} e-way bills</TextBlock>
                 </Pressable>
               ))}
@@ -579,18 +581,17 @@ function PlayPacks({ play, store, compact = false, creditsPerBill = 5 }: { play:
                 accessibilityRole="radio"
                 accessibilityState={{ selected }}
                 accessibilityLabel={`${product.credits} credits for ${price(product.id)}`}
-                style={[styles.quickPack, { borderColor: colors.primaryForeground, backgroundColor: selected ? colors.primaryForeground : 'transparent' }]}
+                style={[styles.quickPack, { borderColor: selected ? colors.warmAccent : HERO_LINE, backgroundColor: selected ? colors.warmAccent : HERO_FILL }]}
               >
-                <TextBlock size={13} weight="bold" color={selected ? colors.primary : colors.primaryForeground}>{product.credits.toLocaleString('en-IN')}</TextBlock>
-                <TextBlock size={10} color={selected ? colors.primary : colors.primaryForeground}>{price(product.id)}</TextBlock>
+                <TextBlock size={13} weight="bold" color={selected ? ON_GOLD : colors.heroText}>{product.credits.toLocaleString('en-IN')}</TextBlock>
+                <TextBlock size={10} color={selected ? ON_GOLD : colors.heroText}>{price(product.id)}</TextBlock>
               </Pressable>
             );
           })}
         </View>
-        <Button
+        <HeroButton
           title={store.buying === chosen.id ? 'Opening…' : `Add ${chosen.credits.toLocaleString('en-IN')} credits${sellable(chosen.id) ? ` · ${price(chosen.id)}` : ''}`}
           icon="plus"
-          variant="outline"
           onPress={() => void store.buy(chosen.id)}
           disabled={busy || !sellable(chosen.id)}
           loading={store.buying === chosen.id}
@@ -613,7 +614,7 @@ function PlayPacks({ play, store, compact = false, creditsPerBill = 5 }: { play:
         >
           <TextBlock size={22} weight="bold">{product.credits.toLocaleString('en-IN')}</TextBlock>
           <TextBlock size={11} color={colors.mutedForeground}>credits</TextBlock>
-          <TextBlock size={14} weight="semibold" color={colors.primary}>{store.buying === product.id ? 'Opening…' : price(product.id)}</TextBlock>
+          <View style={[styles.packPrice, { backgroundColor: colors.accent }]}><TextBlock size={13} weight="bold" color={colors.accentForeground}>{store.buying === product.id ? 'Opening…' : price(product.id)}</TextBlock></View>
           <TextBlock size={10} color={colors.mutedForeground}>≈ {Math.floor(product.credits / creditsPerBill)} e-way bills</TextBlock>
         </Pressable>
       ))}
@@ -788,9 +789,34 @@ function WalletHistory({ wallet }: { wallet: WalletSummary | null }) {
   );
 }
 
+/** Text and lines on the green balance card; ON_GOLD is the dark text on the gold pick (as on the dashboard). */
+const ON_GOLD = '#1b1206';
+const HERO_LINE = 'rgba(255, 253, 246, 0.34)';
+const HERO_FILL = 'rgba(255, 253, 246, 0.07)';
+
+/** The gold button on the balance card, like the dashboard's Add credits. */
+function HeroButton({ title, icon, onPress, disabled, loading, testID, style }: { title: string; icon: React.ComponentProps<typeof Feather>['name']; onPress: () => void; disabled?: boolean; loading?: boolean; testID?: string; style?: object }) {
+  const colors = useColors();
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled || loading}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: Boolean(disabled), busy: Boolean(loading) }}
+      testID={testID}
+      style={({ pressed }) => [styles.heroButton, { backgroundColor: colors.warmAccent, opacity: disabled && !loading ? 0.55 : pressed ? 0.85 : 1 }, style]}
+    >
+      {loading ? <ActivityIndicator color={ON_GOLD} size="small" /> : <Feather name={icon} size={16} color={ON_GOLD} />}
+      <TextBlock size={14} weight="bold" color={ON_GOLD} numberOfLines={1} style={{ flexShrink: 1 }}>{title}</TextBlock>
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
   body: { padding: 16, gap: 14, maxWidth: 720, width: '100%', alignSelf: 'center' },
-  balance: { gap: 4, borderWidth: 0 },
+  balance: { gap: 4, borderRadius: 18, padding: 18, overflow: 'hidden' },
+  balanceDecor: { position: 'absolute', right: -50, top: -60, width: 180, height: 180, borderRadius: 90, borderWidth: 26, borderColor: 'rgba(247, 236, 216, 0.06)' },
+  heroButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 14, minHeight: 46 },
   confirming: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   amount: { borderRadius: 16, padding: 16, alignItems: 'center', gap: 2 },
   trust: { flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
@@ -802,5 +828,6 @@ const styles = StyleSheet.create({
   stats: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   stat: { flexBasis: '47%', flexGrow: 1 },
   packs: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  pack: { flexBasis: '30%', flexGrow: 1, borderWidth: 1, borderRadius: 16, padding: 12, gap: 2, alignItems: 'center' },
+  pack: { flexBasis: '30%', flexGrow: 1, borderWidth: 1, borderRadius: 16, padding: 12, gap: 4, alignItems: 'center' },
+  packPrice: { borderRadius: 999, paddingHorizontal: 10, paddingVertical: 3, marginVertical: 2 },
 });

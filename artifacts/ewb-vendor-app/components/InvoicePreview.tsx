@@ -2,13 +2,15 @@ import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { TextBlock } from '@/components/AppUI';
 import { useColors } from '@/hooks/useColors';
-import { amountInWords, formatDate, formatInr, formatRoundOff, hasDispatch, hasShipTo, invoiceTotals, lineTax, type Invoice, type Signature } from '@/lib/domain';
+import { amountInWords, formatDate, formatInr, formatRoundOff, hasDispatch, hasShipTo, invoiceAccent, invoiceCharges, invoiceTotals, lineTax, type Invoice, type Signature } from '@/lib/domain';
 import { SignatureView } from '@/components/SignatureView';
 
 /** The invoice laid out like the printed copy, for checking before it is saved. */
 export function InvoicePreview({ invoice, signature }: { invoice: Invoice; signature?: Signature }) {
   const colors = useColors();
   const totals = invoiceTotals(invoice);
+  const charges = invoiceCharges(invoice);
+  const cashPercent = Number(invoice.cashDiscountPercent) || 0;
   const lines = invoice.lines.filter((line) => line.description.trim() || line.taxablePaise);
   const muted = colors.mutedForeground;
   const shipTo = hasShipTo(invoice);
@@ -23,8 +25,8 @@ export function InvoicePreview({ invoice, signature }: { invoice: Invoice; signa
     </View>
   );
 
-  const money = (label: string, value: number | string, strong = false) => (
-    <View style={styles.totalRow} key={label}>
+  const money = (label: string, value: number | string, strong = false, key = label) => (
+    <View style={styles.totalRow} key={key}>
       <TextBlock size={strong ? 14 : 12} weight={strong ? 'bold' : 'regular'} color={strong ? undefined : muted}>{label}</TextBlock>
       <TextBlock size={strong ? 14 : 12} weight={strong ? 'bold' : 'semibold'}>{typeof value === 'string' ? value : formatInr(value)}</TextBlock>
     </View>
@@ -32,9 +34,9 @@ export function InvoicePreview({ invoice, signature }: { invoice: Invoice; signa
 
   return (
     <View style={[styles.paper, { backgroundColor: colors.card, borderColor: colors.border }]}>
-      <View style={[styles.head, { borderBottomColor: colors.primary }]}>
+      <View style={[styles.head, { borderBottomColor: invoiceAccent(invoice) }]}>
         <View style={{ flex: 1, gap: 2 }}>
-          <TextBlock size={16} weight="bold" color={colors.primary}>{invoice.sellerName || 'Your business'}</TextBlock>
+          <TextBlock size={16} weight="bold" color={invoiceAccent(invoice)}>{invoice.sellerName || 'Your business'}</TextBlock>
           {invoice.sellerAddress ? <TextBlock size={11} color={muted}>{invoice.sellerAddress}</TextBlock> : null}
           <TextBlock size={11} color={muted}>{invoice.sellerState} {invoice.sellerPincode}{invoice.sellerGstin.trim() ? ` · GSTIN ${invoice.sellerGstin}` : ''}</TextBlock>
           {hasDispatch(invoice) ? <TextBlock size={11} color={muted}>Dispatch from: {invoice.dispatchFrom || invoice.sellerAddress}, {invoice.dispatchState} {invoice.dispatchPincode}</TextBlock> : null}
@@ -55,7 +57,7 @@ export function InvoicePreview({ invoice, signature }: { invoice: Invoice; signa
       </TextBlock>
 
       <View style={[styles.table, { borderColor: colors.border }]}>
-        <View style={[styles.tr, { backgroundColor: colors.primary }]}>
+        <View style={[styles.tr, { backgroundColor: colors.brand }]}>
           <TextBlock size={10} weight="bold" color="#fff" style={styles.cItem}>ITEM</TextBlock>
           <TextBlock size={10} weight="bold" color="#fff" style={styles.cQty}>QTY × RATE</TextBlock>
           <TextBlock size={10} weight="bold" color="#fff" style={styles.cAmt}>AMOUNT</TextBlock>
@@ -80,6 +82,8 @@ export function InvoicePreview({ invoice, signature }: { invoice: Invoice; signa
       </View>
 
       <View style={styles.totals}>
+        {charges.length ? [money('Goods value', totals.goodsTaxable), ...charges.map((charge) => money(`${charge.name || 'Charges'} (${charge.taxRate}% GST)`, charge.amountPaise, false, charge.id))] : null}
+        {totals.cashDiscount ? [money('Subtotal', totals.subtotal), money(cashPercent > 0 ? `Cash discount (${cashPercent}%)` : 'Cash discount', `−${formatInr(totals.cashDiscount)}`)] : null}
         {money('Taxable value', totals.taxable)}
         {invoice.supplyType === 'intra' ? [money('CGST', totals.cgst), money('SGST', totals.sgst)] : money('IGST', totals.igst)}
         {totals.roundOff ? money('Round off', formatRoundOff(totals.roundOff)) : null}

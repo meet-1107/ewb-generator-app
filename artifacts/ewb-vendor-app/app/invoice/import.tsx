@@ -11,7 +11,7 @@ import { useDialog } from '@/components/Dialog';
 import { useAppStore } from '@/state/app-store';
 import { useFinancialYear } from '@/state/financial-year';
 import { api, ApiError, type ExtractedInvoice } from '@/lib/api';
-import { draftForBusiness, expectedSupplyType, formatDate, formatInr, invoiceTotals, newLine, purchaseDraft, UNITS, type Confidence, type Invoice } from '@/lib/domain';
+import { draftForBusiness, expectedSupplyType, formatDate, formatInr, invoiceTotals, newLine, purchaseDraft, matchUqc, type Confidence, type Invoice } from '@/lib/domain';
 
 const MAX_BYTES = 8 * 1024 * 1024;
 type Stage = 'choose' | 'reading' | 'extracting' | 'review' | 'failed';
@@ -128,7 +128,7 @@ export default function PdfImportScreen() {
           description: line.description,
           hsn: line.hsn,
           quantity: line.quantity,
-          ...(line.unit && UNITS.includes(line.unit) ? { unit: line.unit } : {}),
+          ...(matchUqc(line.unit) ? { unit: matchUqc(line.unit) } : {}),
           ...(line.unitPricePaise ? { unitPricePaise: line.unitPricePaise } : {}),
           taxablePaise: line.taxablePaise,
           ...(line.taxablePaise ? { printedTaxablePaise: line.taxablePaise } : {}),

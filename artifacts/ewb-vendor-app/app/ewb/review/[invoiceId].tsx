@@ -103,6 +103,10 @@ export default function EwbReviewScreen() {
   }
 
   const totals = invoiceTotals(invoice);
+  // What NIC gets: the goods and their GST, and as "other value" the charges with GST less the cash discount.
+  const ewbValue = input?.totals ?? { taxable: totals.goods.taxable, tax: totals.goods.tax, total: totals.total };
+  const ewbOther = ewbValue.other ?? 0;
+  const ewbRoundOff = ewbValue.total - ewbValue.taxable - ewbValue.tax - ewbOther;
 
   const submit = async (confirmedRetry = false) => {
     if (loginMissing) return setGuideOpen(true);
@@ -243,10 +247,11 @@ export default function EwbReviewScreen() {
         <SummaryCard title="Document & value" icon="file-text" onEdit={editInvoice}>
           <KeyValue label={invoice.documentType} value={`${invoice.invoiceNumber} · ${formatDate(invoice.invoiceDate)}`} />
           <KeyValue label="Items" value={`${input.lines.length} (${input.lines.map((line) => line.hsn).filter(Boolean).slice(0, 3).join(', ')})`} />
-          <KeyValue label="Taxable value" value={formatInr(totals.taxable)} />
-          <KeyValue label={invoice.supplyType === 'intra' ? 'CGST + SGST' : 'IGST'} value={formatInr(totals.tax)} />
-          {totals.roundOff ? <KeyValue label="Round off" value={(totals.roundOff > 0 ? '+' : '−') + formatInr(Math.abs(totals.roundOff))} /> : null}
-          <KeyValue label="Total value" value={formatInr(totals.total)} strong />
+          <KeyValue label="Taxable value" value={formatInr(ewbValue.taxable)} />
+          <KeyValue label={invoice.supplyType === 'intra' ? 'CGST + SGST' : 'IGST'} value={formatInr(ewbValue.tax)} />
+          {ewbOther ? <KeyValue label="Additional charges (with GST)" value={(ewbOther > 0 ? '+' : '−') + formatInr(Math.abs(ewbOther))} /> : null}
+          {ewbRoundOff ? <KeyValue label="Round off" value={(ewbRoundOff > 0 ? '+' : '−') + formatInr(Math.abs(ewbRoundOff))} /> : null}
+          <KeyValue label="Total value" value={formatInr(ewbValue.total)} strong />
         </SummaryCard>
         <SummaryCard title="Transport" icon="truck" onEdit={editInvoice}>
           <KeyValue label="Mode" value={`${invoice.transportMode}${invoice.vehicleType === 'odc' ? ' · Over-dimensional' : ''}`} />

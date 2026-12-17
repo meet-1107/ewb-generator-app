@@ -25,6 +25,7 @@ import { useDialog } from '@/components/Dialog';
 import { DateField } from '@/components/DateField';
 import { InvoicePreview } from '@/components/InvoicePreview';
 import { InvoiceProducts } from '@/components/InvoiceProducts';
+import { InvoiceCharges } from '@/components/InvoiceCharges';
 import { api } from '@/lib/api';
 import { useColors } from '@/hooks/useColors';
 import { useGstinVerify } from '@/hooks/useGstinVerify';
@@ -37,6 +38,7 @@ import {
   formatRoundOff,
   importIssues,
   invoiceIssues,
+  invoiceCharges,
   invoiceTotals,
   STATES,
   stateForGstin,
@@ -61,6 +63,7 @@ import {
   type Invoice,
   type Party,
   type Section,
+  withInvoiceStyle,
 } from '@/lib/domain';
 import { invoiceHtml, invoicePdfLabel, printHtml, shareHtmlAsPdf } from '@/lib/documents';
 import { useAppStore } from '@/state/app-store';
@@ -68,8 +71,9 @@ import { useAppStore } from '@/state/app-store';
 const stateOptions = STATES.map((state) => ({ value: state.name, label: state.name, detail: `Code ${state.code}` }));
 const sectionOrder = (invoice: Invoice): Section[] =>
   // A purchase needs no e-way bill from you: no transport section.
-  isPurchase(invoice) ? ['seller', 'buyer', 'invoice', 'items']
-    : invoice.templateId === 'dispatch' ? ['transport', 'seller', 'buyer', 'invoice', 'items'] : ['seller', 'buyer', 'invoice', 'items', 'transport'];
+  // Additional charges and the cash discount come after the products, above transport.
+  isPurchase(invoice) ? ['seller', 'buyer', 'invoice', 'items', 'charges']
+    : ['seller', 'buyer', 'invoice', 'items', 'charges', 'transport'];
 
 type Side = 'seller' | 'buyer';
 type PartyDetails = Pick<Party, 'name' | 'gstin' | 'address' | 'state' | 'pincode'>;
@@ -92,7 +96,7 @@ export default function InvoiceEditorScreen() {
   const dialog = useDialog();
   const deleteInvoice = useDeleteInvoice();
   const [invoice, setInvoice] = useState<Invoice | null>(null);
-  const [open, setOpen] = useState<Record<Section, boolean>>({ seller: false, buyer: true, invoice: true, items: true, transport: false });
+  const [open, setOpen] = useState<Record<Section, boolean>>({ seller: false, buyer: true, invoice: true, items: true, charges: false, transport: false });
   const [attempted, setAttempted] = useState(false);
   /** Generate EWB was tapped: transport details are now required. */
   const [ewbAttempted, setEwbAttempted] = useState(false);
@@ -128,7 +132,6 @@ export default function InvoiceEditorScreen() {
         setViewOnly(true);
         setPreviewing(true);
       }
-      if (found.templateId === 'dispatch') setOpen((current) => ({ ...current, transport: true }));
       // A purchase opens on the party (seller); your own details are filled in already.
       if (isPurchase(found)) setOpen((current) => ({ ...current, seller: true, buyer: !found.buyerName || !found.buyerPincode }));
       else if (!found.sellerGstin || !found.sellerName) setOpen((current) => ({ ...current, seller: true }));
@@ -563,8 +566,8 @@ export default function InvoiceEditorScreen() {
     const result = await dialog.prompt({ title: purchase ? 'Purchase actions' : 'Invoice actions', choices, confirmLabel: 'Continue' });
     if (!result) return;
     try {
-      if (result.choice === 'Print invoice') await printHtml(invoiceHtml(invoice, signature));
-      if (result.choice === 'Share as PDF') await shareHtmlAsPdf(invoiceHtml(invoice, signature), invoicePdfLabel(invoice));
+      if (result.choice === 'Print invoice') await printHtml(invoiceHtml(withInvoiceStyle(invoice, store.business), signature));
+      if (result.choice === 'Share as PDF') await shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), signature), invoicePdfLabel(invoice));
     } catch (error) {
       dialog.toast((error as Error).message || 'Could not open the document', 'danger');
     }
@@ -596,7 +599,7 @@ export default function InvoiceEditorScreen() {
         {!purchase && !store.business?.signature ? (
           <Notice title="Add your signature once" body="It prints above “Authorised signatory” on every invoice, so you never sign each one." action="Add signature" onAction={() => router.push('/signature')} />
         ) : null}
-        <InvoicePreview invoice={invoice} signature={signature} />
+        <InvoicePreview invoice={withInvoiceStyle(invoice, store.business)} signature={signature} />
       </ScrollView>
       <View style={[styles.sticky, { backgroundColor: colors.card, borderColor: colors.border, paddingBottom: (Platform.OS === 'web' ? 12 : insets.bottom) + 10 }]}>
         {purchase ? null : <Button title="Generate EWB" icon="truck" variant={viewOnly ? 'primary' : 'outline'} onPress={() => void continueToReview()} style={{ flex: 1 }} testID="continue-to-ewb" />}
@@ -613,8 +616,8 @@ export default function InvoiceEditorScreen() {
         <KeyboardAwareScrollViewCompat contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 30 }]}>
           <ProgressSteps steps={['Invoice', 'Review EWB', 'Generated']} current={2} />
           <Notice tone="success" title={`E-way bill ${invoice.ewbNumber} is generated`} body="Generated bills keep the invoice exactly as submitted." action="Open e-way bill" onAction={() => router.push(`/ewb/${invoice.ewbId}`)} />
-          <InvoicePreview invoice={invoice} signature={store.business?.signature} />
-          <Button title="Share invoice PDF" icon="share" onPress={() => void shareHtmlAsPdf(invoiceHtml(invoice, store.business?.signature), invoicePdfLabel(invoice)).catch((error: Error) => dialog.toast(error.message, 'danger'))} />
+          <InvoicePreview invoice={withInvoiceStyle(invoice, store.business)} signature={store.business?.signature} />
+          <Button title="Share invoice PDF" icon="share" onPress={() => void shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), store.business?.signature), invoicePdfLabel(invoice)).catch((error: Error) => dialog.toast(error.message, 'danger'))} />
         </KeyboardAwareScrollViewCompat>
       </View>
     );
@@ -740,12 +743,30 @@ export default function InvoiceEditorScreen() {
           onSaveProduct={(product) => void store.saveProduct(product as never)}
         />
         <View style={[styles.totalsBox, { backgroundColor: colors.muted }]}>
+          {totals.chargesTaxable ? <><KeyValue label="Goods value" value={formatInr(totals.goodsTaxable)} /><KeyValue label="Additional charges" value={formatInr(totals.chargesTaxable)} /></> : null}
+          {totals.cashDiscount ? <KeyValue label="Cash discount" value={`−${formatInr(totals.cashDiscount)}`} /> : null}
           <KeyValue label="Taxable value" value={formatInr(totals.taxable)} />
           {invoice.supplyType === 'intra' ? <><KeyValue label="CGST" value={formatInr(totals.cgst)} /><KeyValue label="SGST" value={formatInr(totals.sgst)} /></> : <KeyValue label="IGST" value={formatInr(totals.igst)} />}
           {totals.roundOff ? <KeyValue label="Round off" value={formatRoundOff(totals.roundOff)} /> : null}
           <KeyValue label={purchase ? 'Bill total' : 'Invoice total'} value={formatInr(totals.total)} strong />
           <TextBlock size={11} color={colors.mutedForeground}>Tax is calculated per line; the total is rounded to the nearest rupee.</TextBlock>
         </View>
+      </EditorSection>
+    ),
+    charges: (
+      <EditorSection
+        key="charges"
+        title="Additional charges & discount"
+        icon="plus-circle"
+        open={open.charges}
+        onToggle={() => setOpen((c) => ({ ...c, charges: !c.charges }))}
+        errors={sectionErrors('charges')}
+        summary={[
+          invoiceCharges(invoice).length ? `${invoiceCharges(invoice).map((charge) => charge.name || 'Charges').join(', ')} · ${formatInr(totals.chargesTaxable)}` : 'Freight, packing, labour…',
+          totals.cashDiscount ? `Cash discount ${formatInr(totals.cashDiscount)}` : '',
+        ].filter(Boolean).join(' · ')}
+      >
+        <InvoiceCharges invoice={invoice} subtotal={totals.subtotal} onChange={patch} />
       </EditorSection>
     ),
     transport: (

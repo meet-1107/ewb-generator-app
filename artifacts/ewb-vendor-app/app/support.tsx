@@ -174,7 +174,7 @@ export default function SupportScreen() {
           value={text}
           onChangeText={setText}
           placeholder={topic === 'other' ? 'Describe your question…' : 'Type your message…'}
-          placeholderTextColor={colors.mutedForeground}
+          placeholderTextColor={colors.placeholder}
           multiline
           maxLength={2000}
           style={[styles.input, { color: colors.foreground, backgroundColor: colors.background, borderColor: colors.input }]}

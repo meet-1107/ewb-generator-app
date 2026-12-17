@@ -9,12 +9,15 @@ import {
   formatInr,
   hasDispatch,
   hasShipTo,
+  invoiceAccent,
+  invoiceCharges,
   invoiceTotals,
   isPurchase,
   lineTax,
   signatureHtml,
   type Signature,
   templates,
+  taxedItems,
   type EwbRecord,
   type Invoice,
 } from '@/lib/domain';
@@ -59,12 +62,13 @@ export function invoiceHtml(invoice: Invoice, signature?: Signature) {
   const minimal = template.id === 'minimal';
   const compact = template.id === 'compact';
   const service = template.id === 'service';
-  const accent = minimal ? '#3c4a43' : template.accent;
+  const accent = invoiceAccent(invoice);
   const totals = invoiceTotals(invoice);
   const billPaise = totals.total;
   const roundOff = totals.roundOff;
   const lines = invoice.lines.filter((line) => line.description.trim() || line.taxablePaise);
   const discounted = lines.some((line) => line.discountPaise);
+  const charges = invoiceCharges(invoice);
   const party = (title: string, name: string, gstin: string, address: string, state: string, pin: string) => `
     <div class="col box"><div class="label">${title}</div><strong>${esc(name) || '—'}</strong>
     <div class="muted">${esc(address)}</div><div class="muted">${esc(state)} ${esc(pin)}</div>
@@ -77,12 +81,16 @@ export function invoiceHtml(invoice: Invoice, signature?: Signature) {
     <div class="col">Transporter: <strong>${esc(invoice.transporterName || '—')}</strong></div></div>
     ${invoice.ewbNumber ? `<div style="margin-top:6px">E-way bill: <strong>${esc(invoice.ewbNumber)}</strong></div>` : ''}</div>`;
   const hsnSummary = (() => {
-    const groups = new Map<string, { taxable: number; tax: number; rate: number }>();
-    for (const line of lines) {
-      const key = `${line.hsn || '—'}@${line.taxRate}`;
-      const group = groups.get(key) ?? { taxable: 0, tax: 0, rate: line.taxRate };
-      group.taxable += line.taxablePaise;
-      group.tax += lineTax(line);
+    const groups = new Map<string, { label: string; taxable: number; tax: number; rate: number }>();
+    // Values after the cash discount, so the columns add up to the totals. Additional charges have no HSN:
+    // each shows under its own name.
+    for (const item of taxedItems(invoice).items) {
+      if (item.kind === 'line' && !lines.includes(item.line)) continue;
+      const label = item.kind === 'line' ? item.line.hsn || '—' : item.charge.name || 'Charges';
+      const key = `${item.kind}:${label}@${item.rate}`;
+      const group = groups.get(key) ?? { label, taxable: 0, tax: 0, rate: item.rate };
+      group.taxable += item.taxable;
+      group.tax += item.tax;
       groups.set(key, group);
     }
     // The totals box halves the whole tax once; halving each group would drift by a paisa.
@@ -95,7 +103,7 @@ export function invoiceHtml(invoice: Invoice, signature?: Signature) {
       return cgst;
     });
     return `<table><tr><th>HSN/SAC</th><th class="num">Taxable</th><th class="num">Rate</th>${invoice.supplyType === 'intra' ? '<th class="num">CGST</th><th class="num">SGST</th>' : '<th class="num">IGST</th>'}<th class="num">Total tax</th></tr>
-      ${entries.map(([key, group], index) => `<tr><td>${esc(key.split('@')[0])}</td><td class="num">${formatInr(group.taxable)}</td><td class="num">${group.rate}%</td>${invoice.supplyType === 'intra' ? `<td class="num">${formatInr(cgstOf[index]!)}</td><td class="num">${formatInr(group.tax - cgstOf[index]!)}</td>` : `<td class="num">${formatInr(group.tax)}</td>`}<td class="num">${formatInr(group.tax)}</td></tr>`).join('')}</table>`;
+      ${entries.map(([, group], index) => `<tr><td>${esc(group.label)}</td><td class="num">${formatInr(group.taxable)}</td><td class="num">${group.rate}%</td>${invoice.supplyType === 'intra' ? `<td class="num">${formatInr(cgstOf[index]!)}</td><td class="num">${formatInr(group.tax - cgstOf[index]!)}</td>` : `<td class="num">${formatInr(group.tax)}</td>`}<td class="num">${formatInr(group.tax)}</td></tr>`).join('')}</table>`;
   })();
 
   const bank = invoice.bank ? `<div class="label" style="margin-top:10px">Bank details</div>
@@ -130,6 +138,8 @@ export function invoiceHtml(invoice: Invoice, signature?: Signature) {
     ${bank}
     ${invoice.notes ? `<div class="label" style="margin-top:10px">Notes</div><div class="muted">${esc(invoice.notes)}</div>` : ''}</div>
     <div class="col"><table class="totals">
+      ${charges.length ? `<tr><td class="muted">Goods value</td><td class="num">${formatInr(totals.goodsTaxable)}</td></tr>${charges.map((charge) => `<tr><td class="muted">${esc(charge.name || 'Charges')} (${charge.taxRate}% GST)</td><td class="num">${formatInr(charge.amountPaise)}</td></tr>`).join('')}` : ''}
+      ${totals.cashDiscount ? `<tr><td class="muted">Subtotal</td><td class="num">${formatInr(totals.subtotal)}</td></tr><tr><td class="muted">Cash discount${Number(invoice.cashDiscountPercent) > 0 ? ` (${Number(invoice.cashDiscountPercent)}%)` : ''}</td><td class="num">−${formatInr(totals.cashDiscount)}</td></tr>` : ''}
       <tr><td class="muted">Taxable value</td><td class="num">${formatInr(totals.taxable)}</td></tr>
       ${invoice.supplyType === 'intra' ? `<tr><td class="muted">CGST</td><td class="num">${formatInr(totals.cgst)}</td></tr><tr><td class="muted">SGST</td><td class="num">${formatInr(totals.sgst)}</td></tr>` : `<tr><td class="muted">IGST</td><td class="num">${formatInr(totals.igst)}</td></tr>`}
       ${roundOff ? `<tr><td class="muted">Round off</td><td class="num">${roundOff > 0 ? '+' : '−'}${formatInr(Math.abs(roundOff))}</td></tr>` : ''}

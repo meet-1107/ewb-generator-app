@@ -22,6 +22,7 @@ import { useColors } from '@/hooks/useColors';
 import { nearEnd } from '@/hooks/useLoadMore';
 import { KeyboardAvoidingViewCompat, KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { paiseToInput, parseRupees } from '@/lib/domain';
+import { tr, trChildren, useLanguage } from '@/lib/i18n';
 
 type IconName = keyof typeof Feather.glyphMap;
 export type Tone = 'neutral' | 'green' | 'amber' | 'red' | 'blue';
@@ -100,6 +101,7 @@ export function TextBlock({
   fit?: boolean;
 }) {
   const colors = useColors();
+  const language = useLanguage();
   return (
     <Text
       numberOfLines={fit ? 1 : numberOfLines}
@@ -113,7 +115,7 @@ export function TextBlock({
         style,
       ]}
     >
-      {children}
+      {trChildren(children, language)}
     </Text>
   );
 }
@@ -200,6 +202,7 @@ export function Field({
   confidence?: 'high' | 'medium' | 'low';
 }) {
   const colors = useColors();
+  const language = useLanguage();
   const [focused, setFocused] = useState(false);
   const [reveal, setReveal] = useState(false);
   const border = error ? colors.destructive : focused ? colors.primary : confidence === 'low' ? colors.warmAccent : colors.input;
@@ -211,14 +214,14 @@ export function Field({
       </View>
       <View style={[
         styles.inputShell,
-        { backgroundColor: editable ? colors.card : colors.muted, borderColor: border, borderWidth: focused || error ? 1.5 : 1 },
+        { backgroundColor: editable ? colors.field : colors.muted, borderColor: border, borderWidth: focused || error ? 1.5 : 1 },
         multiline && styles.multilineShell,
       ]}>
         <TextInput
           value={value}
           onChangeText={onChangeText}
-          placeholder={placeholder}
-          placeholderTextColor={colors.mutedForeground}
+          placeholder={tr(placeholder, language)}
+          placeholderTextColor={colors.placeholder}
           keyboardType={keyboardType}
           autoCapitalize={autoCapitalize}
           multiline={multiline}
@@ -481,7 +484,7 @@ export function KeyValue({ label, value, strong = false, mono = false }: { label
   );
 }
 
-export function ListRow({ icon, title, detail, onPress, right, tone, testID }: { icon: IconName; title: string; detail?: string; onPress?: () => void; right?: ReactNode; tone?: 'danger'; testID?: string }) {
+export function ListRow({ icon, title, detail, lines, onPress, right, tone, testID }: { icon: IconName; title: string; detail?: string; lines?: string[]; onPress?: () => void; right?: ReactNode; tone?: 'danger'; testID?: string }) {
   const colors = useColors();
   const fg = tone === 'danger' ? colors.dangerForeground : colors.primary;
   return (
@@ -490,6 +493,7 @@ export function ListRow({ icon, title, detail, onPress, right, tone, testID }: {
       <View style={{ flex: 1, gap: 3 }}>
         <TextBlock size={14} weight="semibold" color={tone === 'danger' ? colors.dangerForeground : undefined}>{title}</TextBlock>
         {detail ? <TextBlock size={12} color={colors.mutedForeground} numberOfLines={2}>{detail}</TextBlock> : null}
+        {lines?.filter(Boolean).map((line) => <TextBlock key={line} size={12} color={colors.mutedForeground} numberOfLines={1}>{line}</TextBlock>)}
       </View>
       {right ?? (onPress ? <Feather name="chevron-right" size={17} color={colors.mutedForeground} /> : null)}
     </Pressable>
@@ -581,6 +585,7 @@ export type SelectOption = { value: string; label: string; detail?: string };
 /** Searchable picker used for states, saved parties, products and transporters. */
 export function SelectSheet({ visible, onClose, title, options, value, onSelect, searchable = true, emptyText = 'Nothing saved yet.', footer }: { visible: boolean; onClose: () => void; title: string; options: SelectOption[]; value?: string; onSelect: (value: string) => void; searchable?: boolean; emptyText?: string; footer?: ReactNode }) {
   const colors = useColors();
+  const language = useLanguage();
   const [query, setQuery] = useState('');
   const filtered = useMemo(() => {
     const clean = query.trim().toLowerCase();
@@ -593,7 +598,7 @@ export function SelectSheet({ visible, onClose, title, options, value, onSelect,
       {searchable ? (
         <View style={[styles.sheetSearch, { borderColor: colors.input, backgroundColor: colors.card }]}>
           <Feather name="search" size={16} color={colors.mutedForeground} />
-          <TextInput value={query} onChangeText={setQuery} placeholder="Search" placeholderTextColor={colors.mutedForeground} style={[styles.sheetSearchInput, { color: colors.foreground }]} autoCorrect={false} accessibilityLabel={`Search ${title}`} />
+          <TextInput value={query} onChangeText={setQuery} placeholder={tr('Search', language)} placeholderTextColor={colors.placeholder} style={[styles.sheetSearchInput, { color: colors.foreground }]} autoCorrect={false} accessibilityLabel={`Search ${title}`} />
         </View>
       ) : null}
       <FlatList
@@ -638,12 +643,35 @@ export function SelectField({ label, value, placeholder, options, onSelect, erro
   );
 }
 
+/** Invoice colour swatches. The first one ('') is the layout's own colour. */
+export function ColorField({ label, value, layoutColor, options, onSelect, testID }: { label: string; value: string; layoutColor: string; options: { hex: string; name: string }[]; onSelect: (hex: string) => void; testID?: string }) {
+  const colors = useColors();
+  const choices = [{ hex: '', name: 'Layout colour' }, ...options];
+  const selected = choices.find((choice) => choice.hex.toLowerCase() === value.toLowerCase()) ?? choices[0];
+  return (
+    <View style={styles.fieldWrap}>
+      <TextBlock size={13} weight="semibold" style={styles.fieldLabel}>{label}: <TextBlock size={13} color={colors.mutedForeground}>{selected.name}</TextBlock></TextBlock>
+      <View style={styles.swatchRow} testID={testID} accessibilityRole="radiogroup">
+        {choices.map((choice) => {
+          const active = choice === selected;
+          return (
+            <Pressable key={choice.name} onPress={() => onSelect(choice.hex)} accessibilityRole="radio" accessibilityState={{ selected: active }} accessibilityLabel={choice.name} hitSlop={4} style={[styles.swatch, { backgroundColor: choice.hex || layoutColor, borderColor: active ? colors.foreground : colors.card }]}>
+              {active ? <Feather name="check" size={16} color="#fff" /> : !choice.hex ? <Feather name="layout" size={14} color="#fff" /> : null}
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
 export function SearchBar({ value, onChangeText, placeholder, right, testID }: { value: string; onChangeText: (value: string) => void; placeholder: string; right?: ReactNode; testID?: string }) {
   const colors = useColors();
+  const language = useLanguage();
   return (
     <View style={[styles.search, { borderColor: colors.input, backgroundColor: colors.card }]}>
       <Feather name="search" size={17} color={colors.mutedForeground} />
-      <TextInput value={value} onChangeText={onChangeText} placeholder={placeholder} placeholderTextColor={colors.mutedForeground} style={[styles.searchInput, { color: colors.foreground }]} returnKeyType="search" accessibilityLabel={placeholder} autoCorrect={false} testID={testID} />
+      <TextInput value={value} onChangeText={onChangeText} placeholder={tr(placeholder, language)} placeholderTextColor={colors.placeholder} style={[styles.searchInput, { color: colors.foreground }]} returnKeyType="search" accessibilityLabel={placeholder} autoCorrect={false} testID={testID} />
       {value ? <Pressable onPress={() => onChangeText('')} hitSlop={10} accessibilityLabel="Clear search"><Feather name="x-circle" size={17} color={colors.mutedForeground} /></Pressable> : null}
       {right}
     </View>
@@ -651,6 +679,8 @@ export function SearchBar({ value, onChangeText, placeholder, right, testID }: {
 }
 
 const styles = StyleSheet.create({
+  swatchRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  swatch: { width: 38, height: 38, borderRadius: 19, borderWidth: 3, alignItems: 'center', justifyContent: 'center' },
   loadMore: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14 },
   page: { paddingHorizontal: 20, gap: 18 },
   screenHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 8, paddingBottom: 8, borderBottomWidth: StyleSheet.hairlineWidth },

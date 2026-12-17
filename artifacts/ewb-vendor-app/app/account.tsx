@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Linking, Pressable, Share, StyleSheet, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { router } from 'expo-router';
@@ -7,10 +7,11 @@ import { useColors } from '@/hooks/useColors';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
 import { useAuth } from '@/state/auth';
 import { useFinancialYear } from '@/state/financial-year';
-import { defaultBank, firmFor, formatRupees, gstinProblem, stateForGstin, templates, type GstRegistration } from '@/lib/domain';
+import { defaultBank, firmFor, formatRupees, gstinProblem, INVOICE_COLORS, invoiceAccent, stateForGstin, templates, type GstRegistration } from '@/lib/domain';
 import { accountBook, accountLabel, CASH, inPeriod, partySummaries, periodRange, scopedEntries } from '@/lib/ledger';
-import { Button, Card, Divider, Heading, ListRow, Notice, Page, SectionTitle, StatusPill, TextBlock } from '@/components/AppUI';
+import { Button, Card, ColorField, Divider, Heading, ListRow, Notice, Page, SectionTitle, Sheet, StatusPill, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
+import { LANGUAGES, setLanguage, tr, useLanguage } from '@/lib/i18n';
 import { BrandBar } from '@/components/Brand';
 import { SUPPORT_EMAIL } from '@/lib/api';
 import { fetchFirmDetails, withFirm } from '@/lib/gstin-firm';
@@ -24,6 +25,7 @@ export default function AccountScreen() {
   const records = useScopedRecords();
   const fy = useFinancialYear();
   const dialog = useDialog();
+  const language = useLanguage();
 
   useEffect(() => {
     void store.refreshWallet();
@@ -150,13 +152,24 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
     }
   };
 
-  const chooseLayout = async () => {
-    if (!business) return;
-    const result = await dialog.prompt({ title: 'Default invoice layout', message: 'Used for new invoices. You can still change it per invoice.', choices: templates.map((item) => `${item.name} — ${item.note}`) });
-    if (!result) return;
-    const template = templates.find((item) => result.choice.startsWith(item.name))!;
-    await store.saveBusiness({ ...business, defaultTemplateId: template.id });
-    dialog.toast(`New invoices will use ${template.name}`, 'success');
+  // Invoice layout and its colour are chosen together in one sheet; both apply to every sales invoice.
+  const [styleSheet, setStyleSheet] = useState(false);
+  const layoutId = business?.defaultTemplateId ?? 'classic';
+  const layoutName = templates.find((item) => item.id === layoutId)?.name ?? 'Classic';
+  const colourName = INVOICE_COLORS.find((item) => item.hex === business?.defaultAccentColor)?.name ?? 'Layout colour';
+  const chooseLayout = async (templateId: string) => {
+    if (!business || templateId === layoutId) return;
+    await store.saveBusiness({ ...business, defaultTemplateId: templateId });
+  };
+  const chooseColor = async (hex: string) => {
+    if (!business || hex === (business.defaultAccentColor ?? '')) return;
+    await store.saveBusiness({ ...business, defaultAccentColor: hex });
+  };
+
+  const chooseLanguage = async () => {
+    const result = await dialog.prompt({ title: 'Language', message: 'Choose the language for the app screens. Invoices, e-way bills and PDFs stay in English.', choices: LANGUAGES.map((item) => item.name) });
+    const next = LANGUAGES.find((item) => item.name === result?.choice);
+    if (next) await setLanguage(next.id);
   };
 
   /** The tutorial link comes from the server, so it can change without an app update. */
@@ -301,8 +314,29 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
         <Divider inset={64} />
         <ListRow icon="bar-chart-2" title="Reports" detail="Sales & e-way bill reports as PDF for your CA" onPress={() => router.push('/reports')} testID="saved-reports" />
         <Divider inset={64} />
-        <ListRow icon="layout" title="Default invoice layout" detail={templates.find((item) => item.id === (business?.defaultTemplateId ?? 'classic'))?.name} onPress={() => void chooseLayout()} />
+        <ListRow icon="layout" title="Invoice layout" detail={`${tr(layoutName, language)} · ${tr(colourName, language)}`} onPress={() => setStyleSheet(true)} testID="invoice-layout" />
       </Card>
+
+      <Sheet visible={styleSheet} onClose={() => setStyleSheet(false)} title="Invoice layout" subtitle="Applies to all your invoices, including ones you already made." tall footer={<Button title="Done" icon="check" onPress={() => setStyleSheet(false)} testID="invoice-layout-done" />}>
+        <View style={{ gap: 16 }}>
+          <ColorField label="Invoice colour" value={business?.defaultAccentColor ?? ''} layoutColor={invoiceAccent({ templateId: layoutId })} options={INVOICE_COLORS} onSelect={(hex) => void chooseColor(hex)} testID="invoice-colour" />
+          <Card>
+            {templates.map((item, index) => (
+              <React.Fragment key={item.id}>
+                {index ? <Divider inset={64} /> : null}
+                <ListRow
+                  icon={item.icon}
+                  title={item.name}
+                  detail={item.note}
+                  onPress={() => void chooseLayout(item.id)}
+                  right={<Feather name={item.id === layoutId ? 'check-circle' : 'circle'} size={20} color={item.id === layoutId ? colors.primary : colors.mutedForeground} />}
+                  testID={`layout-${item.id}`}
+                />
+              </React.Fragment>
+            ))}
+          </Card>
+        </View>
+      </Sheet>
 
       <SectionTitle title="Wallet" action="Open" onPress={() => router.push('/wallet')} />
       <Card onPress={() => router.push('/wallet')} accessibilityLabel="Open wallet">
@@ -322,6 +356,10 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
 
       <SectionTitle title="Help & data" />
       <Card style={{ padding: 0, gap: 0 }}>
+        <ListRow icon="globe" title="Language · भाषा" detail={LANGUAGES.find((item) => item.id === language)?.name} onPress={() => void chooseLanguage()} testID="language" />
+        <Divider inset={64} />
+        <ListRow icon="monitor" title="Use E-Way Easy on your computer" detail="Open ewayeasy.in/app in any browser. Same login, everything synced." onPress={() => void Linking.openURL('https://ewayeasy.in/app').catch(() => dialog.toast('Could not open the web app', 'danger'))} testID="web-app" />
+        <Divider inset={64} />
         <ListRow icon="play-circle" title="Video tutorial" detail="How to create your e-way bill API username and password on the e-way bill portal" onPress={() => void openTutorial()} testID="video-tutorial" />
         <Divider inset={64} />
         <ListRow icon="help-circle" title="Help & support" detail="Guides, FAQs and contact" onPress={() => router.push('/help')} />

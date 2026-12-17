@@ -48,7 +48,7 @@ export function SupportBubble() {
           <Feather name="x" size={16} color={colors.mutedForeground} />
         </Pressable>
       </Pressable>
-      <Pressable onPress={open} style={[styles.bubble, { backgroundColor: colors.primary }]} accessibilityRole="button" accessibilityLabel="Open support chat">
+      <Pressable onPress={open} style={[styles.bubble, { backgroundColor: colors.brand }]} accessibilityRole="button" accessibilityLabel="Open support chat">
         <Feather name="message-circle" size={26} color="#ffffff" />
         <View style={styles.dot} />
       </Pressable>

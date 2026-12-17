@@ -10,8 +10,8 @@ import { EWB_PORTAL_URL, EwbLoginSteps, useTutorialVideo } from '@/components/Ew
 import { useColors } from '@/hooks/useColors';
 import { api, ApiError, type EwbCredential } from '@/lib/api';
 import { formatDate, gstinProblem } from '@/lib/domain';
-import { credentialError, looksLikeApiUsername, passwordHint, saveEwbLogin, usernameHint } from '@/lib/ewb-credential';
-import { ShowPasswordButton } from '@/components/ShowPasswordButton';
+import { credentialError, passwordHint, saveEwbLogin, usernameHint, usernameProblem, type UsernameProblem } from '@/lib/ewb-credential';
+import { ApiLoginStop, shareWithCa } from '@/components/ApiLoginHelp';
 import { ApiLoginHero, ApiLoginWorkflow } from '@/components/ApiLoginIntro';
 import { useAppStore } from '@/state/app-store';
 
@@ -26,7 +26,6 @@ export default function EwbLoginScreen() {
   const store = useAppStore();
   const dialog = useDialog();
   const [saved, setSaved] = useState<EwbCredential[]>([]);
-  const [showPassword, setShowPassword] = useState(false);
   const [required, setRequired] = useState(true);
   const [provider, setProvider] = useState<'live' | 'test' | 'none' | undefined>();
   const [canStore, setCanStore] = useState(true);
@@ -39,6 +38,9 @@ export default function EwbLoginScreen() {
   const [savedOk, setSavedOk] = useState(false);
   const video = useTutorialVideo();
   const [showHow, setShowHow] = useState(false);
+  /** A username that can never work: shown instead of spending a portal check on it. */
+  const [stop, setStop] = useState<UsernameProblem | null>(null);
+  const shareSteps = () => shareWithCa(editing === 'new' ? newGstin.trim().toUpperCase() : editing ?? store.business?.gstin ?? '', store.business?.name);
 
   const gstins = useMemo(() => {
     const list = new Set<string>();
@@ -72,6 +74,7 @@ export default function EwbLoginScreen() {
     setEditing(gstin);
     setUsername(saved.find((item) => item.gstin === gstin)?.username ?? '');
     setPassword('');
+    setStop(null);
   };
 
   useEffect(() => {
@@ -84,13 +87,10 @@ export default function EwbLoginScreen() {
     const gstin = editing === 'new' ? newGstin.trim().toUpperCase() : editing;
     if (gstinProblem(gstin)) return dialog.toast(gstinProblem(gstin)!, 'danger');
     if (!username.trim() || !password) return dialog.toast('Enter the API username and password.', 'danger');
-    // Only 3 portal checks every 15 minutes: ask before spending one on a username without _API_.
-    if (!looksLikeApiUsername(username)) {
-      const send = await dialog.confirm({ title: 'Is this the full API username?', message: `"${username.trim()}" does not contain _API_. Every API username that worked in E-Way Easy has it: the portal shows a grey part (your login + _API_) and you add 3 letters, e.g. ABC@2020_API_XYZ.
-
-Your normal portal login or GSTIN will be refused.`, confirmLabel: 'Check it anyway', cancelLabel: 'Fix username', tone: 'danger', icon: 'alert-triangle' });
-      if (!send) return;
-    }
+    // Only 3 portal checks every 15 minutes: never spend one on a username that cannot work, ask about a likely mistake.
+    const problem = usernameProblem(username);
+    if (problem?.stop) return setStop(problem);
+    if (problem && !(await dialog.confirm({ title: problem.title, message: problem.text, confirmLabel: 'Check it anyway', cancelLabel: 'Fix username', tone: 'warning', icon: 'alert-triangle' }))) return;
     setBusy(true);
     setSavedOk(false);
     try {
@@ -190,10 +190,12 @@ Your normal portal login or GSTIN will be refused.`, confirmLabel: 'Check it any
             <TextBlock size={14} weight="bold">To generate e-way bills, this one-time setup is required</TextBlock>
             <TextBlock size={12} color={colors.mutedForeground} style={{ lineHeight: 17 }}>Enter the API username and password you created on the e-way bill portal under Registration → For GSP. Not your normal portal login.</TextBlock>
             <Pressable onPress={() => { setEditing(null); setShowHow(true); }} accessibilityRole="button"><TextBlock size={13} weight="semibold" color={colors.primary}>Don't have it yet? See how in 1 minute →</TextBlock></Pressable>
+            <Pressable onPress={shareSteps} accessibilityRole="button" testID="ewb-login-ca"><TextBlock size={13} weight="semibold" color={colors.primary}>My CA will make it — send the steps →</TextBlock></Pressable>
           </View>
           {editing === 'new' ? <Field label="GSTIN" required value={newGstin} onChangeText={(value) => setNewGstin(value.toUpperCase().replace(/\s/g, ''))} autoCapitalize="characters" maxLength={15} /> : null}
-          <Field label="API username" required value={username} onChangeText={setUsername} autoCapitalize="none" hint={usernameHint(username)} />
-          <Field label="API password" required value={password} onChangeText={setPassword} secureTextEntry={!showPassword} autoCapitalize="none" hint={passwordHint(password)} right={<ShowPasswordButton shown={showPassword} onToggle={() => setShowPassword(!showPassword)} />} />
+          <Field label="API username" required value={username} onChangeText={(value) => { setUsername(value); setStop(null); }} autoCapitalize="none" hint={usernameHint(username)} />
+          <Field label="API password" required value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" hint={passwordHint(password)} />
+          {stop ? <ApiLoginStop problem={stop} onShowHow={() => { setEditing(null); setShowHow(true); }} onShare={shareSteps} /> : null}
         </View>}
       </Sheet>
       <ApiLoginWorkflow visible={showHow} onClose={() => setShowHow(false)} onEnter={() => open(gstins.find((gstin) => !saved.some((item) => item.gstin === gstin)) ?? gstins[0] ?? 'new')} />

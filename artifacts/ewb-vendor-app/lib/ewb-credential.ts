@@ -67,3 +67,53 @@ export function passwordHint(password: string) {
     ? 'This password has special characters. Most error-108 login failures come from them: create the API password with letters and digits only.'
     : 'Letters and digits only. Stored encrypted on the server; never shown again.';
 }
+
+export type UsernameProblem = { title: string; text: string; stop: boolean };
+
+const NOT_API = 'The API username is a new username you create on the e-way bill portal under Registration → For GSP. It always has _API_ in it, like ABC@2020_API_XYZ. Your normal portal login does not work here.';
+
+/**
+ * What is wrong with an API username, in plain words, before one of the 3 portal checks is spent on it.
+ * Every username the portal accepted so far is the grey part the portal shows (up to 10 characters),
+ * then _API_, then the user's own letters. `stop`: it can never work, so it is not sent;
+ * otherwise a likely mistake, sent if the user says so.
+ */
+export function usernameProblem(input: string): UsernameProblem | null {
+  const username = input.replace(/\s/g, '');
+  if (!username) return null;
+  if (/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/i.test(username)) return { stop: true, title: 'This is your GSTIN', text: NOT_API };
+  if (/^[^@]+@[^@]+\.[a-z]{2,}$/i.test(username)) return { stop: true, title: 'This is an e-mail address', text: NOT_API };
+  if (/^(\+?91|0)?[6-9]\d{9}$/.test(username)) return { stop: true, title: 'This is a mobile number', text: NOT_API };
+  const at = username.toUpperCase().indexOf('_API_');
+  if (at < 0) {
+    // _AI_, _AP_, -API-, API without the underscores: a typo in the part the portal adds.
+    if (/API/.test(username) || /[_\-.]A[PI1l]?[_\-.]|[_\-.]AP[I1l][_\-.]/i.test(username)) return { stop: true, title: 'Check _API_ in the username', text: 'Type _API_ exactly: underscore, API in capital letters, underscore. Like ABC@2020_API_XYZ.' };
+    return { stop: true, title: 'This is not an API username', text: NOT_API };
+  }
+  const before = username.slice(0, at);
+  const after = username.slice(at + 5);
+  if (!before) return { stop: true, title: 'Add the grey part before _API_', text: 'The portal shows a grey part before _API_. Type it too, exactly as shown, then _API_ and your letters.' };
+  if (!after) return { stop: true, title: 'Add your letters after _API_', text: 'After _API_, type the letters you chose on the portal, like _API_XYZ.' };
+  if (username.toUpperCase() === 'ABC@2020_API_XYZ') return { stop: true, title: 'This is only the example', text: 'Type your own API username from the portal.' };
+  if (username.slice(at, at + 5) !== '_API_') return { stop: false, title: 'Type API in capital letters', text: 'The username is case-sensitive. The portal writes _API_ in capital letters.' };
+  if (before.length > 10) return { stop: false, title: 'Check the part before _API_', text: 'It is usually at most 10 characters, copied from the grey part on the portal.' };
+  return null;
+}
+
+/** The e-way bill portal's name for our GSP (lib/ewb-guide.ts: GSP_NAME). */
+const GSP = 'Chartered Information Systems Private Limited';
+
+/** The steps for the user's CA or accountant, who often makes this login: sent from the user's own WhatsApp. */
+export function caMessage(gstin: string, business?: string) {
+  return [
+    `Please create the e-way bill API login for ${business ? `${business}, ` : ''}GSTIN ${gstin || '(my GSTIN)'}. I need it for E-Way Easy.`,
+    '',
+    '1. Log in at ewaybillgst.gov.in with the normal e-way bill login.',
+    '2. Registration → For GSP → Send OTP (it comes to the registered mobile).',
+    `3. Add/New → GSP → choose "${GSP}".`,
+    '4. Username: the grey part + any 3 letters (looks like ABC@2020_API_XYZ). Password: letters and digits only, up to 15.',
+    '5. Tap Add, then send me the API username and password.',
+    '',
+    'Guide with pictures: https://ewayeasy.in/eway-bill-api-setup',
+  ].join('\n');
+}

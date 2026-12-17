@@ -5,7 +5,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useLoadMore } from '@/hooks/useLoadMore';
 import { useDeleteInvoice } from '@/hooks/useDeleteInvoice';
-import { formatRupees, invoiceTotals, type Invoice } from '@/lib/domain';
+import { formatRupees, invoiceTotals, withInvoiceStyle, type Invoice } from '@/lib/domain';
 import { ledgerSign } from '@/lib/ledger';
 import { invoiceHtml, invoicePdfLabel, printHtml, shareHtmlAsPdf } from '@/lib/documents';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
@@ -122,8 +122,8 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
     if (choice.choice === 'Open') openInvoice(invoice);
     if (choice.choice === 'Edit invoice') router.push(`/invoice/${invoice.id}`);
     try {
-      if (choice.choice === 'Share as PDF') await shareHtmlAsPdf(invoiceHtml(invoice, store.business?.signature), invoicePdfLabel(invoice));
-      if (choice.choice === 'Print invoice') await printHtml(invoiceHtml(invoice, store.business?.signature));
+      if (choice.choice === 'Share as PDF') await shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), store.business?.signature), invoicePdfLabel(invoice));
+      if (choice.choice === 'Print invoice') await printHtml(invoiceHtml(withInvoiceStyle(invoice, store.business), store.business?.signature));
     } catch (error) {
       dialog.toast((error as Error).message || 'Could not open the document', 'danger');
     }

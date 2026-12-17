@@ -60,6 +60,11 @@ export type Invoice = {
   placeOfSupply: string;
   supplyType: SupplyType;
   lines: InvoiceLine[];
+  /** Freight, packing, labour… added after the products, each with its own GST rate. */
+  charges?: InvoiceCharge[];
+  /** Cash discount off the taxable value (goods + charges) before GST: this amount, or cashDiscountPercent of it when set. */
+  cashDiscountPaise?: number;
+  cashDiscountPercent?: number;
   transporterName: string;
   transporterId: string;
   vehicleNumber: string;
@@ -70,6 +75,8 @@ export type Invoice = {
   vehicleType: 'regular' | 'odc';
   notes: string;
   templateId: string;
+  /** Colour picked for this invoice (6-digit hex). Empty: the layout's own colour. */
+  accentColor?: string;
   templateVersion: number;
   schemaVersion: number;
   createdBy?: string;
@@ -161,6 +168,8 @@ export type Business = {
   /** Old setting, no longer used: numbers continue from the last invoice (`nextInvoiceNumber`). */
   invoicePrefix?: string;
   defaultTemplateId?: string;
+  /** Colour for new invoices. Empty: each layout's own colour. */
+  defaultAccentColor?: string;
   gstRegistrations?: GstRegistration[];
   defaultGstin?: string;
   verified?: GstinVerification;
@@ -228,6 +237,16 @@ export function defaultBank(business: Business | null | undefined) {
 export type GstinVerification = { legalName: string; tradeName: string; status: string; verifiedAt: string; city?: string };
 export type Party = { id: string; name: string; gstin: string; address: string; state: string; pincode: string; phone: string; updatedAt: string; verified?: GstinVerification };
 export type Product = { id: string; name: string; hsn: string; unit: string; taxRate: number; unitPricePaise: number; updatedAt: string };
+
+/** Owner's (legal) name from GST verification, when it differs from the business name shown. */
+export function partyOwnerName(party: Pick<Party, 'name' | 'verified'>) {
+  const legal = party.verified?.legalName?.trim() ?? '';
+  return legal && legal.toLowerCase() !== party.name.trim().toLowerCase() ? legal : '';
+}
+/** "24AAACR5055K1ZD · Gujarat" for the party lists. */
+export function partyGstinLine(party: Pick<Party, 'gstin' | 'state'>) {
+  return `${party.gstin || 'Unregistered'} · ${party.state || 'State not set'}`;
+}
 export type Transporter = { id: string; name: string; transporterId: string; vehicleNumber: string; phone?: string; updatedAt: string };
 
 /** Transporter ID: a GSTIN or a 15-character TRANSIN from the e-way bill portal. */
@@ -264,7 +283,8 @@ export type EwbRecord = {
   buyerGstin: string;
   fromState: string;
   toState: string;
-  totals: { taxable: number; tax: number; total: number };
+  /** other: additional charges (after their share of the cash discount) with their GST: NIC "other value", with the round off. */
+  totals: { taxable: number; tax: number; total: number; other?: number };
   lines: { description: string; hsn: string; quantity: string; unit: string; taxablePaise: number; taxRate: number }[];
   transport: { transporterName: string; transporterId: string; vehicleNumber: string; mode: string; distanceKm: string; docNumber?: string; docDate?: string };
   history: { at: string; action: string; detail: string }[];
@@ -304,6 +324,38 @@ export const templates = [
 ] as const;
 export type TemplateId = (typeof templates)[number]['id'];
 
+/** Colours an invoice can print in. An empty pick keeps the layout's own colour. */
+export const INVOICE_COLORS: { hex: string; name: string }[] = [
+  { hex: '#175b42', name: 'Green' },
+  { hex: '#0f766e', name: 'Teal' },
+  { hex: '#2d5f8a', name: 'Blue' },
+  { hex: '#1e3a8a', name: 'Navy' },
+  { hex: '#5b3f8c', name: 'Purple' },
+  { hex: '#be185d', name: 'Pink' },
+  { hex: '#b42318', name: 'Red' },
+  { hex: '#8a3b2e', name: 'Maroon' },
+  { hex: '#c2410c', name: 'Orange' },
+  { hex: '#7a4d12', name: 'Brown' },
+  { hex: '#3c4a43', name: 'Grey' },
+  { hex: '#111827', name: 'Black' },
+];
+
+/** The colour an invoice prints in: its own pick, else its layout's colour. Only a 6-digit hex is used, because it goes into the printed HTML. */
+export function invoiceAccent(invoice: { templateId: string; accentColor?: string }) {
+  const template = templates.find((item) => item.id === invoice.templateId) ?? templates[0];
+  return invoice.accentColor && /^#[0-9a-f]{6}$/i.test(invoice.accentColor) ? invoice.accentColor : template.accent;
+}
+
+/**
+ * Your sales invoices print and preview in the layout and colour chosen in Account (web: Settings → Invoice
+ * style), so changing them there changes every invoice, old ones too. Purchases are the seller's documents
+ * and keep their own look.
+ */
+export function withInvoiceStyle<T extends Invoice>(invoice: T, business?: Pick<Business, 'defaultTemplateId' | 'defaultAccentColor'> | null): T {
+  if (!business || isPurchase(invoice)) return invoice;
+  return { ...invoice, templateId: business.defaultTemplateId || invoice.templateId, accentColor: business.defaultAccentColor };
+}
+
 export const STATES: { code: string; name: string }[] = [
   { code: '01', name: 'Jammu and Kashmir' }, { code: '02', name: 'Himachal Pradesh' }, { code: '03', name: 'Punjab' },
   { code: '04', name: 'Chandigarh' }, { code: '05', name: 'Uttarakhand' }, { code: '06', name: 'Haryana' },
@@ -322,7 +374,40 @@ export const STATES: { code: string; name: string }[] = [
 
 // 40% applies from 22 Sep 2025; 12% and 28% remain for some goods.
 export const GST_RATES = [0, 3, 5, 12, 18, 28, 40];
-export const UNITS = ['Nos', 'Kgs', 'Mtr', 'Ltr', 'Box', 'Pcs', 'Set', 'Ton', 'Hrs', 'OTH'];
+
+export type InvoiceCharge = { id: string; name: string; amountPaise: number; taxRate: number };
+/** Charges commonly added to an invoice; any other name can be typed. */
+export const CHARGE_NAMES = ['Freight', 'Packing charges', 'Labour charges', 'Loading charges', 'Unloading charges', 'Insurance', 'Handling charges', 'Other charges'];
+export const chargeTax = (charge: Pick<InvoiceCharge, 'amountPaise' | 'taxRate'>) => Math.round((charge.amountPaise * charge.taxRate) / 100);
+/** The charges that count: those with an amount. */
+export const invoiceCharges = (invoice: { charges?: InvoiceCharge[] }) => (invoice.charges ?? []).filter((charge) => charge.amountPaise > 0);
+/**
+ * GST unit quantity codes (UQC): all 45 units on the official e-way bill master codes list
+ * (docs.ewaybillgst.gov.in/apidocs/master-codes-list.html). The code is what is saved and sent to NIC.
+ */
+export const UQC_UNITS: { code: string; name: string }[] = [
+  { code: 'BAG', name: 'Bags' }, { code: 'BAL', name: 'Bale' }, { code: 'BDL', name: 'Bundles' }, { code: 'BKL', name: 'Buckles' }, { code: 'BOU', name: 'Billion of units' },
+  { code: 'BOX', name: 'Box' }, { code: 'BTL', name: 'Bottles' }, { code: 'BUN', name: 'Bunches' }, { code: 'CAN', name: 'Cans' }, { code: 'CBM', name: 'Cubic meters' },
+  { code: 'CCM', name: 'Cubic centimeters' }, { code: 'CMS', name: 'Centimeters' }, { code: 'CTN', name: 'Cartons' }, { code: 'DOZ', name: 'Dozens' }, { code: 'DRM', name: 'Drums' },
+  { code: 'GGK', name: 'Great gross' }, { code: 'GMS', name: 'Grammes' }, { code: 'GRS', name: 'Gross' }, { code: 'GYD', name: 'Gross yards' }, { code: 'KGS', name: 'Kilograms' },
+  { code: 'KLR', name: 'Kilolitre' }, { code: 'KME', name: 'Kilometre' }, { code: 'LTR', name: 'Litres' }, { code: 'MLT', name: 'Millilitre' }, { code: 'MTR', name: 'Meters' },
+  { code: 'MTS', name: 'Metric ton' }, { code: 'NOS', name: 'Numbers' }, { code: 'OTH', name: 'Others' }, { code: 'PAC', name: 'Packs' }, { code: 'PCS', name: 'Pieces' },
+  { code: 'PRS', name: 'Pairs' }, { code: 'QTL', name: 'Quintal' }, { code: 'ROL', name: 'Rolls' }, { code: 'SET', name: 'Sets' }, { code: 'SQF', name: 'Square feet' },
+  { code: 'SQM', name: 'Square meters' }, { code: 'SQY', name: 'Square yards' }, { code: 'TBS', name: 'Tablets' }, { code: 'TGM', name: 'Ten gross' }, { code: 'THD', name: 'Thousands' },
+  { code: 'TON', name: 'Tonnes' }, { code: 'TUB', name: 'Tubes' }, { code: 'UGS', name: 'US gallons' }, { code: 'UNT', name: 'Units' }, { code: 'YDS', name: 'Yards' },
+];
+export const UNITS = UQC_UNITS.map((unit) => unit.code);
+/** Picker options, e.g. "KGS – Kilograms". */
+export const UNIT_OPTIONS = UQC_UNITS.map((unit) => ({ value: unit.code, label: `${unit.code} – ${unit.name}` }));
+// Units saved before the full list ('Nos', 'Kgs', 'Hrs', …) and common spellings from imported invoices.
+const UNIT_ALIASES: Record<string, string> = { KG: 'KGS', MTRS: 'MTR', LTRS: 'LTR', PC: 'PCS', HRS: 'OTH' };
+/** The UQC for a unit, or undefined when it is not recognised. */
+export function matchUqc(unit: string | undefined): string | undefined {
+  const upper = (unit ?? '').trim().toUpperCase();
+  return UNITS.includes(upper) ? upper : UNIT_ALIASES[upper];
+}
+/** The UQC for a unit; anything not recognised is OTH (Others). */
+export const toUqc = (unit: string | undefined) => matchUqc(unit) ?? 'OTH';
 export const TRANSPORT_MODES = ['Road', 'Rail', 'Air', 'Ship'];
 export const CANCEL_REASONS = ['Duplicate', 'Order cancelled', 'Data entry mistake', 'Others'];
 export const VEHICLE_REASONS = ['Breakdown', 'Transhipment', 'First time', 'Others'];
@@ -342,6 +427,11 @@ export function stateForGstin(gstin: string) {
 }
 
 const GSTIN_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+/** An Indian mobile number: 10 digits starting with 6, 7, 8 or 9 (a +91 or 0 in front is fine). */
+export function validMobile(phone?: string | null) {
+  return /^[6-9]\d{9}$/.test((phone ?? '').replace(/\D/g, '').slice(-10));
+}
 
 export function gstinProblem(raw: string): string | null {
   const gstin = raw.trim().toUpperCase();
@@ -365,7 +455,7 @@ export function today() {
 }
 
 export function newLine(templateId = 'classic'): InvoiceLine {
-  return { id: uid('l'), description: '', hsn: '', quantity: '1', unit: templateId === 'service' ? 'OTH' : 'Nos', taxablePaise: 0, taxRate: 18 };
+  return { id: uid('l'), description: '', hsn: '', quantity: '1', unit: templateId === 'service' ? 'OTH' : 'NOS', taxablePaise: 0, taxRate: 18 };
 }
 
 export function newInvoice(templateId = 'classic'): Invoice {
@@ -497,9 +587,53 @@ export function lineTax(line: InvoiceLine) {
   return Math.round((line.taxablePaise * line.taxRate) / 100);
 }
 
-export function invoiceTotals(invoice: Pick<Invoice, 'lines' | 'supplyType'>) {
-  const taxable = invoice.lines.reduce((sum, line) => sum + line.taxablePaise, 0);
-  const tax = invoice.lines.reduce((sum, line) => sum + lineTax(line), 0);
+/** A goods line or an additional charge, with its taxable value after its share of the cash discount and the GST on that. */
+export type TaxedItem =
+  | { kind: 'line'; line: InvoiceLine; taxable: number; tax: number; rate: number }
+  | { kind: 'charge'; charge: InvoiceCharge; taxable: number; tax: number; rate: number };
+
+/** Splits an amount over values in proportion to them; the largest remainders take the odd paise, so the shares add up. */
+function shareOut(values: number[], amount: number) {
+  const whole = values.reduce((sum, value) => sum + value, 0);
+  if (!amount || whole <= 0) return values.map(() => 0);
+  const exact = values.map((value) => (value * amount) / whole);
+  const shares = exact.map(Math.floor);
+  let left = amount - shares.reduce((sum, share) => sum + share, 0);
+  for (const index of exact.map((value, i) => i).sort((a, b) => (exact[b] - shares[b]) - (exact[a] - shares[a]))) {
+    if (left <= 0) break;
+    shares[index] += 1;
+    left -= 1;
+  }
+  return shares;
+}
+
+/**
+ * The invoice's goods lines and additional charges after the cash discount. The discount comes off the taxable
+ * value before GST (an amount, or a percent of goods + charges, never more than that), shared over the lines and
+ * charges in proportion to their value, and each one's GST is worked out on its value after the discount.
+ */
+export function taxedItems(invoice: Pick<Invoice, 'lines' | 'charges' | 'cashDiscountPaise' | 'cashDiscountPercent'>) {
+  const charges = invoiceCharges(invoice);
+  const values = [...invoice.lines.map((line) => line.taxablePaise), ...charges.map((charge) => charge.amountPaise)];
+  const subtotal = values.reduce((sum, value) => sum + value, 0);
+  const percent = Number(invoice.cashDiscountPercent) || 0;
+  const wanted = percent > 0 ? Math.round((subtotal * Math.min(percent, 100)) / 100) : Math.round(Number(invoice.cashDiscountPaise) || 0);
+  const cashDiscount = Math.min(Math.max(wanted, 0), Math.max(subtotal, 0));
+  const shares = shareOut(values, cashDiscount);
+  const taxed = (value: number, rate: number) => ({ taxable: value, tax: Math.round((value * rate) / 100), rate });
+  const items: TaxedItem[] = [
+    ...invoice.lines.map((line, index) => ({ kind: 'line' as const, line, ...taxed(line.taxablePaise - shares[index], line.taxRate) })),
+    ...charges.map((charge, index) => ({ kind: 'charge' as const, charge, ...taxed(charge.amountPaise - shares[invoice.lines.length + index], charge.taxRate) })),
+  ];
+  return { items, subtotal, cashDiscount };
+}
+
+export function invoiceTotals(invoice: Pick<Invoice, 'lines' | 'supplyType' | 'charges' | 'cashDiscountPaise' | 'cashDiscountPercent'>) {
+  const { items, subtotal, cashDiscount } = taxedItems(invoice);
+  const sum = (kind: TaxedItem['kind'] | 'all', field: 'taxable' | 'tax') => items.reduce((total, item) => (kind === 'all' || item.kind === kind ? total + item[field] : total), 0);
+  // Additional charges are taxable supplies too; the cash discount comes off before GST.
+  const taxable = sum('all', 'taxable');
+  const tax = sum('all', 'tax');
   const halfTax = invoice.supplyType === 'intra' ? Math.round(tax / 2) : 0;
   // Invoices, purchase bills and e-way bills total to the nearest rupee (the difference is the round off).
   const exact = taxable + tax;
@@ -513,6 +647,14 @@ export function invoiceTotals(invoice: Pick<Invoice, 'lines' | 'supplyType'>) {
     exact,
     roundOff: total - exact,
     total,
+    /** Goods and additional charges before the cash discount, and their sum. */
+    goodsTaxable: invoice.lines.reduce((total, line) => total + line.taxablePaise, 0),
+    chargesTaxable: invoiceCharges(invoice).reduce((total, charge) => total + charge.amountPaise, 0),
+    subtotal,
+    cashDiscount,
+    /** After the cash discount: the goods (the e-way bill's items) and the charges (its other value). */
+    goods: { taxable: sum('line', 'taxable'), tax: sum('line', 'tax') },
+    charges: { taxable: sum('charge', 'taxable'), tax: sum('charge', 'tax') },
   };
 }
 
@@ -529,7 +671,7 @@ export function expectedSupplyType(invoice: Pick<Invoice, 'sellerState' | 'buyer
 }
 
 export type FieldKey = keyof Invoice | `line.${string}.${keyof InvoiceLine}` | 'lines';
-export type Section = 'seller' | 'buyer' | 'invoice' | 'items' | 'transport';
+export type Section = 'seller' | 'buyer' | 'invoice' | 'items' | 'charges' | 'transport';
 export type Issue = { field: string; section: Section; message: string };
 
 /** Invoice completeness (needed to save as "Ready"). */
@@ -663,6 +805,8 @@ export function transportIssues(invoice: Invoice): Issue[] {
 
 export function toEwbInput(invoice: Invoice) {
   const totals = invoiceTotals(invoice);
+  // Each line goes at its value after its share of the cash discount, so its GST matches the invoice.
+  const afterDiscount = new Map(taxedItems(invoice).items.flatMap((item) => (item.kind === 'line' ? [[item.line, item.taxable] as const] : [])));
   return {
     invoiceId: invoice.id,
     invoiceNumber: invoice.invoiceNumber.trim(),
@@ -678,7 +822,7 @@ export function toEwbInput(invoice: Invoice) {
     ...(hasShipTo(invoice) ? { shipTo: { address: invoice.shipTo.trim() || invoice.buyerAddress.trim(), state: invoice.shipToState, pincode: invoice.shipToPincode.trim() } } : {}),
     lines: invoice.lines
       .filter((line) => line.description.trim() && line.taxablePaise > 0)
-      .map(({ description, hsn, quantity, unit, taxablePaise, taxRate }) => ({ description: description.trim(), hsn: hsn.trim(), quantity, unit, taxablePaise, taxRate })),
+      .map((line) => ({ description: line.description.trim(), hsn: line.hsn.trim(), quantity: line.quantity, unit: line.unit, taxablePaise: afterDiscount.get(line) ?? line.taxablePaise, taxRate: line.taxRate })),
     transport: {
       transporterName: invoice.transporterName.trim(),
       transporterId: invoice.transporterId.trim(),
@@ -689,8 +833,15 @@ export function toEwbInput(invoice: Invoice) {
       docDate: invoice.transportDocDate.trim() || undefined,
       vehicleType: invoice.vehicleType,
     },
-    // The bill's rounded total; the server reports the round off as "other value" so the two match.
-    totals: { taxable: totals.taxable, tax: totals.tax, total: totals.total },
+    // The goods' value and GST after the cash discount, and the invoice's rounded total. The additional charges
+    // (after their share of the discount) with their GST are "other": the server sends them, with the round off,
+    // as NIC's "other value", so the e-way bill's total matches the invoice.
+    totals: {
+      taxable: totals.goods.taxable,
+      tax: totals.goods.tax,
+      total: totals.total,
+      ...(totals.charges.taxable + totals.charges.tax ? { other: totals.charges.taxable + totals.charges.tax } : {}),
+    },
   };
 }
 
@@ -927,6 +1078,7 @@ export function draftForBusiness(business: Business, activeGstin: string, invoic
   const firm = firmFor(business, gstin);
   return {
     ...newInvoice(template),
+    ...(business.defaultAccentColor ? { accentColor: business.defaultAccentColor } : {}),
     // A past financial year open in the app: the invoice is dated in it and numbered in its series.
     invoiceDate,
     invoiceNumber: nextNumberForSeller(invoices, gstin, ewbs, 'Tax invoice', invoiceDate),

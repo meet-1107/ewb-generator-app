@@ -8,7 +8,7 @@ import { useDialog } from '@/components/Dialog';
 import { useColors } from '@/hooks/useColors';
 import { useGstinVerify } from '@/hooks/useGstinVerify';
 import { nearEnd, useLoadMore } from '@/hooks/useLoadMore';
-import { businessNameOf, formatInr, GST_RATES, gstinProblem, STATES, stateForGstin, transporterIdProblem, UNITS, VEHICLE_PATTERN, type Party, type Product, type Transporter } from '@/lib/domain';
+import { businessNameOf, formatInr, partyGstinLine, partyOwnerName, GST_RATES, gstinProblem, STATES, stateForGstin, transporterIdProblem, UNIT_OPTIONS, toUqc, VEHICLE_PATTERN, type Party, type Product, type Transporter } from '@/lib/domain';
 import { useAppStore } from '@/state/app-store';
 import { AccountButton } from '@/components/Brand';
 
@@ -70,7 +70,7 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
 
   const blank = (): Draft => (kind === 'parties'
     ? { name: '', gstin: '', address: '', state: '', pincode: '', phone: '' }
-    : kind === 'products' ? { name: '', hsn: '', unit: 'Nos', taxRate: 18, unitPricePaise: 0 } : { name: '', transporterId: '', phone: '', vehicleNumber: '' });
+    : kind === 'products' ? { name: '', hsn: '', unit: 'NOS', taxRate: 18, unitPricePaise: 0 } : { name: '', transporterId: '', phone: '', vehicleNumber: '' });
 
   const save = async () => {
     if (!draft) return;
@@ -125,7 +125,8 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
                 <ListRow
                   icon={meta.icon}
                   title={item.name}
-                  detail={'gstin' in item ? [(item as Party).verified?.legalName ? `Owner: ${(item as Party).verified!.legalName}` : '', item.gstin || 'Unregistered', item.state || 'State not set'].filter(Boolean).join(' · ') : 'hsn' in item ? `HSN ${item.hsn} · ${item.taxRate}% · ${item.unitPricePaise ? `${formatInr(item.unitPricePaise)}/${item.unit}` : item.unit}` : [item.transporterId, (item as Transporter).phone, item.vehicleNumber].filter(Boolean).join(' · ') || 'No ID saved'}
+                  lines={'gstin' in item ? [partyOwnerName(item as Party), partyGstinLine(item as Party)] : undefined}
+                  detail={'gstin' in item ? undefined : 'hsn' in item ? `HSN ${item.hsn} · ${item.taxRate}% · ${item.unitPricePaise ? `${formatInr(item.unitPricePaise)}/${item.unit}` : item.unit}` : [item.transporterId, (item as Transporter).phone, item.vehicleNumber].filter(Boolean).join(' · ') || 'No ID saved'}
                   onPress={() => { setErrors({}); setDraft({ ...(item as unknown as Draft) }); }}
                 />
               </React.Fragment>
@@ -187,7 +188,7 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
             {kind === 'products' ? <>
               <View style={{ flexDirection: 'row', gap: 10 }}>
                 <View style={{ flex: 1 }}><Field label="HSN / SAC" required {...field('hsn')} keyboardType="number-pad" maxLength={8} /></View>
-                <View style={{ flex: 1 }}><SelectField label="Unit" value={String(draft.unit)} placeholder="Nos" options={UNITS.map((unit) => ({ value: unit, label: unit }))} onSelect={(value) => setDraft({ ...draft, unit: value })} /></View>
+                <View style={{ flex: 1 }}><SelectField label="Unit" value={draft.unit ? toUqc(String(draft.unit)) : ''} placeholder="NOS – Numbers" options={UNIT_OPTIONS} onSelect={(value) => setDraft({ ...draft, unit: value })} /></View>
               </View>
               <MoneyField label="Default rate per unit" paise={Number(draft.unitPricePaise) || 0} onChange={(value) => setDraft((current) => (current ? { ...current, unitPricePaise: value } : current))} hint="Optional — fills quantity × rate" />
               <SelectField label="GST rate" value={String(draft.taxRate)} placeholder="18%" options={GST_RATES.map((rate) => ({ value: String(rate), label: `${rate}%` }))} onSelect={(value) => setDraft({ ...draft, taxRate: Number(value) })} />

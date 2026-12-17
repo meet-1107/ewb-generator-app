@@ -14,7 +14,7 @@ function releaseFocus() {
 import { Feather } from '@expo/vector-icons';
 import { Button, Card, Checkbox, Field, MoneyField, Notice, Segmented, SelectField, SelectSheet, Sheet, TextBlock } from '@/components/AppUI';
 import { useColors } from '@/hooks/useColors';
-import { formatInr, GST_RATES, lineTax, lineTaxable, uid, UNITS, type InvoiceLine, type Product } from '@/lib/domain';
+import { formatInr, GST_RATES, lineTax, lineTaxable, uid, UNIT_OPTIONS, toUqc, type InvoiceLine, type Product } from '@/lib/domain';
 
 /** Lines with nothing in them (the blank line a new invoice starts with). */
 const isBlank = (line: InvoiceLine) => !line.description.trim() && !line.taxablePaise;
@@ -79,7 +79,7 @@ export function InvoiceProducts({ lines, products, error, lineError, onChange, o
     quantity: '1', ratePaise: product.unitPricePaise, discountMode: 'amount', discountPaise: 0, discountPercent: '',
   });
   const newProduct = () => open({
-    details: true, saveToList: true, description: '', hsn: '', unit: 'Nos', taxRate: 18,
+    details: true, saveToList: true, description: '', hsn: '', unit: 'NOS', taxRate: 18,
     quantity: '1', ratePaise: 0, discountMode: 'amount', discountPaise: 0, discountPercent: '',
   });
   const editLine = (line: InvoiceLine) => {
@@ -194,7 +194,7 @@ export function InvoiceProducts({ lines, products, error, lineError, onChange, o
                 <Field label="Product name" required value={draft.description} onChangeText={(description) => setDraft({ ...draft, description })} error={errors.description} autoCapitalize="words" testID="line-name" />
                 <View style={styles.row}>
                   <View style={{ flex: 1 }}><Field label="HSN / SAC" required value={draft.hsn} onChangeText={(hsn) => setDraft({ ...draft, hsn: hsn.replace(/\D/g, '').slice(0, 8) })} error={errors.hsn} keyboardType="number-pad" maxLength={8} testID="line-hsn" /></View>
-                  <View style={{ flex: 1 }}><SelectField label="Unit" value={draft.unit} placeholder="Nos" options={UNITS.map((unit) => ({ value: unit, label: unit }))} onSelect={(unit) => setDraft({ ...draft, unit })} /></View>
+                  <View style={{ flex: 1 }}><SelectField label="Unit" value={draft.unit ? toUqc(draft.unit) : ''} placeholder="NOS – Numbers" options={UNIT_OPTIONS} onSelect={(unit) => setDraft({ ...draft, unit })} /></View>
                 </View>
                 <SelectField label="GST rate" value={String(draft.taxRate)} placeholder="18%" options={GST_RATES.map((rate) => ({ value: String(rate), label: `${rate}%` }))} onSelect={(rate) => setDraft({ ...draft, taxRate: Number(rate) })} />
               </>

@@ -10,6 +10,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '@/state/auth';
 import { useAppStore } from '@/state/app-store';
 import { useColors } from '@/hooks/useColors';
+import { tr, useLanguage } from '@/lib/i18n';
 
 const tabs = [
   { name: 'index', title: 'Dashboard', icon: 'home' as const, symbol: 'house', md: 'home' },
@@ -20,12 +21,13 @@ const tabs = [
 ] as const;
 
 function NativeTabLayout() {
+  const language = useLanguage();
   return (
     <NativeTabs>
       {tabs.map((tab) => (
         <NativeTabs.Trigger key={tab.name} name={tab.name}>
           <NativeTabs.Trigger.Icon sf={{ default: tab.symbol, selected: `${tab.symbol}.fill` } as never} md={tab.md as never} />
-          <NativeTabs.Trigger.Label>{tab.title}</NativeTabs.Trigger.Label>
+          <NativeTabs.Trigger.Label>{tr(tab.title, language)}</NativeTabs.Trigger.Label>
         </NativeTabs.Trigger>
       ))}
     </NativeTabs>
@@ -34,6 +36,7 @@ function NativeTabLayout() {
 
 function ClassicTabLayout() {
   const colors = useColors();
+  const language = useLanguage();
   const insets = useSafeAreaInsets();
   const isIOS = Platform.OS === 'ios';
   const isWeb = Platform.OS === 'web';
@@ -60,8 +63,8 @@ function ClassicTabLayout() {
     }}>
       {tabs.map((tab) => (
         <Tabs.Screen key={tab.name} name={tab.name} options={{
-          title: tab.title,
-          tabBarAccessibilityLabel: tab.title,
+          title: tr(tab.title, language),
+          tabBarAccessibilityLabel: tr(tab.title, language),
           tabBarIcon: ({ color, focused }) => isIOS
             ? <SymbolView name={(focused ? `${tab.symbol}.fill` : tab.symbol) as never} tintColor={color} size={22} />
             : <Feather name={tab.icon} size={21} color={color} />,

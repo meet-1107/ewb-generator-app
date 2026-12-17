@@ -21,10 +21,12 @@ import { AuthProvider, useAuth } from '@/state/auth';
 import { AppStoreProvider, useAppStore } from '@/state/app-store';
 import { DialogProvider } from '@/components/Dialog';
 import ConsentGate from '@/components/ConsentGate';
+import MobileGate from '@/components/MobileGate';
 import UpdateGate from '@/components/UpdateGate';
 import PushManager from '@/components/PushManager';
 import RatePrompt from '@/components/RatePrompt';
 import { loadThemePreference } from '@/state/theme';
+import { loadLanguage } from '@/lib/i18n';
 import { useColors } from '@/hooks/useColors';
 
 // Prevent the splash screen from auto-hiding before asset loading is complete.
@@ -61,6 +63,7 @@ function RootLayoutNav() {
       <RatePrompt />
       <UpdateGate>
       <ConsentGate>
+      <MobileGate>
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background }, animation: 'slide_from_right' }}>
         <Stack.Screen name="index" options={{ animation: 'fade' }} />
         <Stack.Screen name="sign-in" options={{ animation: 'fade' }} />
@@ -96,6 +99,7 @@ function RootLayoutNav() {
         <Stack.Screen name="support" />
       </Stack>
       <SupportBubble />
+      </MobileGate>
       </ConsentGate>
       </UpdateGate>
     </>
@@ -112,7 +116,7 @@ export default function RootLayout() {
   });
 
   useEffect(() => {
-    void loadThemePreference().finally(() => setThemeReady(true));
+    void Promise.allSettled([loadThemePreference(), loadLanguage()]).finally(() => setThemeReady(true));
   }, []);
 
   useEffect(() => {

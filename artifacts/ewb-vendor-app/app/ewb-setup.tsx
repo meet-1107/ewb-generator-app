@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Easing, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Button, Field, Notice, SelectField, TextBlock } from '@/components/AppUI';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
@@ -10,8 +11,8 @@ import { useDialog } from '@/components/Dialog';
 import { GuideImage } from '@/components/GuideImage';
 import { EWB_PORTAL_URL } from '@/components/EwbLoginGuide';
 import { useColors } from '@/hooks/useColors';
-import { credentialError, looksLikeApiUsername, passwordHint, saveEwbLogin, usernameHint } from '@/lib/ewb-credential';
-import { ShowPasswordButton } from '@/components/ShowPasswordButton';
+import { credentialError, passwordHint, saveEwbLogin, usernameHint, usernameProblem, type UsernameProblem } from '@/lib/ewb-credential';
+import { ApiLoginStop, shareWithCa } from '@/components/ApiLoginHelp';
 import { GUIDE_STEPS } from '@/lib/ewb-guide';
 import { gstinProblem } from '@/lib/domain';
 import { useAppStore } from '@/state/app-store';
@@ -45,11 +46,13 @@ export default function EwbSetupScreen() {
   const [gstin, setGstin] = useState(gstins[0] ?? '');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedOk, setSavedOk] = useState(false);
   const [error, setError] = useState('');
   const [credits, setCredits] = useState(0);
+  /** A username that can never work: shown instead of spending a portal check on it. */
+  const [stop, setStop] = useState<UsernameProblem | null>(null);
+  const shareSteps = () => shareWithCa(gstin, store.business?.name);
   const fade = useRef(new Animated.Value(1)).current;
 
   useEffect(() => { if (!gstin && gstins[0]) setGstin(gstins[0]); }, [gstin, gstins]);
@@ -58,6 +61,7 @@ export default function EwbSetupScreen() {
     Animated.timing(fade, { toValue: 0, duration: 90, useNativeDriver: true }).start(() => {
       setStep(next);
       setError('');
+      setStop(null);
       Animated.timing(fade, { toValue: 1, duration: 180, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
     });
   };
@@ -84,13 +88,10 @@ export default function EwbSetupScreen() {
     if (!user) return setError('Enter the API username (the grey part + your 3 letters).');
     if (!password) return setError('Enter the API password.');
     if (password.length > 15) return setError('The portal allows a password of up to 15 characters.');
-    // Only 3 portal checks every 15 minutes: ask before spending one on a username without _API_.
-    if (!looksLikeApiUsername(user)) {
-      const send = await dialog.confirm({ title: 'Is this the full API username?', message: `"${user}" does not contain _API_. Every API username that worked in E-Way Easy has it: the portal shows a grey part (your login + _API_) and you add 3 letters, e.g. ABC@2020_API_XYZ.
-
-Your normal portal login or GSTIN will be refused.`, confirmLabel: 'Check it anyway', cancelLabel: 'Fix username', tone: 'danger', icon: 'alert-triangle' });
-      if (!send) return;
-    }
+    // Only 3 portal checks every 15 minutes: never spend one on a username that cannot work, ask about a likely mistake.
+    const problem = usernameProblem(user);
+    if (problem?.stop) return setStop(problem);
+    if (problem && !(await dialog.confirm({ title: problem.title, message: problem.text, confirmLabel: 'Check it anyway', cancelLabel: 'Fix username', tone: 'warning', icon: 'alert-triangle' }))) return;
     setError('');
     setSaving(true);
     setSavedOk(false);
@@ -146,7 +147,7 @@ Your normal portal login or GSTIN will be refused.`, confirmLabel: 'Check it any
         <Animated.View style={{ opacity: fade, gap: 16 }}>
           {step === 0 ? (
             <>
-              <View style={[styles.hero, { backgroundColor: colors.primary }]}>
+              <LinearGradient colors={[colors.brand, colors.heroEnd]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.hero}>
                 <View style={styles.heroIcons}>
                   <View style={[styles.heroBadge, { backgroundColor: 'rgba(255,255,255,0.14)' }]}><Feather name="globe" size={26} color="#fff" /></View>
                   <Feather name="arrow-right" size={20} color="rgba(255,255,255,0.7)" />
@@ -157,7 +158,7 @@ Your normal portal login or GSTIN will be refused.`, confirmLabel: 'Check it any
                 <TextBlock size={24} weight="bold" color="#fff">Hello Boss! 👋</TextBlock>
                 <TextBlock size={17} weight="bold" color="#f2d48a">One-time setup to start generating e-way bills</TextBlock>
                 <TextBlock size={14} color="rgba(255,255,255,0.85)">Create your e-way bill API login once, and E-Way Easy files every bill for you.</TextBlock>
-              </View>
+              </LinearGradient>
               <View style={{ gap: 12 }}>
                 {[
                   { icon: 'clock' as const, text: 'Takes about 5 minutes' },
@@ -171,9 +172,15 @@ Your normal portal login or GSTIN will be refused.`, confirmLabel: 'Check it any
                   </View>
                 ))}
               </View>
-              <Button title="See the whole workflow (animated)" icon="play-circle" variant="outline" onPress={() => setShowHow(true)} testID="ewb-setup-workflow" />
-              <Button title="Start setup" icon="play" onPress={() => go(1)} testID="ewb-setup-start" />
-              <Button title="I already have an API login" icon="key" variant="outline" onPress={() => go(FORM)} testID="ewb-setup-have" />
+              {/* Most failed logins were a normal portal login typed by someone who thought they already had it: ask first. */}
+              <View style={[styles.question, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                <TextBlock size={17} weight="bold">Have you already created the API login?</TextBlock>
+                <TextBlock size={13} color={colors.mutedForeground} style={{ lineHeight: 18 }}>It is a new username with _API_ in it, made on the e-way bill portal under Registration → For GSP. Your normal portal login is not the API login.</TextBlock>
+                <Button title="No, show me how" icon="play" onPress={() => go(1)} testID="ewb-setup-start" />
+                <Button title="Yes, I have a username with _API_" icon="key" variant="outline" onPress={() => go(FORM)} testID="ewb-setup-have" />
+                <Button title="My CA will make it — send the steps" icon="share-2" variant="ghost" onPress={shareSteps} testID="ewb-setup-ca" />
+              </View>
+              <Button title="See the whole workflow (animated)" icon="play-circle" variant="ghost" onPress={() => setShowHow(true)} testID="ewb-setup-workflow" />
             </>
           ) : null}
 
@@ -219,9 +226,10 @@ Your normal portal login or GSTIN will be refused.`, confirmLabel: 'Check it any
                     <TextBlock size={14} weight="bold" color={colors.primary}>{gstin || 'No GSTIN in your business profile'}</TextBlock>
                   </View>
                 )}
-                <Field label="API username" required value={username} onChangeText={(value) => { setUsername(value.replace(/\s/g, '')); setError(''); }} autoCapitalize="none" placeholder="e.g. ABC@2020_API_XYZ" hint={usernameHint(username)} testID="ewb-setup-username" />
-                <Field label="API password" required value={password} onChangeText={(value) => { setPassword(value); setError(''); }} secureTextEntry={!showPassword} autoCapitalize="none" right={<ShowPasswordButton shown={showPassword} onToggle={() => setShowPassword(!showPassword)} />} maxLength={15} hint={`Up to 15 characters · ${passwordHint(password)}`} testID="ewb-setup-password" />
+                <Field label="API username" required value={username} onChangeText={(value) => { setUsername(value.replace(/\s/g, '')); setError(''); setStop(null); }} autoCapitalize="none" placeholder="e.g. ABC@2020_API_XYZ" hint={usernameHint(username)} testID="ewb-setup-username" />
+                <Field label="API password" required value={password} onChangeText={(value) => { setPassword(value); setError(''); }} secureTextEntry autoCapitalize="none" maxLength={15} hint={`Up to 15 characters · ${passwordHint(password)}`} testID="ewb-setup-password" />
                 {error ? <Notice tone="danger" title="Not saved" body={error} /> : null}
+                {stop ? <ApiLoginStop problem={stop} onShowHow={() => go(1)} onShare={shareSteps} /> : null}
                 <Button title="Save and check" icon="check-circle" onPress={() => void save()} testID="ewb-setup-save" />
                 <Button title="See the steps again" icon="book-open" variant="ghost" onPress={() => go(1)} />
               </>
@@ -264,6 +272,7 @@ const styles = StyleSheet.create({
   points: { borderWidth: 1, borderRadius: 16, padding: 14, gap: 12 },
   point: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   num: { width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
+  question: { borderWidth: 1, borderRadius: 16, padding: 16, gap: 10 },
   gstin: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 12, padding: 12 },
   doneRing: { width: 96, height: 96, borderRadius: 48, alignItems: 'center', justifyContent: 'center' },
 });

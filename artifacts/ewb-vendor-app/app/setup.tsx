@@ -8,7 +8,7 @@ import { useAppStore } from '@/state/app-store';
 import { useAuth } from '@/state/auth';
 import { useColors } from '@/hooks/useColors';
 import { useGstinVerify } from '@/hooks/useGstinVerify';
-import { businessNameOf, gstinProblem, STATES, stateForGstin, type Business } from '@/lib/domain';
+import { businessNameOf, gstinProblem, STATES, stateForGstin, validMobile, type Business } from '@/lib/domain';
 
 const stateOptions = STATES.map((state) => ({ value: state.name, label: state.name, detail: `State code ${state.code}` }));
 
@@ -83,7 +83,8 @@ export default function BusinessSetupScreen() {
     if (!form.state) next.state = 'Choose your state.';
     else if (gstin && !next.gstin && stateForGstin(gstin)?.name !== form.state) next.state = `This GSTIN is registered in ${stateForGstin(gstin)?.name}.`;
     if (form.pincode && !/^[1-9]\d{5}$/.test(form.pincode)) next.pincode = 'PIN code must be 6 digits.';
-    if (form.phone && !/^[6-9]\d{9}$/.test(form.phone.replace(/\D/g, '').slice(-10))) next.phone = 'Enter a 10-digit mobile number.';
+    if (!form.phone?.trim()) next.phone = 'Enter your mobile number.';
+    else if (!validMobile(form.phone)) next.phone = 'Enter a 10-digit mobile number.';
     if (form.email && !/^\S+@\S+\.\S+$/.test(form.email)) next.email = 'Enter a valid email address.';
     setErrors(next);
     if (Object.keys(next).length) return;
@@ -149,7 +150,7 @@ export default function BusinessSetupScreen() {
         <TextBlock size={15} weight="semibold">Address & contact</TextBlock>
         <Field label="Business address" value={form.address} onChangeText={change('address')} placeholder="Building, street, city" multiline autoCapitalize="words" />
         <Field label="PIN code" value={form.pincode} onChangeText={(value) => change('pincode')(value.replace(/\D/g, '').slice(0, 6))} placeholder="411001" keyboardType="number-pad" error={errors.pincode} />
-        <Field label="Mobile number" value={form.phone} onChangeText={change('phone')} placeholder="98765 43210" keyboardType="phone-pad" error={errors.phone} />
+        <Field label="Mobile number" value={form.phone} onChangeText={change('phone')} placeholder="98765 43210" keyboardType="phone-pad" error={errors.phone} required />
         <Field label="Billing email" value={form.email} onChangeText={change('email')} placeholder="billing@business.com" keyboardType="email-address" autoCapitalize="none" error={errors.email} />
       </Card>
       <Button title="Save and continue" icon="arrow-right" onPress={save} loading={saving} testID="setup-save" />

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Animated, Easing, Image, Linking, Modal, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, TextBlock } from '@/components/AppUI';
 import { EWB_PORTAL_URL } from '@/components/EwbLoginGuide';
@@ -77,7 +78,7 @@ export function ApiLoginHero({ onShowHow, onEnter, done }: { onShowHow: () => vo
     );
   }
   return (
-    <View style={[styles.hero, { backgroundColor: colors.primary }]}>
+    <LinearGradient colors={[colors.brand, colors.heroEnd]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.hero}>
       <Rise>
         <View style={styles.helloRow}>
           <TextBlock size={26} weight="bold" color="#ffffff">Hello Boss!</TextBlock>
@@ -106,12 +107,12 @@ export function ApiLoginHero({ onShowHow, onEnter, done }: { onShowHow: () => vo
             <TextBlock size={15} weight="bold" color="#175b42">How to create API username & password? Click here</TextBlock>
           </Pressable>
           <Pressable onPress={onEnter} style={styles.haveButton} accessibilityRole="button" testID="api-login-have">
-            <TextBlock size={14} weight="semibold" color="#ffffff">I already have it — enter API login</TextBlock>
+            <TextBlock size={14} weight="semibold" color="#ffffff">I have a username with _API_ — enter it</TextBlock>
             <Feather name="arrow-right" size={16} color="#ffffff" />
           </Pressable>
         </View>
       </Rise>
-    </View>
+    </LinearGradient>
   );
 }
 
@@ -138,6 +139,8 @@ function GuidePlayer({ width, height, frame, setFrame }: { width: number; height
           </View>
         ) : null}
       </Pressable>
+      {/* The frames are white pictures; the controls sit on the card colour so they read in both themes. */}
+      <View style={[styles.controlBar, { backgroundColor: colors.card, borderTopColor: colors.border }]}>
       <View style={styles.progress}>
         {FRAMES.map((_, index) => (
           <Pressable
@@ -154,13 +157,14 @@ function GuidePlayer({ width, height, frame, setFrame }: { width: number; height
         <Pressable onPress={() => go(frame - 1)} disabled={frame === 0} style={[styles.controlButton, { borderColor: colors.border, opacity: frame === 0 ? 0.4 : 1 }]} accessibilityRole="button" accessibilityLabel="Previous step">
           <Feather name="skip-back" size={20} color={colors.foreground} />
         </Pressable>
-        <Pressable onPress={() => setPlaying(!playing)} style={[styles.playButton, { backgroundColor: colors.primary }]} accessibilityRole="button" accessibilityLabel={playing ? 'Pause' : 'Play'}>
+        <Pressable onPress={() => setPlaying(!playing)} style={[styles.playButton, { backgroundColor: colors.brand }]} accessibilityRole="button" accessibilityLabel={playing ? 'Pause' : 'Play'}>
           <Feather name={playing ? 'pause' : 'play'} size={24} color="#ffffff" />
         </Pressable>
         <Pressable onPress={() => go(frame + 1)} disabled={frame === last} style={[styles.controlButton, { borderColor: colors.border, opacity: frame === last ? 0.4 : 1 }]} accessibilityRole="button" accessibilityLabel="Next step">
           <Feather name="skip-forward" size={20} color={colors.foreground} />
         </Pressable>
         <TextBlock size={13} weight="semibold" color={colors.mutedForeground} style={{ marginLeft: 6 }}>{label}</TextBlock>
+      </View>
       </View>
     </View>
   );
@@ -201,7 +205,7 @@ export function ApiLoginWorkflow({ visible, onClose, onEnter }: { visible: boole
                 accessibilityRole="button"
                 accessibilityLabel={`Show step ${index + 1}: ${step.title}`}
               >
-                <View style={[styles.stepNo, { backgroundColor: index === WORKFLOW.length - 1 ? '#b07d14' : colors.primary }]}>
+                <View style={[styles.stepNo, { backgroundColor: index === WORKFLOW.length - 1 ? '#b07d14' : colors.brand }]}>
                   <TextBlock size={13} weight="bold" color="#ffffff">{index + 1}</TextBlock>
                 </View>
                 <View style={{ flex: 1, gap: 2 }}>
@@ -233,6 +237,7 @@ const styles = StyleSheet.create({
   modalTop: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1 },
   footer: { paddingHorizontal: 16, paddingTop: 12, borderTopWidth: 1 },
   pausedBadge: { position: 'absolute', top: 54, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
+  controlBar: { gap: 10, paddingTop: 10, borderTopWidth: 1 },
   progress: { flexDirection: 'row', gap: 4, paddingHorizontal: 12 },
   progressPart: { flex: 1, height: 5, borderRadius: 3 },
   controls: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingBottom: 12 },

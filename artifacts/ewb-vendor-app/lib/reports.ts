@@ -1,4 +1,4 @@
-import { formatDate, formatInr, invoiceTotals, isPurchase, sameDocumentType, type Business, type EwbRecord, type Invoice } from '@/lib/domain';
+import { formatDate, formatInr, invoiceTotals, isPurchase, sameDocumentType, taxedItems, type Business, type EwbRecord, type Invoice } from '@/lib/domain';
 import { ledgerSign } from '@/lib/ledger';
 
 /**
@@ -48,11 +48,12 @@ function rateSummary(invoices: Invoice[]) {
   for (const invoice of invoices) {
     const sign = ledgerSign(invoice);
     if (!sign) continue;
-    for (const line of invoice.lines) {
-      const entry = byRate.get(line.taxRate) ?? { taxable: 0, tax: 0 };
-      entry.taxable += sign * line.taxablePaise;
-      entry.tax += sign * Math.round((line.taxablePaise * line.taxRate) / 100);
-      byRate.set(line.taxRate, entry);
+    // Goods and additional charges, each at its own rate, after the cash discount (which comes off before GST).
+    for (const item of taxedItems(invoice).items) {
+      const entry = byRate.get(item.rate) ?? { taxable: 0, tax: 0 };
+      entry.taxable += sign * item.taxable;
+      entry.tax += sign * item.tax;
+      byRate.set(item.rate, entry);
     }
   }
   return [...byRate.entries()].sort((a, b) => a[0] - b[0]);
