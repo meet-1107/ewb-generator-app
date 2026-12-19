@@ -106,7 +106,7 @@ const syncSchema = z.object({
     updatedAt: z.string().max(40).refine((value) => !Number.isNaN(Date.parse(value)), { message: "updatedAt must be an ISO date" }),
     deleted: z.boolean().optional(),
     data: z.unknown().default(null),
-  })).max(2000)),
+  })).max(2000)).refine((collections) => Object.keys(collections).length <= 30, { message: "Too many collections in one sync." }),
 });
 
 /** A saved (not draft) invoice or purchase bill, counted once for the admin panel; a deleted one leaves the account's count. */

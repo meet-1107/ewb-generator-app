@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { Linking, Pressable, Share, StyleSheet, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import Constants from 'expo-constants';
 import { useColors } from '@/hooks/useColors';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
@@ -13,10 +13,49 @@ import { Button, Card, ColorField, Divider, Heading, ListRow, Notice, Page, Sect
 import { useDialog } from '@/components/Dialog';
 import { LANGUAGES, setLanguage, tr, useLanguage } from '@/lib/i18n';
 import { BrandBar } from '@/components/Brand';
-import { SUPPORT_EMAIL } from '@/lib/api';
+import { api, SUPPORT_EMAIL, type EinvoiceLogins, type EwbCredential } from '@/lib/api';
 import { fetchFirmDetails, withFirm } from '@/lib/gstin-firm';
 import { openPlayStore } from '@/lib/play-store';
 import { pushClient } from '@/lib/push';
+
+type LoginSummary = { line: string; pill: { label: string; tone: 'green' | 'amber' | 'red' } } | null;
+
+/** The API username saved for each GSTIN and whether the portal accepted it, in one line. */
+function loginSummary(credentials: EwbCredential[] | undefined, gstins: string[], testMode: boolean): LoginSummary {
+  if (!credentials) return null;
+  const of = (gstin: string) => credentials.find((item) => item.gstin.toUpperCase() === gstin);
+  if (gstins.length <= 1) {
+    const login = gstins[0] ? of(gstins[0]) : credentials[0];
+    if (!login) return { line: 'Not added yet · tap for the steps', pill: { label: 'Add login', tone: 'amber' } };
+    if (login.status === 'verified') return { line: `API username ${login.username}`, pill: { label: 'Verified', tone: 'green' } };
+    if (login.status === 'refused') return { line: `API username ${login.username} · refused by the portal`, pill: { label: 'Fix login', tone: 'red' } };
+    return { line: `API username ${login.username}`, pill: { label: testMode ? 'Saved · test mode' : 'Not verified', tone: 'amber' } };
+  }
+  const verified = gstins.filter((gstin) => of(gstin)?.status === 'verified').length;
+  const refused = gstins.some((gstin) => of(gstin)?.status === 'refused');
+  return {
+    line: `${verified} of ${gstins.length} GSTINs verified`,
+    pill: verified === gstins.length ? { label: 'Verified', tone: 'green' } : refused ? { label: 'Fix login', tone: 'red' } : { label: 'Add login', tone: 'amber' },
+  };
+}
+
+function ApiLoginBox({ title, icon, summary, onPress }: { title: string; icon: keyof typeof Feather.glyphMap; summary: LoginSummary; onPress: () => void; testID?: string }) {
+  const colors = useColors();
+  return (
+    <Card onPress={onPress} accessibilityLabel={title} style={{ gap: 10 }}>
+      <View style={styles.planTop}>
+        <View style={[styles.loginIcon, { backgroundColor: colors.accent }]}><Feather name={icon} size={18} color={colors.primary} /></View>
+        <View style={{ flex: 1, gap: 2 }}>
+          <TextBlock size={15} weight="bold">{title}</TextBlock>
+          <TextBlock size={12} color={colors.mutedForeground} numberOfLines={2}>{summary ? summary.line : 'Checking…'}</TextBlock>
+        </View>
+        {summary ? <StatusPill label={summary.pill.label} tone={summary.pill.tone} /> : null}
+        <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
+      </View>
+      <TextBlock size={12} color={colors.mutedForeground}>Full guide with pictures, then your API username and API password.</TextBlock>
+    </Card>
+  );
+}
 
 export default function AccountScreen() {
   const colors = useColors();
@@ -27,12 +66,25 @@ export default function AccountScreen() {
   const dialog = useDialog();
   const language = useLanguage();
 
-  useEffect(() => {
-    void store.refreshWallet();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  // API logins for the two boxes under My business: read again each time the screen is opened.
+  const [ewbLogins, setEwbLogins] = useState<{ credentials: EwbCredential[] } | null>(null);
+  const [einvoiceLogins, setEinvoiceLogins] = useState<EinvoiceLogins | null>(null);
+  const workspaceId = store.workspaceId;
+  useFocusEffect(useCallback(() => {
+    if (!workspaceId) return;
+    let active = true;
+    api.ewbCredentials().then((result) => { if (active) setEwbLogins({ credentials: result.credentials }); }, () => undefined);
+    api.einvoiceCredentials().then((result) => { if (active) setEinvoiceLogins(result); }, () => undefined);
+    return () => { active = false; };
+  }, [workspaceId]));
 
   const business = store.business;
+  const loginGstins = useMemo(() => {
+    const list = new Set<string>();
+    if (business?.gstin) list.add(business.gstin.toUpperCase());
+    for (const registration of business?.gstRegistrations ?? []) list.add(registration.gstin.toUpperCase());
+    return [...list];
+  }, [business]);
   const registrations = business?.gstRegistrations ?? [];
   // One-line summaries for the Bank entry, Cash entry, Expenses and Party ledger rows.
   const books = useMemo(() => {
@@ -300,6 +352,25 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
         <ListRow icon="book-open" title="Party ledger" detail={`To receive ${formatRupees(books.receive)} · To pay ${formatRupees(books.pay)}`} onPress={() => router.push('/ledger')} testID="my-business-ledger" />
       </Card>
 
+      <SectionTitle title="API logins" />
+      <ApiLoginBox
+        title="API e-way bill login"
+        icon="truck"
+        summary={loginSummary(ewbLogins?.credentials, loginGstins, false)}
+        onPress={() => router.push({ pathname: '/ewb-login', params: { from: 'account' } })}
+        testID="account-ewb-login"
+      />
+      <ApiLoginBox
+        title="API e-invoice login"
+        icon="check-square"
+        summary={loginSummary(einvoiceLogins?.credentials, loginGstins, Boolean(einvoiceLogins?.testMode))}
+        onPress={() => {
+          const missing = loginGstins.find((gstin) => !einvoiceLogins?.credentials.some((item) => item.gstin.toUpperCase() === gstin && item.status === 'verified'));
+          router.push({ pathname: '/einvoice-guide', params: missing ? { gstin: missing } : {} });
+        }}
+        testID="account-einvoice-login"
+      />
+
       <SectionTitle title="Saved details" />
       <Card style={{ padding: 0, gap: 0 }}>
         <ListRow icon="users" title="Parties" detail={`${store.parties.length} saved`} onPress={() => router.push('/saved/parties')} testID="saved-parties" />
@@ -338,22 +409,6 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
         </View>
       </Sheet>
 
-      <SectionTitle title="Wallet" action="Open" onPress={() => router.push('/wallet')} />
-      <Card onPress={() => router.push('/wallet')} accessibilityLabel="Open wallet">
-        <View style={styles.planTop}>
-          <View style={{ flex: 1, gap: 2 }}>
-            <TextBlock size={16} weight="bold">{store.wallet ? `${store.wallet.balance} credits` : 'Credits'}</TextBlock>
-            <TextBlock size={12} color={colors.mutedForeground}>
-              {store.wallet ? `${store.wallet.counts.generate} e-way bill${store.wallet.counts.generate === 1 ? '' : 's'} generated · ${store.wallet.costs.generate} credits each` : store.online === false ? 'Offline' : 'Loading…'}
-            </TextBlock>
-          </View>
-          {store.wallet ? <StatusPill label={store.wallet.balance < store.wallet.costs.generate ? 'Low' : 'OK'} tone={store.wallet.balance < store.wallet.costs.generate ? 'amber' : 'green'} icon="credit-card" /> : null}
-        </View>
-      </Card>
-      <Card style={{ padding: 0, gap: 0 }}>
-        <ListRow icon="key" title="E-way bill portal login" detail="API username & password for each GSTIN" onPress={() => router.push('/ewb-login')} testID="ewb-login" />
-      </Card>
-
       <SectionTitle title="Help & data" />
       <Card style={{ padding: 0, gap: 0 }}>
         <ListRow icon="globe" title="Language · भाषा" detail={LANGUAGES.find((item) => item.id === language)?.name} onPress={() => void chooseLanguage()} testID="language" />
@@ -376,7 +431,7 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
       {store.storageError ? <Notice tone="danger" title="Storage problem" body={store.storageError} /> : null}
       {auth.previewMode ? <Button title="Clear preview data" icon="trash-2" variant="danger" onPress={() => void clearPreview()} /> : null}
       <Button title={auth.previewMode ? 'Leave preview' : 'Sign out'} icon="log-out" variant="outline" onPress={() => void signOut()} testID="sign-out" />
-      <TextBlock size={11} color={colors.mutedForeground} style={{ textAlign: 'center' }}>Version {Constants.expoConfig?.version ?? '1.0.0'} · {store.config ? `${store.config.authMode} mode` : 'service offline'}</TextBlock>
+      <TextBlock size={11} color={colors.mutedForeground} style={{ textAlign: 'center' }}>Version {Constants.expoConfig?.version ?? '1.0.0'}</TextBlock>
 
     </Page>
   );
@@ -388,4 +443,5 @@ const styles = StyleSheet.create({
   profile: { flexDirection: 'row', alignItems: 'center', gap: 13 },
   avatar: { width: 50, height: 50, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
   planTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  loginIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
 });

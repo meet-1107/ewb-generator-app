@@ -3,9 +3,11 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import { AppState, Platform } from 'react-native';
@@ -100,7 +102,26 @@ type StoreValue = Omit<Persisted, 'tombstones'> & {
   exportData: () => string;
 };
 
-const StoreContext = createContext<StoreValue | null>(null);
+/**
+ * The store's current value behind a stable object: the context never changes, so a change no longer
+ * redraws every screen that uses the store. Each user subscribes: useAppStore() to all of it (as before),
+ * useAppSelector() to only the part it reads, redrawn only when that part changes.
+ */
+type StoreHolder = { value: StoreValue; subscribe: (listener: () => void) => () => void; get: () => StoreValue; notify: () => void };
+function createHolder(value: StoreValue): StoreHolder {
+  const listeners = new Set<() => void>();
+  const holder: StoreHolder = {
+    value,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    get: () => holder.value,
+    notify: () => listeners.forEach((listener) => listener()),
+  };
+  return holder;
+}
+const StoreContext = createContext<StoreHolder | null>(null);
 const STORE_PREFIX = 'ewb-vendor-v1:';
 /** Away from the app at least this long, then back: counted as a new app open. */
 const OPEN_GAP_MS = 30 * 60_000;
@@ -176,6 +197,16 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const generation = useRef(0);
 
   const update = useCallback((fn: (current: Persisted) => Persisted) => setData((current) => fn(current)), []);
+  /** The account whose latest change is not on disk yet (dataRef still holds that account's data). */
+  const pendingScope = useRef<string | null>(null);
+  const flushPending = useCallback(() => {
+    const target = pendingScope.current;
+    if (!target) return;
+    pendingScope.current = null;
+    AsyncStorage.setItem(`${STORE_PREFIX}${target}`, JSON.stringify(dataRef.current))
+      .then(() => setStorageError(''))
+      .catch(() => setStorageError('Could not save changes on this device. Check available storage.'));
+  }, []);
 
   // Identity for API calls: Firebase uid + ID token, or a device workspace in preview.
   useEffect(() => {
@@ -199,6 +230,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   // Hydrate from device storage whenever the signed-in scope changes.
   useEffect(() => {
     let active = true;
+    // The previous account's last change, not yet on disk: written to its own key before the switch.
+    flushPending();
     setData(EMPTY);
     setHydratedScope(null);
     setStorageError('');
@@ -234,16 +267,22 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     };
   }, [scope]);
 
-  // Persist every change.
+  // Persist every change. The whole store is written at once, which takes a moment once it holds many
+  // invoices and bills, so quick changes (typing in an invoice) are written together once they pause;
+  // leaving the app writes at once, so nothing is lost if Android closes it.
   useEffect(() => {
     if (!scope || hydratedScope !== scope || persistBlocked.current) return;
-    const timer = setTimeout(() => {
-      AsyncStorage.setItem(`${STORE_PREFIX}${scope}`, JSON.stringify(data))
-        .then(() => setStorageError(''))
-        .catch(() => setStorageError('Could not save changes on this device. Check available storage.'));
-    }, 250);
+    // dataRef holds this account's data here: it is written under this account's key only.
+    pendingScope.current = scope;
+    const timer = setTimeout(flushPending, 1200);
     return () => clearTimeout(timer);
-  }, [scope, hydratedScope, data]);
+  }, [scope, hydratedScope, data, flushPending]);
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (next !== 'active') flushPending();
+    });
+    return () => subscription.remove();
+  }, [flushPending]);
 
   const handleError = useCallback((error: unknown) => {
     if (error instanceof ApiError && error.code === 'offline') setOnline(false);
@@ -523,6 +562,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   const clearLocalData = useCallback(async () => {
     generation.current += 1;
+    pendingScope.current = null;
     if (scope) await AsyncStorage.removeItem(`${STORE_PREFIX}${scope}`);
     setData(EMPTY);
   }, [scope]);
@@ -578,13 +618,42 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     exportData,
   }), [data, scope, hydratedScope, previewMode, storageError, workspaceId, online, syncState, config, subscription, wallet, saveBusiness, setActiveGstin, saveInvoice, removeInvoice, saveParty, removeParty, saveProduct, removeProduct, saveTransporter, removeTransporter, saveEntry, removeEntry, upsertEwb, refreshEwbs, setGstCache, refreshServices, refreshSubscription, refreshWallet, setWalletBalance, syncNow, clearLocalData, exportData]);
 
-  return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
+  const [holder] = useState(() => createHolder(value));
+  // Screens drawn in this same pass read the new value; the others are told after it is on screen.
+  holder.value = value;
+  useLayoutEffect(() => holder.notify(), [holder, value]);
+  return <StoreContext.Provider value={holder}>{children}</StoreContext.Provider>;
 }
 
+function useHolder() {
+  const holder = useContext(StoreContext);
+  if (!holder) throw new Error('useAppStore must be used inside AppStoreProvider.');
+  return holder;
+}
+
+/** The whole store: redrawn on any change. Prefer useAppSelector in parts that stay on screen. */
 export function useAppStore() {
-  const value = useContext(StoreContext);
-  if (!value) throw new Error('useAppStore must be used inside AppStoreProvider.');
-  return value;
+  const holder = useHolder();
+  return useSyncExternalStore(holder.subscribe, holder.get);
+}
+
+/**
+ * One part of the store, e.g. useAppSelector((store) => store.workspaceId): redrawn only when that part
+ * changes (compared with `isEqual`, default Object.is), not on every save or sync.
+ */
+export function useAppSelector<T>(select: (store: StoreValue) => T, isEqual: (a: T, b: T) => boolean = Object.is): T {
+  const holder = useHolder();
+  const last = useRef<{ value: StoreValue; select: (store: StoreValue) => T; picked: T } | null>(null);
+  const getPicked = () => {
+    const value = holder.get();
+    const previous = last.current;
+    if (previous && previous.value === value && previous.select === select) return previous.picked;
+    const next = select(value);
+    const picked = previous && isEqual(previous.picked, next) ? previous.picked : next;
+    last.current = { value, select, picked };
+    return picked;
+  };
+  return useSyncExternalStore(holder.subscribe, getPicked);
 }
 
 /** Sales invoices, purchases and bills scoped to the selected GST registration. */

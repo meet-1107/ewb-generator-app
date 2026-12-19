@@ -4,7 +4,7 @@ import { useDialog } from '@/components/Dialog';
 import { pushClient } from '@/lib/push';
 import type { PushData } from '@/lib/push-types';
 import { useAuth } from '@/state/auth';
-import { useAppStore } from '@/state/app-store';
+import { useAppSelector } from '@/state/app-store';
 import { clearNotices, openNotice, refreshNotices } from '@/state/notices';
 
 /**
@@ -13,7 +13,11 @@ import { clearNotices, openNotice, refreshNotices } from '@/state/notices';
  */
 export default function PushManager() {
   const auth = useAuth();
-  const store = useAppStore();
+  const store = {
+    business: useAppSelector((s) => s.business),
+    workspaceId: useAppSelector((s) => s.workspaceId),
+    refreshWallet: useAppSelector((s) => s.refreshWallet),
+  };
   const dialog = useDialog();
   const active = Boolean(auth.signedIn && !auth.previewMode && store.workspaceId);
   const [pending, setPending] = useState<PushData | null>(null);

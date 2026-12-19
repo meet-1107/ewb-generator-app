@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 import { getDocumentProxy } from "unpdf";
 import { extractInvoiceFields, firstCopy, type PdfRow } from "../lib/pdf-extract";
 import { logger } from "../lib/logger";
+import { rateLimit } from "../lib/rate-limit";
 
 const router: IRouter = Router();
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -30,7 +31,8 @@ async function pdfText(bytes: Uint8Array) {
   return { text, rows, pageCount: pdf.numPages };
 }
 
-router.post("/pdf/parse", async (req, res) => {
+// Reading a PDF takes real server time: at most 20 a minute per account.
+router.post("/pdf/parse", rateLimit({ windowMs: 60_000, max: 20, by: "workspace" }), async (req, res) => {
   const base64 = typeof req.body?.contentBase64 === "string" ? req.body.contentBase64 : "";
   const bytes = Buffer.from(base64, "base64");
   if (!bytes.length) return res.status(400).json({ error: "bad_request", message: "Choose a PDF to import." });

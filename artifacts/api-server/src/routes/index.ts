@@ -22,7 +22,7 @@ router.use(adminRouter);
 router.use(authRouter);
 // Open pixel, click and unsubscribe links in the onboarding emails: public, each carries a signed token.
 router.use(emailLinksRouter);
-// The admin panel has its own sign-in check (admins only); mounted after the token-based /admin/wallet/topup.
+// The admin panel has its own sign-in check (admins only).
 router.use("/admin", adminPanelRouter);
 router.use(requireWorkspace);
 router.use(ewbRouter);

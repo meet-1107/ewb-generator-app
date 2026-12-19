@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { Platform } from 'react-native';
 import { useSegments } from 'expo-router';
 import type * as RNFirebaseAnalytics from '@react-native-firebase/analytics';
-import { useAppStore } from '@/state/app-store';
+import { useAppSelector } from '@/state/app-store';
 
 type Sdk = typeof RNFirebaseAnalytics;
 type Client = { sdk: Sdk; analytics: ReturnType<Sdk['getAnalytics']> };
@@ -30,7 +30,7 @@ function load(): Client | null {
  * with the workspace ID only, never e-mail, phone or GSTIN.
  */
 export function AnalyticsTracker() {
-  const store = useAppStore();
+  const workspaceId = useAppSelector((store) => store.workspaceId);
   const segments = useSegments() as string[];
   const screen = '/' + segments.filter((part) => !part.startsWith('(')).join('/');
 
@@ -41,8 +41,8 @@ export function AnalyticsTracker() {
 
   useEffect(() => {
     const c = load();
-    if (c) void c.sdk.setUserId(c.analytics, store.workspaceId ?? null).catch(() => undefined);
-  }, [store.workspaceId]);
+    if (c) void c.sdk.setUserId(c.analytics, workspaceId ?? null).catch(() => undefined);
+  }, [workspaceId]);
 
   return null;
 }

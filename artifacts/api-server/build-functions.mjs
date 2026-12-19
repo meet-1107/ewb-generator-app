@@ -45,7 +45,7 @@ if (/gak_your_key/.test(env.GSTINAPI_KEY ?? "") || /re_your_key/.test(env.RESEND
 }
 for (const key of ["GSTINAPI_KEY", "RESEND_API_KEY"]) if (!env[key]) console.warn(`Warning: ${key} is empty in ${rel(envFile)}.`);
 
-const generated = { OTP_PEPPER: 32, EWB_CREDENTIALS_SECRET: 32, WALLET_ADMIN_TOKEN: 24 };
+const generated = { OTP_PEPPER: 32, EWB_CREDENTIALS_SECRET: 32 };
 const missing = Object.keys(generated).filter((key) => !env[key]);
 if (missing.length) {
   const lines = missing.map((key) => `${key}=${randomBytes(generated[key]).toString("hex")}`);

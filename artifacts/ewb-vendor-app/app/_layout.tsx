@@ -18,7 +18,7 @@ import {
 import { router, Stack, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { AuthProvider, useAuth } from '@/state/auth';
-import { AppStoreProvider, useAppStore } from '@/state/app-store';
+import { AppStoreProvider, useAppSelector } from '@/state/app-store';
 import { DialogProvider } from '@/components/Dialog';
 import ConsentGate from '@/components/ConsentGate';
 import MobileGate from '@/components/MobileGate';
@@ -35,27 +35,32 @@ SplashScreen.preventAutoHideAsync();
 const queryClient = new QueryClient();
 
 /** Route guard: no business data is reachable before sign-in and business setup. */
-function useAuthGuard() {
+// Its own small component reading only what it needs: a save, a sync or a screen change redraws
+// this alone, not the whole navigator with every screen in it.
+function AuthGuard() {
   const auth = useAuth();
-  const store = useAppStore();
+  const isHydrated = useAppSelector((store) => store.isHydrated);
+  const hasBusiness = useAppSelector((store) => Boolean(store.business));
+  const accountLoaded = useAppSelector((store) => store.accountLoaded);
   const segments = useSegments();
   const first = segments[0] as string | undefined;
   /** The sign-in screen ("/" or "/sign-in"); "/" alone is ambiguous with the Dashboard tab. */
   const onSignIn = first === undefined || first === 'index' || first === 'sign-in';
   useEffect(() => {
-    if (auth.isLoading || !store.isHydrated) return;
+    if (auth.isLoading || !isHydrated) return;
     const signedIn = auth.signedIn;
     if (!signedIn && !onSignIn) router.replace('/sign-in');
     // Setup only once the server confirmed there is no business (not while it is loading).
-    else if (signedIn && !store.business && store.accountLoaded && !onSignIn && first !== 'setup') router.replace('/setup');
-  }, [auth.isLoading, auth.signedIn, store.isHydrated, store.business, store.accountLoaded, first, onSignIn]);
+    else if (signedIn && !hasBusiness && accountLoaded && !onSignIn && first !== 'setup') router.replace('/setup');
+  }, [auth.isLoading, auth.signedIn, isHydrated, hasBusiness, accountLoaded, first, onSignIn]);
+  return null;
 }
 
 function RootLayoutNav() {
   const colors = useColors();
-  useAuthGuard();
   return (
     <>
+      <AuthGuard />
       <StatusBar style={colors.isDark ? 'light' : 'dark'} />
       <PushManager />
       <ClarityTracker />
@@ -64,7 +69,7 @@ function RootLayoutNav() {
       <UpdateGate>
       <ConsentGate>
       <MobileGate>
-      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background }, animation: 'slide_from_right' }}>
+      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background }, animation: 'slide_from_right', freezeOnBlur: true }}>
         <Stack.Screen name="index" options={{ animation: 'fade' }} />
         <Stack.Screen name="sign-in" options={{ animation: 'fade' }} />
         <Stack.Screen name="setup" options={{ animation: 'fade' }} />

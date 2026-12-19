@@ -16,6 +16,7 @@ import { api, ApiError, SUPPORT_EMAIL, type CreditPurchase, type PaymentStep, ty
 import { formatDate } from '@/lib/domain';
 import { buyPlayProduct, fetchPlayProducts, finishPlayPurchase, isPlayAlreadyOwned, isPlayUserCancel, listenPlayPurchases, playBillingAvailable, unfinishedPlayPurchases, type PlayProduct, type PlayPurchase, type PlayPurchaseError } from '@/lib/play-billing';
 import { useAppStore } from '@/state/app-store';
+import { markCreditsConfirmed } from '@/lib/credit-notice';
 
 /** The "Other" choice among the quick-add packs. */
 const OTHER = -1;
@@ -87,6 +88,7 @@ export default function WalletScreen() {
   const paid = (credits: number, balance: number | undefined) => {
     store.setWalletBalance(balance);
     void store.refreshWallet();
+    markCreditsConfirmed(credits);
     router.dismissTo({ pathname: '/(tabs)', params: { credited: String(credits) } });
   };
 

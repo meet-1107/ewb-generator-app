@@ -7,7 +7,7 @@ import { useColors } from '@/hooks/useColors';
 import { useReviewPrompt } from '@/hooks/useReviewPrompt';
 import { openPlayStore } from '@/lib/play-store';
 import { useAuth } from '@/state/auth';
-import { useAppStore } from '@/state/app-store';
+import { useAppSelector } from '@/state/app-store';
 
 /**
  * "Rate us" from the bottom of the screen after the second e-way bill. A neutral ask
@@ -17,12 +17,14 @@ export default function RatePrompt() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const auth = useAuth();
-  const store = useAppStore();
-  const prompt = useReviewPrompt(store.ewbs.length, Boolean(auth.signedIn && !auth.previewMode && store.business));
+  const ewbCount = useAppSelector((store) => store.ewbs.length);
+  const hasBusiness = useAppSelector((store) => Boolean(store.business));
+  const storeUrl = useAppSelector((store) => store.config?.androidUpdate?.storeUrl);
+  const prompt = useReviewPrompt(ewbCount, Boolean(auth.signedIn && !auth.previewMode && hasBusiness));
 
   const rate = () => {
     prompt.rated();
-    void openPlayStore(store.config?.androidUpdate?.storeUrl).catch(() => undefined);
+    void openPlayStore(storeUrl).catch(() => undefined);
   };
 
   return (

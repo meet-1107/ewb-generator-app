@@ -8,7 +8,7 @@ import { NativeTabs } from 'expo-router/unstable-native-tabs';
 import { SymbolView } from 'expo-symbols';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '@/state/auth';
-import { useAppStore } from '@/state/app-store';
+import { useAppSelector } from '@/state/app-store';
 import { useColors } from '@/hooks/useColors';
 import { tr, useLanguage } from '@/lib/i18n';
 import { ListRow } from '@/components/AppUI';
@@ -119,6 +119,8 @@ function ClassicTabLayout() {
     <View style={styles.fill}>
       <Tabs screenOptions={{
         headerShown: false,
+        // A tab not in view is not redrawn on every save or sync; it catches up when opened.
+        freezeOnBlur: true,
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: colors.mutedForeground,
         tabBarLabelStyle: { fontFamily: 'Inter_600SemiBold', fontSize: 10.5, marginTop: 1 },
@@ -157,10 +159,11 @@ function ClassicTabLayout() {
 
 export default function TabLayout() {
   const { signedIn, isLoading } = useAuth();
-  const store = useAppStore();
-  if (isLoading || !store.isHydrated) return null;
+  const isHydrated = useAppSelector((store) => store.isHydrated);
+  const hasBusiness = useAppSelector((store) => Boolean(store.business));
+  if (isLoading || !isHydrated) return null;
   if (!signedIn) return <Redirect href="/sign-in" />;
-  if (!store.business) return <Redirect href="/setup" />;
+  if (!hasBusiness) return <Redirect href="/setup" />;
   return isLiquidGlassAvailable() ? <NativeTabLayout /> : <ClassicTabLayout />;
 }
 

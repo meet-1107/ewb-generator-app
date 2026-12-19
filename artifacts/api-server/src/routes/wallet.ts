@@ -1,10 +1,9 @@
-import { timingSafeEqual } from "node:crypto";
 import { Router, type IRouter, type Request } from "express";
 import { z } from "zod";
 import { authMode } from "../lib/auth";
 import { logger } from "../lib/logger";
 import { createPaymentLink, creditPacks, creditPricePaise, fetchPaymentLink, MAX_PURCHASE, MIN_PURCHASE, razorpayConfigured, webhookSignatureValid } from "../lib/payments";
-import { appendLog, audit, peekWorkspace, withWorkspace, type Workspace } from "../lib/store";
+import { appendLog, audit, withWorkspace, type Workspace } from "../lib/store";
 import { addCredits, walletHistory, walletSummary } from "../lib/wallet";
 import { billingInvoiceHtml, emailBillingInvoice, issueBillingInvoice, type BillingInvoice } from "../lib/billing";
 import { readDoc } from "../lib/store";
@@ -270,44 +269,12 @@ walletRouter.post("/wallet/invoices/:id/email", async (req, res) => {
 
 /** Public routes (mounted before requireWorkspace). */
 export const adminRouter: IRouter = Router();
-const adminToken = process.env["WALLET_ADMIN_TOKEN"] ?? "";
 
 /**
- * Owner-only top-up: POST /api/admin/wallet/topup with header
- * `x-admin-token: <WALLET_ADMIN_TOKEN>` and { workspaceId, credits, reference, note }.
- * The workspace ID of a signed-in user is their Firebase UID. `reference` is an
- * idempotency key: a repeat with the same reference credits nothing and returns
- * the first result (replay: true). An unknown workspace is a 404, never created.
+ * Credits are added by hand from the admin panel (Users → account → Adjust credits): signed-in admins
+ * only, with a recent sign-in and an audit entry. The old token route (POST /admin/wallet/topup with a
+ * static x-admin-token) was removed: a leaked token could add credits with no record of who did it.
  */
-adminRouter.post("/admin/wallet/topup", async (req, res) => {
-  const given = Buffer.from(req.header("x-admin-token") ?? "");
-  const expected = Buffer.from(adminToken);
-  if (adminToken.length < 16 || given.length !== expected.length || !timingSafeEqual(given, expected)) {
-    return res.status(401).json({ error: "unauthorized", message: "Admin token required." });
-  }
-  const parsed = z.object({
-    workspaceId: z.string().regex(/^[A-Za-z0-9_-]{6,80}$/),
-    credits: z.number().int().min(1).max(1_000_000),
-    reference: z.string().regex(/^[A-Za-z0-9_.:-]{4,80}$/),
-    note: z.string().max(120).default("Credits added"),
-  }).safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: "bad_request", message: "Send workspaceId, credits (whole number), a unique reference (4-80 letters, digits, _ . : -) and an optional note." });
-  const { workspaceId, credits, reference, note } = parsed.data;
-  if (!(await peekWorkspace(workspaceId))) return res.status(404).json({ error: "not_found", message: "No account with this workspace ID." });
-  const entryId = `topup_${reference}`;
-  const result = await withWorkspace(workspaceId, (workspace) => {
-    const existing = workspace.wallet.ledger.find((entry) => entry.id === entryId);
-    if (existing) return { replay: true, credits: existing.credits, balance: workspace.wallet.balance };
-    addCredits(workspace, credits, note, undefined, entryId);
-    audit(workspace, "admin", "wallet.topup", String(credits), `ok:${reference}`);
-    noticeCreditsChanged(workspace, credits, note);
-    bump(workspace, "creditsAdjustedIn", credits);
-    return { replay: false, credits, balance: workspace.wallet.balance };
-  });
-  if (!result.replay) await pushNotices(workspaceId);
-  return res.json({ workspaceId, balance: result.balance, credits: result.credits, reference, replay: result.replay });
-});
-
 /**
  * Razorpay webhook (Dashboard → Webhooks → URL https://<server>/api/payments/razorpay/webhook,
  * event payment_link.paid, secret = RAZORPAY_WEBHOOK_SECRET).

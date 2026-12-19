@@ -1,11 +1,13 @@
-import React from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { Linking, ScrollView, Share, StyleSheet, View } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Button, Card, ScreenHeader, TextBlock } from '@/components/AppUI';
+import { Button, Card, Chip, ChipRow, Field, ScreenHeader, StatusPill, TextBlock } from '@/components/AppUI';
+import { useDialog } from '@/components/Dialog';
+import { api, ApiError, type EinvoiceLogins } from '@/lib/api';
 import { GuideImage } from '@/components/GuideImage';
 import { useColors } from '@/hooks/useColors';
-import { EINVOICE_PORTAL_URL } from '@/lib/einvoice';
+import { EINVOICE_PORTAL_URL, einvoiceOn } from '@/lib/einvoice';
 import { EINVOICE_GUIDE_STEPS, einvoiceGuideText } from '@/lib/einvoice-guide';
 import { useAppStore } from '@/state/app-store';
 
@@ -21,17 +23,59 @@ const REFUSED = [
   'The e-way bill API login or the GST portal login was typed instead of the e-invoice API login.',
 ];
 
-/** How to create the e-invoice API login, step by step (lib/einvoice-guide.ts). Opened from the E-invoice tab. */
+/**
+ * How to create the e-invoice API login, step by step (lib/einvoice-guide.ts), then the API username and
+ * password boxes to save it. Opened from the E-invoice tab and from Account → API logins.
+ */
 export default function EinvoiceGuideScreen() {
   const params = useLocalSearchParams<{ gstin?: string }>();
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const store = useAppStore();
-  const gstin = params.gstin?.toUpperCase();
+  const dialog = useDialog();
+  const business = store.business;
+  const gstins = [...new Set([business?.gstin, ...(business?.gstRegistrations ?? []).map((item) => item.gstin)].filter((item): item is string => Boolean(item)).map((item) => item.toUpperCase()))];
+  const [gstin, setGstin] = useState(params.gstin?.toUpperCase() || gstins[0] || '');
+  const [logins, setLogins] = useState<EinvoiceLogins | null>(null);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const scroll = useRef<ScrollView>(null);
+  const saved = logins?.credentials.find((item) => item.gstin.toUpperCase() === gstin);
 
-  const share = () => void Share.share({ message: einvoiceGuideText(gstin, store.business?.name) }).catch(() => undefined);
-  // Back to the E-invoice tab below (`at`: opens the login again even for the same GSTIN).
-  const addLogin = () => router.dismissTo({ pathname: '/(tabs)/einvoice', params: gstin ? { gstin, at: String(Date.now()) } : {} });
+  const workspaceId = store.workspaceId;
+  const load = useCallback(async () => {
+    if (!workspaceId) return;
+    try { setLogins(await api.einvoiceCredentials()); } catch { /* the boxes still work; the status shows once it loads */ }
+  }, [workspaceId]);
+  useFocusEffect(useCallback(() => { void load(); }, [load]));
+
+  const share = () => void Share.share({ message: einvoiceGuideText(gstin, business?.name) }).catch(() => undefined);
+  const addLogin = () => scroll.current?.scrollToEnd({ animated: true });
+
+  const save = async () => {
+    if (!gstin) return dialog.toast('Add your GSTIN in Account first.', 'danger');
+    if (!username.trim() || !password) return dialog.toast('Enter the e-invoice API username and password.', 'danger');
+    setBusy(true);
+    try {
+      // The server checks the login with the portal before saving it (a few seconds).
+      const result = await api.saveEinvoiceCredential(gstin, username.trim(), password);
+      setPassword('');
+      if (result.verified || result.credential.status !== 'refused') dialog.toast(result.message, result.verified ? 'success' : 'default');
+      else await dialog.alert({ title: 'Saved for test mode only', message: result.message, tone: 'warning' });
+      await load();
+      // E-invoices are made only for GSTINs switched on in the E-invoice tab: offer it here.
+      if (business && !einvoiceOn(business, gstin)) {
+        const on = await dialog.confirm({ title: `Turn on e-invoice for ${gstin}?`, message: 'Saved invoices for this GSTIN will then get an e-invoice (IRN) when you choose.', confirmLabel: 'Turn on' });
+        if (on) await store.saveBusiness({ ...business, einvoiceGstins: [...new Set([...(business.einvoiceGstins ?? []).map((item) => item.toUpperCase()), gstin])] });
+      }
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'credentials_invalid') await dialog.alert({ title: 'Login not accepted by the portal', message: error.message, tone: 'danger' });
+      else dialog.toast(error instanceof ApiError ? error.message : 'Could not save the login. Check your connection and try again.', 'danger');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const bullets = (lines: string[]) => lines.map((line) => (
     <View key={line} style={styles.bullet}>
@@ -43,7 +87,7 @@ export default function EinvoiceGuideScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <ScreenHeader title="E-invoice API login" subtitle="How to create it · about 5 minutes" />
-      <ScrollView contentContainerStyle={[styles.body, { paddingBottom: 24 }]}>
+      <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.body, { paddingBottom: 24 }]}>
         <Card style={{ gap: 10 }}>
           <TextBlock size={15} weight="semibold">Before you start</TextBlock>
           {bullets(BEFORE)}
@@ -73,6 +117,25 @@ export default function EinvoiceGuideScreen() {
         </Card>
 
         <Button title="Send these steps to my CA" icon="share-2" variant="outline" onPress={share} testID="einvoice-guide-share" />
+
+        <Card style={{ gap: 12, borderColor: colors.primary }}>
+          <TextBlock size={15} weight="semibold">Your e-invoice API login</TextBlock>
+          {gstins.length > 1 ? (
+            <ChipRow>
+              {gstins.map((item) => <Chip key={item} label={item} selected={item === gstin} onPress={() => { setGstin(item); setUsername(''); setPassword(''); }} />)}
+            </ChipRow>
+          ) : null}
+          <View style={styles.savedRow}>
+            <TextBlock size={13} color={colors.mutedForeground} style={{ flex: 1 }}>
+              {saved ? `Saved for ${gstin}: ${saved.username}` : gstin ? `Not added yet for ${gstin}.` : 'Add your GSTIN in Account first.'}
+            </TextBlock>
+            {saved ? <StatusPill label={saved.status === 'verified' ? 'Verified' : saved.status === 'refused' ? 'Refused' : logins?.testMode ? 'Test mode' : 'Not verified'} tone={saved.status === 'verified' ? 'green' : saved.status === 'refused' ? 'red' : 'amber'} /> : null}
+          </View>
+          <Field label="E-invoice API username" required value={username} onChangeText={setUsername} autoCapitalize="none" placeholder={saved ? 'Type it again to change it' : 'From step 6'} testID="einvoice-guide-username" />
+          <Field label="E-invoice API password" required value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" placeholder="Letters and digits" testID="einvoice-guide-password" />
+          <TextBlock size={12} color={colors.mutedForeground}>Not your e-way bill API login or GST portal password. Stored encrypted; checked with the portal before saving.</TextBlock>
+          <Button title={busy ? 'Checking with the portal…' : saved ? 'Update and check login' : 'Save and check login'} icon="check" onPress={() => void save()} disabled={busy || !gstin} testID="einvoice-guide-save" />
+        </Card>
       </ScrollView>
       <View style={[styles.footer, { borderTopColor: colors.border, backgroundColor: colors.background, paddingBottom: 12 + insets.bottom }]}>
         <Button title="Open portal" icon="external-link" variant="outline" onPress={() => void Linking.openURL(EINVOICE_PORTAL_URL)} style={{ flex: 1 }} />
@@ -89,5 +152,6 @@ const styles = StyleSheet.create({
   stepHead: { flexDirection: 'row', gap: 10, alignItems: 'center' },
   stepNo: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
   tip: { borderRadius: 12, padding: 10 },
+  savedRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   footer: { flexDirection: 'row', gap: 10, paddingHorizontal: 16, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth },
 });

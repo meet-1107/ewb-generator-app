@@ -68,22 +68,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
       // A session saved on the device can be revoked meanwhile (password changed, account
-      // disabled). Check it with Firebase before opening the app, so it goes straight to
-      // sign-in instead of opening the workspace and failing. Offline keeps the saved session.
-      const check = nextUser.getIdToken(true).then(() => true, (error: unknown) => !isRevokedSession(error));
-      const timeout = new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 6000));
-      void Promise.race([check, timeout]).then(async (valid) => {
-        if (event !== latest) return;
-        if (valid) {
-          setUser(nextUser);
-          setAuthLoading(false);
-          return;
-        }
+      // disabled). The app opens at once with it (waiting for Firebase kept a spinner on screen for
+      // seconds at every start) and checks it with Firebase meanwhile: a revoked session is signed
+      // out as soon as the answer comes, with the session-expired message. The server checks the
+      // token on every request regardless. Offline keeps the saved session.
+      setUser(nextUser);
+      setAuthLoading(false);
+      void nextUser.getIdToken(true).then(() => undefined, async (error: unknown) => {
+        if (!isRevokedSession(error) || event !== latest) return;
         setSessionExpired(true);
         await client.signOut().catch(() => undefined);
         if (event !== latest) return;
         setUser(null);
-        setAuthLoading(false);
       });
     });
   }, []);

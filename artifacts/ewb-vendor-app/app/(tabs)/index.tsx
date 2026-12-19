@@ -27,6 +27,7 @@ import { Card, IconButton, Notice, Page, SectionTitle, StatusPill, TextBlock, Se
 import InvoiceCard from '@/components/InvoiceCard';
 import { AccountButton, BrandBar } from '@/components/Brand';
 import { SideMenu } from '@/components/SideMenu';
+import { creditsConfirmed } from '@/lib/credit-notice';
 
 export default function DashboardScreen() {
   const colors = useColors();
@@ -191,7 +192,7 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
         </View>
       </View>
 
-      {credited && Number(credited) > 0 ? (
+      {credited && Number(credited) > 0 && creditsConfirmed(Number(credited)) ? (
         <Notice
           tone="success"
           title={`Payment successful · ${Number(credited).toLocaleString('en-IN')} credits added`}

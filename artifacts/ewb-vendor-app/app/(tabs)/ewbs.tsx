@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useLoadMore } from '@/hooks/useLoadMore';
@@ -12,6 +12,8 @@ import { ActionCard, ActionGrid } from '@/components/ActionCard';
 import { AccountButton } from '@/components/Brand';
 import { useCredits } from '@/hooks/useCredits';
 import { useDialog } from '@/components/Dialog';
+import { ApiLoginWorkflow } from '@/components/ApiLoginIntro';
+import { api, type EwbCredential } from '@/lib/api';
 
 type Filter = 'all' | 'active' | 'expired' | 'cancelled' | 'check';
 const PAGE = 25;
@@ -34,6 +36,26 @@ export default function EwbRegisterScreen() {
   const store = useAppStore();
   const dialog = useDialog();
   const { ewbs } = useScopedRecords();
+  // E-way bill API logins: the guide card shows only for GSTINs whose login the portal has not accepted yet.
+  const [ewbLogins, setEwbLogins] = useState<{ credentials: EwbCredential[]; required: boolean } | null>(null);
+  const [showGuide, setShowGuide] = useState(false);
+  const workspaceId = store.workspaceId;
+  useFocusEffect(useCallback(() => {
+    if (!workspaceId) return;
+    let active = true;
+    api.ewbCredentials().then((result) => { if (active) setEwbLogins({ credentials: result.credentials, required: result.required }); }, () => undefined);
+    return () => { active = false; };
+  }, [workspaceId]));
+  const loginGstins = useMemo(() => {
+    const list = new Set<string>();
+    if (store.business?.gstin) list.add(store.business.gstin.toUpperCase());
+    for (const registration of store.business?.gstRegistrations ?? []) list.add(registration.gstin.toUpperCase());
+    return [...list];
+  }, [store.business]);
+  const needEwbLogin = ewbLogins?.required
+    ? loginGstins.filter((gstin) => !ewbLogins.credentials.some((item) => item.gstin.toUpperCase() === gstin && item.status === 'verified'))
+    : [];
+  const addEwbLogin = () => router.push({ pathname: '/ewb-login', params: { gstin: needEwbLogin[0] ?? '', from: 'ewb' } });
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [period, setPeriod] = useState('');
@@ -103,6 +125,18 @@ export default function EwbRegisterScreen() {
   return (
     <Page contentStyle={styles.page} onRefresh={refresh} refreshing={refreshing} onEndReached={() => list.more(filtered.length)}>
       <Heading eyebrow="Movement" title="E-way bills" subtitle={store.ewbsFetchedAt ? `${ewbs.length} bills · updated ${relativeTime(store.ewbsFetchedAt)}` : 'Bills confirmed by your provider appear here.'} right={<AccountButton />} />
+      {needEwbLogin.length ? (
+        <Card style={{ gap: 10, borderColor: colors.primary }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <View style={[styles.guideIcon, { backgroundColor: colors.accent }]}><Feather name="key" size={18} color={colors.primary} /></View>
+            <TextBlock size={15} weight="semibold" style={{ flex: 1 }}>How to create the e-way bill API login</TextBlock>
+          </View>
+          <TextBlock size={12} color={colors.mutedForeground}>{needEwbLogin.length === 1 ? `Needed for ${needEwbLogin[0]}.` : `Needed for ${needEwbLogin.length} GSTINs.`} One time on the e-way bill portal, about 5 minutes. It is not your normal portal password. Watch the 2-minute guide with pictures and voice.</TextBlock>
+          <Button title="Watch the guide" icon="play-circle" onPress={() => setShowGuide(true)} testID="ewb-guide-open" />
+          <Button title="I have it: add login" icon="key" variant="outline" onPress={addEwbLogin} testID="ewb-guide-add" />
+        </Card>
+      ) : null}
+      <ApiLoginWorkflow visible={showGuide} onClose={() => setShowGuide(false)} onEnter={() => { setShowGuide(false); addEwbLogin(); }} />
       <ActionGrid>
         <ActionCard icon="plus-circle" title="New e-way bill" detail={`From an invoice · ${credits.costs.generate} credits`} onPress={() => router.push({ pathname: '/(tabs)/invoices', params: { for: 'ewb' } })} testID="quick-new" />
         <ActionCard icon="truck" title="Part-B" detail={partBBills.length ? `Update vehicle · ${credits.costs.part_b} credits` : "No active bill right now"} disabled={!partBBills.length} onPress={() => setPicker('part_b')} testID="quick-partb" />
@@ -207,6 +241,7 @@ function Meta({ icon, label, value, danger }: { icon: keyof typeof Feather.glyph
 
 const styles = StyleSheet.create({
   page: { gap: 16 },
+  guideIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   row: { padding: 14, gap: 12 },
   rowTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   rowMeta: { flexDirection: 'row', gap: 8, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 11 },

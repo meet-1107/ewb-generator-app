@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 import { usePathname } from 'expo-router';
-import { useAppStore } from '@/state/app-store';
+import { useAppSelector } from '@/state/app-store';
 
 /** The few calls used from @microsoft/react-native-clarity (loaded with require, Android only). */
 type ClaritySdk = {
@@ -19,9 +19,10 @@ type ClaritySdk = {
  * masked in recordings is set in the Clarity dashboard (Settings → Masking).
  */
 export function ClarityTracker() {
-  const store = useAppStore();
+  const workspaceId = useAppSelector((store) => store.workspaceId);
+  const config = useAppSelector((store) => store.config);
   const pathname = usePathname();
-  const projectId = (store.config as { clarityProjectId?: string | null } | null)?.clarityProjectId ?? null;
+  const projectId = (config as { clarityProjectId?: string | null } | null)?.clarityProjectId ?? null;
   const sdk = useRef<ClaritySdk | null>(null);
 
   useEffect(() => {
@@ -36,8 +37,8 @@ export function ClarityTracker() {
   }, [projectId]);
 
   useEffect(() => {
-    if (sdk.current && store.workspaceId) void sdk.current.setCustomUserId(store.workspaceId).catch(() => undefined);
-  }, [store.workspaceId, projectId]);
+    if (sdk.current && workspaceId) void sdk.current.setCustomUserId(workspaceId).catch(() => undefined);
+  }, [workspaceId, projectId]);
 
   // Screen names make the dashboard readable ("/ewb-login" instead of one long session).
   useEffect(() => {

@@ -82,8 +82,9 @@ describe("API authentication (Firebase mode)", () => {
     assert.notEqual(subscription.body["subscription"].planId, "business");
   });
 
-  it("refuses wallet top-ups without the admin token", async () => {
+  it("has no token route for wallet top-ups (credits are adjusted in the admin panel)", async () => {
     const result = await call("POST", "/admin/wallet/topup", token({ sub: "userA" }), { workspaceId: "userAAA", credits: 1000 }, { "x-admin-token": "guess" });
-    assert.equal(result.status, 401);
+    assert.notEqual(result.status, 200);
+    assert.ok([401, 403, 404].includes(result.status), `status ${result.status}`);
   });
 });

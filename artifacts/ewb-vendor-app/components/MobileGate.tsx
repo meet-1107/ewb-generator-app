@@ -5,7 +5,7 @@ import { Button, Field, TextBlock } from '@/components/AppUI';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { useColors } from '@/hooks/useColors';
 import { validMobile } from '@/lib/domain';
-import { useAppStore } from '@/state/app-store';
+import { useAppSelector } from '@/state/app-store';
 import { useAuth } from '@/state/auth';
 
 /**
@@ -15,9 +15,9 @@ import { useAuth } from '@/state/auth';
  */
 export default function MobileGate({ children }: { children: ReactNode }) {
   const auth = useAuth();
-  const store = useAppStore();
+  const business = useAppSelector((store) => store.business);
+  const saveBusiness = useAppSelector((store) => store.saveBusiness);
   const colors = useColors();
-  const business = store.business;
   const ask = auth.signedIn && !auth.previewMode && Boolean(business) && !validMobile(business?.phone);
   return (
     <View style={{ flex: 1 }}>
@@ -26,7 +26,7 @@ export default function MobileGate({ children }: { children: ReactNode }) {
         <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
           <MobileScreen
             businessName={business.name}
-            onSave={(phone) => store.saveBusiness({ ...business, phone })}
+            onSave={(phone) => saveBusiness({ ...business, phone })}
             onSignOut={() => void auth.signOut()}
           />
         </View>

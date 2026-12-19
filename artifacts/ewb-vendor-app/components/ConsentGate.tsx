@@ -6,7 +6,7 @@ import { Button, Card, Checkbox, Notice, TextBlock } from '@/components/AppUI';
 import { useColors } from '@/hooks/useColors';
 import { api, ApiError } from '@/lib/api';
 import { consentKey, LEGAL_VERSION, PENDING_CONSENT_KEY, pendingConsentFor, PRIVACY_URL, TERMS_URL } from '@/lib/legal';
-import { useAppStore } from '@/state/app-store';
+import { useAppSelector } from '@/state/app-store';
 import { useAuth } from '@/state/auth';
 
 type State = 'checking' | 'ok' | 'required';
@@ -19,8 +19,8 @@ type State = 'checking' | 'ok' | 'required';
  */
 export default function ConsentGate({ children }: { children: ReactNode }) {
   const auth = useAuth();
-  const store = useAppStore();
-  const workspaceId = auth.signedIn && !auth.previewMode ? store.workspaceId : null;
+  const storeWorkspaceId = useAppSelector((store) => store.workspaceId);
+  const workspaceId = auth.signedIn && !auth.previewMode ? storeWorkspaceId : null;
   const colors = useColors();
   const [state, setState] = useState<State>('checking');
 

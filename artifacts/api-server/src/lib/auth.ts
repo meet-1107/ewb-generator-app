@@ -130,6 +130,9 @@ export async function requireWorkspace(req: Request, res: Response, next: NextFu
       req.workspaceId = claims.uid.replace(/[^A-Za-z0-9_-]/g, "");
       req.actor = claims.uid;
     } else {
+      // Device workspaces are for local testing only. On Cloud Functions the project ID is always set
+      // (functions-env.ts); if it ever were not, refuse rather than trust a client-chosen header.
+      if (process.env["K_SERVICE"]) return res.status(503).json({ error: "auth_unavailable", message: "Sign-in is not available right now. Try again shortly." });
       const id = req.header("x-workspace-id") ?? "";
       if (!/^[A-Za-z0-9_-]{12,64}$/.test(id)) {
         return res.status(401).json({ error: "workspace_required", message: "This device has no workspace ID yet." });

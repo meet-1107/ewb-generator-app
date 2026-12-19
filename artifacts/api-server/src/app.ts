@@ -9,9 +9,18 @@ import { rateLimit } from "./lib/rate-limit";
 const app: Express = express();
 
 app.disable("x-powered-by");
-// On Cloud Functions every request arrives through Google's front end (and
-// Firebase Hosting); use the client address it forwards for rate limits.
-if (process.env["K_SERVICE"]) app.set("trust proxy", true);
+// On Cloud Functions the connection comes from Google's front end, and X-Forwarded-For ends with the
+// address it saw. Firebase Hosting replaces any X-Forwarded-For the client sent and adds its own hop
+// (from Google's 66.249.64.0/19) after the client's address. Only those hops are trusted, so a forged
+// X-Forwarded-For sent straight to the function URL sits before the real address and is ignored, and
+// rate limits count the real client (checked against live requests, 19 Dec 2026).
+export function trustedProxyHop(addr: string, index: number) {
+  if (index === 0) return true;
+  const v4 = addr.startsWith("::ffff:") ? addr.slice(7) : addr;
+  const parts = v4.split(".").map((part) => Number(part));
+  return parts.length === 4 && parts[0] === 66 && parts[1] === 249 && parts[2]! >= 64 && parts[2]! <= 95;
+}
+if (process.env["K_SERVICE"]) app.set("trust proxy", trustedProxyHop);
 app.use(
   pinoHttp({
     logger,
@@ -20,7 +29,8 @@ app.use(
         return {
           id: req.id,
           method: req.method,
-          url: req.url?.split("?")[0],
+          // Email links carry a signed token in the path: kept out of the logs.
+          url: req.url?.split("?")[0]?.replace(/\/email\/([a-z])\/[^/]+/, "/email/$1/:token"),
         };
       },
       res(res) {

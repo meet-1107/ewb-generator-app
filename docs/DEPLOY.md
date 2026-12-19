@@ -120,7 +120,7 @@ Then, on your PC, in the project folder (PowerShell or the VS Code terminal):
    firebase deploy
    ```
 
-   - It adds `OTP_PEPPER`, `EWB_CREDENTIALS_SECRET` and `WALLET_ADMIN_TOKEN` to `functions/.env`, builds the server, deploys it, deploys the Firestore rules, and publishes the Hosting address that forwards `/api` to the server.
+   - It adds `OTP_PEPPER` and `EWB_CREDENTIALS_SECRET` to `functions/.env`, builds the server, deploys it, deploys the Firestore rules, and publishes the Hosting address that forwards `/api` to the server.
    - If it asks how many days to keep container images, press **Enter**.
    - The first deploy takes about 5–10 minutes.
 
@@ -156,9 +156,8 @@ All settings:
 | `CREDIT_PACKS_JSON` | `[100,250,500,1000,2500]` | Pack buttons shown in the Wallet. |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | `rzp_live_…` | Razorpay → Account & Settings → API keys. |
 | `RAZORPAY_WEBHOOK_SECRET` | any long string | The secret you type when creating the Razorpay webhook (below). |
-| `WALLET_ADMIN_TOKEN` | 48 random characters | Lets you add credits by hand, for example for a bank transfer. |
 
-`OTP_PEPPER`, `EWB_CREDENTIALS_SECRET` and `WALLET_ADMIN_TOKEN` are generated on the first deploy. Don't add `FIREBASE_…` names to `functions/.env`: Firebase reserves them and sets the project ID itself.
+`OTP_PEPPER` and `EWB_CREDENTIALS_SECRET` are generated on the first deploy. (`WALLET_ADMIN_TOKEN` is no longer used: credits are added by hand in the admin panel.) Don't add `FIREBASE_…` names to `functions/.env`: Firebase reserves them and sets the project ID itself.
 
 ### gstinapi.in endpoints the server uses
 
@@ -197,13 +196,7 @@ How credits work:
 
 Test first with Razorpay **test mode** keys (`rzp_test_…`); no real money moves.
 
-Without Razorpay keys, the Wallet shows **Request credits** instead. You can then add credits by hand:
-
-```bash
-curl -X POST https://ewb---generator.web.app/api/admin/wallet/topup \
-  -H "x-admin-token: WALLET_ADMIN_TOKEN_FROM_functions/.env" -H "content-type: application/json" \
-  -d '{"workspaceId":"USER_WALLET_ID","credits":500,"note":"UPI ref 1234"}'
-```
+Without Razorpay keys, the Wallet shows **Request credits** instead. You can then add credits by hand in the admin panel: **Users** → open the account → **Adjust credits**, with a reason (for example the UPI reference). It needs a recent admin sign-in and is recorded in the admin audit log.
 
 The user's Wallet ID is shown on their Wallet screen. It is their Firebase UID.
 
