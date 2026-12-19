@@ -111,9 +111,12 @@ export function ewbSheet(ewb: EwbRecord, invoice?: Invoice | null): EwbSheet {
   };
 }
 
-/** The QR code as one SVG path in module units (size × size), for HTML and react-native-svg alike. */
-export function qrPath(text: string) {
-  const qr = qrcode(0, 'M');
+/**
+ * The QR code as one SVG path in module units (size × size), for HTML and react-native-svg alike.
+ * `level` L suits long text (the e-invoice's signed QR): fewer, larger modules.
+ */
+export function qrPath(text: string, level: 'L' | 'M' = 'M') {
+  const qr = qrcode(0, level);
   qr.addData(text);
   qr.make();
   const size = qr.getModuleCount();

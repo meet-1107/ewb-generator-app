@@ -41,6 +41,9 @@ export default function EwbLoginScreen() {
   /** A username that can never work: shown instead of spending a portal check on it. */
   const [stop, setStop] = useState<UsernameProblem | null>(null);
   const shareSteps = () => shareWithCa(editing === 'new' ? newGstin.trim().toUpperCase() : editing ?? store.business?.gstin ?? '', store.business?.name);
+  // Checked as soon as the user leaves the username field: a username that can never work is stopped
+  // right there, before it is sent to the portal (a refusal, and one of the 3 checks every 15 minutes).
+  const checkUsername = () => { const problem = usernameProblem(username); if (problem?.stop) setStop(problem); };
 
   const gstins = useMemo(() => {
     const list = new Set<string>();
@@ -193,9 +196,9 @@ export default function EwbLoginScreen() {
             <Pressable onPress={shareSteps} accessibilityRole="button" testID="ewb-login-ca"><TextBlock size={13} weight="semibold" color={colors.primary}>My CA will make it — send the steps →</TextBlock></Pressable>
           </View>
           {editing === 'new' ? <Field label="GSTIN" required value={newGstin} onChangeText={(value) => setNewGstin(value.toUpperCase().replace(/\s/g, ''))} autoCapitalize="characters" maxLength={15} /> : null}
-          <Field label="API username" required value={username} onChangeText={(value) => { setUsername(value); setStop(null); }} autoCapitalize="none" hint={usernameHint(username)} />
-          <Field label="API password" required value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" hint={passwordHint(password)} />
+          <Field label="API username" required value={username} onChangeText={(value) => { setUsername(value); setStop(null); }} autoCapitalize="none" hint={usernameHint(username)} onBlur={checkUsername} error={stop ? 'API username format is not right' : undefined} />
           {stop ? <ApiLoginStop problem={stop} onShowHow={() => { setEditing(null); setShowHow(true); }} onShare={shareSteps} /> : null}
+          <Field label="API password" required value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" hint={passwordHint(password)} />
         </View>}
       </Sheet>
       <ApiLoginWorkflow visible={showHow} onClose={() => setShowHow(false)} onEnter={() => open(gstins.find((gstin) => !saved.some((item) => item.gstin === gstin)) ?? gstins[0] ?? 'new')} />

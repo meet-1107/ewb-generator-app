@@ -346,7 +346,7 @@ function GeneratedView({ ewb, sandbox }: { ewb: EwbRecord; sandbox: boolean }) {
           <ActionCard icon="x-octagon" title="Cancel" danger detail="Within 24 h · opens the bill" onPress={() => router.replace({ pathname: '/ewb/[id]', params: { id: ewb.id, action: 'cancel' } })} />
         </ActionGrid>
         <EwbPreview ewb={ewb} visible={previewOpen} onClose={() => setPreviewOpen(false)} sandbox={sandbox} />
-        <Button title="Back to dashboard" variant="ghost" onPress={() => router.replace('/(tabs)')} />
+        <Button title="Back to dashboard" variant="ghost" onPress={() => router.dismissTo('/(tabs)')} />
       </View>
     </View>
   );

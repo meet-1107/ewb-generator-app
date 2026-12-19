@@ -17,7 +17,13 @@ import { outcomeFor, recordApiCall, recordProviderQuota } from "./api-log";
 const baseUrl = (process.env["GSTINAPI_BASE_URL"] ?? "https://www.gstinapi.in").replace(/\/+$/, "");
 const apiKey = (process.env["GSTINAPI_KEY"] ?? "").replace(/^["'\s]+|["'\s]+$/g, "");
 /** Until GSTINAPI_TEST_MODE=false, e-way bill calls are validated but never sent to NIC. */
-export const gstinApiTestMode = (process.env["GSTINAPI_TEST_MODE"] ?? "").replace(/\s+#.*$/, "").replace(/^["'\s]+|["'\s]+$/g, "").toLowerCase() !== "false";
+const flag = (name: string) => (process.env[name] ?? "").replace(/\s+#.*$/, "").replace(/^["'\s]+|["'\s]+$/g, "").toLowerCase();
+export const gstinApiTestMode = flag("GSTINAPI_TEST_MODE") !== "false";
+/**
+ * E-invoices have their own switch, so e-way bills can be live while e-invoices are still tried out:
+ * until EINVOICE_TEST_MODE=false, gstinapi.in returns a sample IRN, files nothing and charges nothing.
+ */
+export const einvoiceTestMode = () => flag("EINVOICE_TEST_MODE") !== "false";
 export const gstinApiConfigured = Boolean(apiKey);
 
 export class GstinApiError extends Error {
@@ -53,6 +59,7 @@ export function attemptsOf(body: unknown): number {
 /** The operation a gstinapi.in path stands for, as the admin panel counts it. */
 function operationOf(path: string) {
   if (path.startsWith("/v1/gstin/")) return "gstin_lookup";
+  if (path.startsWith("/v1/einvoice")) return `einv_${path.replace(/^\/v1\/einvoice\/?/, "").replace(/\W+/g, "_") || "generate"}`;
   const sub = path.replace(/^\/v1\/ewaybill/, "");
   return ({ "": "ewb_generate", "/cancel": "ewb_cancel", "/update-vehicle": "ewb_part_b", "/extend-validity": "ewb_extend", "/consolidated": "ewb_consolidate", "/credentials/test": "credentials_test" } as Record<string, string>)[sub] ?? sub.replace(/\W+/g, "_");
 }
@@ -148,4 +155,20 @@ export function ewaybillCall<T = Record<string, unknown>>(path: string, credenti
     ...fields,
     ...(testMode ? { test_mode: true } : {}),
   }, { timeoutMs: options.timeoutMs ?? 45_000, retries: options.retries ?? 0 });
+}
+
+/**
+ * POST an e-invoice operation (IRN). `path` is relative to /v1/einvoice. The e-invoice portal has its
+ * own API user (einv_username), separate from the e-way bill one, though both are made for the same GSP.
+ * Retried only when the caller says it is safe (a repeated generate returns the IRN already made).
+ */
+export function einvoiceCall<T = Record<string, unknown>>(path: string, credentials: EwbCredentials, fields: Record<string, unknown>, options: { retries?: number; testMode?: boolean; timeoutMs?: number } = {}) {
+  const testMode = options.testMode ?? einvoiceTestMode();
+  return call<T>("POST", `/v1/einvoice${path}`, {
+    gstin: credentials.gstin,
+    einv_username: credentials.username,
+    password: credentials.password,
+    ...fields,
+    ...(testMode ? { test_mode: true } : {}),
+  }, { timeoutMs: options.timeoutMs ?? 60_000, retries: options.retries ?? 0 });
 }

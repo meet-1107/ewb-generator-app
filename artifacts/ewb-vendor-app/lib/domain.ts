@@ -34,6 +34,13 @@ export type Invoice = {
   challanType?: string;
   /** Delivery challan of type Others: what it is. */
   challanDesc?: string;
+  /**
+   * Credit / debit note: the invoice (on a purchase, the bill) it is issued against. `refInvoiceId` when it
+   * was picked from the app's invoices; number and date as filled from it or typed by the user.
+   */
+  refInvoiceId?: string;
+  refInvoiceNumber?: string;
+  refInvoiceDate?: string;
   sellerName: string;
   sellerGstin: string;
   sellerAddress: string;
@@ -92,6 +99,8 @@ export type Invoice = {
   bank?: InvoiceBank | null;
   /** false: the user said this invoice needs no e-way bill. */
   ewbRequired?: boolean;
+  /** The e-invoice (IRN) of this invoice: once it is made the invoice cannot be edited or deleted. */
+  einvoice?: InvoiceEinvoice;
   /** A new invoice not saved from the preview yet: hidden from lists and numbering, deleted if abandoned. */
   unsaved?: boolean;
   status: InvoiceStatus;
@@ -101,6 +110,27 @@ export type Invoice = {
 };
 
 export type InvoiceRevision = Omit<Invoice, 'revisionHistory'>;
+
+/** What the e-invoice portal gave for an invoice (IRN, acknowledgement and the signed QR code). */
+export type InvoiceEinvoice = {
+  irn: string;
+  ackNo: string;
+  /** As the portal gave it (IST), e.g. "2026-12-18 10:30:00". */
+  ackDate: string;
+  /** The signed QR code's content, and the provider's picture of it (base64 PNG or a data URL). */
+  signedQr?: string;
+  qrImage?: string;
+  /** The e-way bill made in the same step. */
+  ewbNumber?: string;
+  /** Made in test mode: not filed with the portal. */
+  testMode?: boolean;
+  generatedAt: string;
+  /** The invoice number the IRN was made for. */
+  invoiceNumber?: string;
+  /** Cancelled on the portal: when, and why (NIC reason code 1-4). The number cannot get another IRN. */
+  cancelledAt?: string;
+  cancelReason?: string;
+};
 
 export const isPurchase = (invoice: Pick<Invoice, 'kind'>) => invoice.kind === 'purchase';
 
@@ -178,6 +208,8 @@ export type Business = {
   defaultBankId?: string;
   /** Printed above "Authorised signatory" on every invoice. */
   signature?: Signature;
+  /** GSTINs that make e-invoices (turnover above ₹5 crore): only their B2B invoices offer one. */
+  einvoiceGstins?: string[];
   updatedAt?: string;
 };
 
@@ -235,8 +267,10 @@ export function defaultBank(business: Business | null | undefined) {
 
 /** Summary of a GSTIN verification, kept with the saved business / buyer. */
 export type GstinVerification = { legalName: string; tradeName: string; status: string; verifiedAt: string; city?: string };
-export type Party = { id: string; name: string; gstin: string; address: string; state: string; pincode: string; phone: string; updatedAt: string; verified?: GstinVerification };
-export type Product = { id: string; name: string; hsn: string; unit: string; taxRate: number; unitPricePaise: number; updatedAt: string };
+/** `role`: what the party was added as; its sales and purchases also count (see partyRoles). */
+export type Party = { id: string; name: string; gstin: string; address: string; state: string; pincode: string; phone: string; updatedAt: string; verified?: GstinVerification; role?: 'customer' | 'supplier' };
+/** `kind`: goods or a service, when the user chose it (see isServiceProduct). */
+export type Product = { id: string; name: string; hsn: string; unit: string; taxRate: number; unitPricePaise: number; updatedAt: string; kind?: 'goods' | 'service' };
 
 /** Owner's (legal) name from GST verification, when it differs from the business name shown. */
 export function partyOwnerName(party: Pick<Party, 'name' | 'verified'>) {
@@ -247,9 +281,53 @@ export function partyOwnerName(party: Pick<Party, 'name' | 'verified'>) {
 export function partyGstinLine(party: Pick<Party, 'gstin' | 'state'>) {
   return `${party.gstin || 'Unregistered'} · ${party.state || 'State not set'}`;
 }
+
+/**
+ * Credit / debit note: the invoice (on a purchase, the bill) it is issued against, as printed under the
+ * note's own number: "Against Invoice No. INV-12 dated 01 Dec 2026". Empty for other documents.
+ */
+export function noteAgainstText(invoice: Pick<Invoice, 'documentType' | 'kind' | 'refInvoiceNumber' | 'refInvoiceDate'>) {
+  const number = invoice.refInvoiceNumber?.trim();
+  if (!/note/i.test(invoice.documentType || '') || !number) return '';
+  const date = invoice.refInvoiceDate ? ` dated ${formatDate(invoice.refInvoiceDate)}` : '';
+  return `Against ${isPurchase(invoice) ? 'Bill' : 'Invoice'} No. ${number}${date}`;
+}
+
+/** A service (SAC codes all start with 99) or goods (HSN); what the user chose wins. */
+export function isServiceProduct(product: Pick<Product, 'hsn' | 'kind'>) {
+  return product.kind ? product.kind === 'service' : /^99/.test(product.hsn.trim());
+}
+
+/** Matches a party to its invoices: by GSTIN, or by name when it has none. */
+function partyMatchKey(name: string, gstin: string) {
+  const id = gstin.trim().toUpperCase();
+  return id && id !== 'URP' ? id : `name:${name.trim().toLowerCase()}`;
+}
+
+/**
+ * Customer or supplier: the buyer on your sales is a customer, the seller on your purchases a supplier,
+ * and a party on both is both. One on neither is what it was added as, else a customer.
+ */
+export function partyRoles(invoices: Invoice[]) {
+  const customers = new Set<string>();
+  const suppliers = new Set<string>();
+  for (const invoice of invoices) {
+    if (invoice.unsaved) continue;
+    if (isPurchase(invoice)) suppliers.add(partyMatchKey(invoice.sellerName, invoice.sellerGstin));
+    else customers.add(partyMatchKey(invoice.buyerName, invoice.buyerGstin));
+  }
+  return (party: Pick<Party, 'name' | 'gstin' | 'role'>) => {
+    const key = partyMatchKey(party.name, party.gstin);
+    const supplier = party.role === 'supplier' || suppliers.has(key);
+    return { customer: party.role === 'customer' || customers.has(key) || !supplier, supplier };
+  };
+}
 export type Transporter = { id: string; name: string; transporterId: string; vehicleNumber: string; phone?: string; updatedAt: string };
 
-/** Transporter ID: a GSTIN or a 15-character TRANSIN from the e-way bill portal. */
+/**
+ * Transporter ID: a GSTIN or a 15-character TRANSIN from the e-way bill portal. A TRANSIN need not
+ * start with a state code (many start with 88), so only the shape is checked; the portal checks the rest.
+ */
 export function transporterIdProblem(raw: string) {
   const id = raw.trim().toUpperCase();
   if (!id) return 'Transporter ID is required.';
@@ -375,7 +453,8 @@ export const STATES: { code: string; name: string }[] = [
 // 40% applies from 22 Sep 2025; 12% and 28% remain for some goods.
 export const GST_RATES = [0, 3, 5, 12, 18, 28, 40];
 
-export type InvoiceCharge = { id: string; name: string; amountPaise: number; taxRate: number };
+/** `sac`: the charge's SAC code, needed only for e-invoices (the charge is an item there). */
+export type InvoiceCharge = { id: string; name: string; amountPaise: number; taxRate: number; sac?: string };
 /** Charges commonly added to an invoice; any other name can be typed. */
 export const CHARGE_NAMES = ['Freight', 'Packing charges', 'Labour charges', 'Loading charges', 'Unloading charges', 'Insurance', 'Handling charges', 'Other charges'];
 export const chargeTax = (charge: Pick<InvoiceCharge, 'amountPaise' | 'taxRate'>) => Math.round((charge.amountPaise * charge.taxRate) / 100);
@@ -790,7 +869,7 @@ export function transportIssues(invoice: Invoice): Issue[] {
   if (!Number.isInteger(distance) || distance < 1 || distance > 4000) add('distanceKm', 'Distance must be 1–4000 km.');
   const vehicle = invoice.vehicleNumber.replace(/[\s-]/g, '').toUpperCase();
   if (invoice.transporterId.trim()) {
-    const problem = gstinProblem(invoice.transporterId);
+    const problem = transporterIdProblem(invoice.transporterId);
     if (problem) add('transporterId', problem);
   }
   if (invoice.transportMode === 'Road') {
@@ -932,12 +1011,18 @@ function seriesOf(invoiceNumber: string) {
 /** Why goods move on a delivery challan; the e-way bill portal allows a challan only for these. */
 export const CHALLAN_TYPES = ["Job work", "SKD/CKD/Lots", "For own use", "Exhibition or fairs", "Line sales", "Recipient not known", "Others"];
 
-export const DOCUMENT_TYPES = ['Tax invoice', 'Bill of supply', 'Delivery challan', 'Credit note', 'Debit note'];
+export const DOCUMENT_TYPES = ['Tax invoice', 'Bill of supply', 'Delivery challan', 'Proforma invoice', 'Credit note', 'Debit note'];
 
 /** Same document type (Tax invoice, Bill of supply, …), ignoring case; older invoices without one are tax invoices. */
 export function sameDocumentType(invoice: Pick<Invoice, 'documentType'>, documentType: string) {
   return (invoice.documentType || 'Tax invoice').trim().toLowerCase() === (documentType || 'Tax invoice').trim().toLowerCase();
 }
+
+/** A proforma invoice is only a quote: no e-way bill, e-invoice, sales or balance. */
+export const isProforma = (invoice: Pick<Invoice, 'documentType'>) => sameDocumentType(invoice, 'Proforma invoice');
+
+/** No e-way bill is asked for: marked so when saved, or a proforma invoice (nothing moves on a quote). */
+export const ewbNotNeeded = (invoice: Pick<Invoice, 'documentType' | 'ewbRequired'>) => invoice.ewbRequired === false || isProforma(invoice);
 
 /**
  * When the number does not follow the series of the GSTIN's latest invoice of the
@@ -965,6 +1050,7 @@ export function invoiceEwbMeta(invoice: Invoice): { label: string; tone: 'green'
   if (isPurchase(invoice)) return invoice.status === 'draft' ? { label: 'Draft · not saved yet', tone: 'neutral', icon: 'edit-3' } : { label: 'Purchase saved', tone: 'green', icon: 'check' };
   if (invoice.status === 'ewb_generated') return { label: 'EWB generated', tone: 'green', icon: 'check' };
   if (invoice.status === 'draft') return { label: 'Draft · not saved yet', tone: 'neutral', icon: 'edit-3' };
+  if (isProforma(invoice)) return { label: 'Proforma · no e-way bill', tone: 'neutral', icon: 'file-text' };
   if (invoice.ewbRequired === false) return { label: 'EWB not required', tone: 'neutral', icon: 'file-text' };
   return { label: 'EWB pending', tone: 'amber', icon: 'file-text' };
 }

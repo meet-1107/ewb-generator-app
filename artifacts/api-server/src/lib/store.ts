@@ -11,7 +11,7 @@ import { currentContext } from "./context";
  *
  * - Firestore (STORE=firestore; always on Cloud Functions). The workspace's
  *   small fields live in `workspaces/{id}`; each record of the large
- *   sections (ewbs, requests, gst, cewbs, sync) is its own document in a
+ *   sections (ewbs, requests, gst, cewbs, sync, einvoices) is its own document in a
  *   subcollection of the same name. Every `withWorkspace` call is one
  *   Firestore transaction, so concurrent requests on any number of server
  *   instances cannot overspend credits or lose writes.
@@ -90,6 +90,59 @@ export type EwbRequest = {
   completedAt?: string;
 };
 
+/**
+ * The e-invoice (IRN) of one invoice, keyed by the invoice id. Also the claim that keeps a second
+ * tap or a second phone from asking the portal twice while the first request is running.
+ */
+export type EinvoiceRecord = {
+  id: string;
+  invoiceId: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  /** NIC document type: INV, CRN or DBN. */
+  docType: string;
+  sellerGstin: string;
+  buyerGstin: string;
+  buyerName: string;
+  totalPaise: number;
+  /**
+   * "unknown": the call failed in a way that may or may not have made the IRN; a retry reconciles it.
+   * "cancelled": the IRN was cancelled on the portal; its number cannot get another one.
+   */
+  state: "pending" | "generated" | "rejected" | "unknown" | "cancelled";
+  idempotencyKey: string;
+  createdAt: string;
+  claimedAt?: string;
+  completedAt?: string;
+  /** Credits held while the call runs: the e-invoice, and the e-way bill made in the same call. */
+  holdId?: string;
+  ewbHoldId?: string;
+  /** The e-way bill was asked for in the same call. */
+  withEwb?: boolean;
+  irn?: string;
+  ackNo?: string;
+  /** As the portal gave it (IST). */
+  ackDate?: string;
+  /** The signed QR code's content, and the image the provider drew of it (base64 PNG or a data URL). */
+  signedQr?: string;
+  qrImage?: string;
+  ewbId?: string;
+  ewbNumber?: string;
+  /** Why the e-way bill was not made with the IRN (the IRN itself was). */
+  ewbError?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  /** Made in gstinapi.in test mode: not sent to the portal. */
+  testMode?: boolean;
+  /** When the IRN was cancelled, why (NIC reason code 1-4) and the remark sent; the portal's own cancel time. */
+  cancelledAt?: string;
+  cancelReason?: string;
+  cancelRemark?: string;
+  cancelDate?: string;
+  /** A cancel request is running (set when it starts, cleared when it ends). */
+  cancelClaimedAt?: string;
+};
+
 export type GstSnapshot = {
   id: string;
   gstin: string;
@@ -135,7 +188,7 @@ export type CewbRecord = {
   createdAt: string;
 };
 
-export type WalletAction = "generate" | "part_b" | "consolidate" | "cancel" | "extend" | "gst_verify";
+export type WalletAction = "generate" | "part_b" | "consolidate" | "cancel" | "extend" | "gst_verify" | "einvoice" | "einvoice_cancel";
 export type WalletEntry = {
   id: string;
   at: string;
@@ -211,6 +264,10 @@ export type Workspace = {
   wallet: Wallet;
   cewbs: Record<string, CewbRecord>;
   ewbCredentials: Record<string, EwbCredential>;
+  /** E-invoice portal API logins per GSTIN (a separate API user from the e-way bill one). */
+  einvCredentials?: Record<string, EwbCredential>;
+  /** E-invoices (IRN) by invoice id. */
+  einvoices: Record<string, EinvoiceRecord>;
   purchases: Record<string, CreditPurchase>;
   /** GSTIN whose free trial credits this account received (lib/welcome.ts). */
   welcomeGstin?: string;
@@ -259,7 +316,7 @@ export type Notice = {
 };
 
 
-export const SECTIONS = ["ewbs", "requests", "gst", "cewbs", "sync"] as const;
+export const SECTIONS = ["ewbs", "requests", "gst", "cewbs", "sync", "einvoices"] as const;
 export type Section = (typeof SECTIONS)[number];
 /**
  * Which records of each large section a call needs. `sync` is loaded whole
@@ -317,6 +374,7 @@ function freshWorkspace(id: string): Workspace {
     wallet: { balance: startCredits(), ledger: startCredits() ? [{ id: `grant-${id}`, at: now.toISOString(), kind: "grant", credits: startCredits(), status: "credited", note: "Welcome credits" }] : [] },
     cewbs: {},
     ewbCredentials: {},
+    einvoices: {},
     purchases: {},
     audit: [],
     sync: {},
@@ -705,7 +763,7 @@ export async function peekWorkspace(id: string, spec: PeekSpec = {}): Promise<Wo
       if (record) (sync[name] ??= {})[recordId] = record;
     }
     for (const name of spec.syncNames ?? []) if (full.sync[name]) sync[name] = { ...sync[name], ...full.sync[name] };
-    return { ...full, ewbs: spec.ewbs ? full.ewbs : {}, requests: spec.requests ? full.requests : {}, gst: {}, cewbs: {}, sync };
+    return { ...full, ewbs: spec.ewbs ? full.ewbs : {}, requests: spec.requests ? full.requests : {}, gst: {}, cewbs: {}, einvoices: {}, sync };
   }
   const { db } = await firestore();
   const root = db.collection("workspaces").doc(id);

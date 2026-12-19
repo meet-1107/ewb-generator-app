@@ -478,8 +478,8 @@ export function KeyValue({ label, value, strong = false, mono = false }: { label
   const colors = useColors();
   return (
     <View style={styles.keyValue}>
-      <TextBlock size={13} color={colors.mutedForeground}>{label}</TextBlock>
-      <TextBlock size={13} weight={strong ? 'bold' : 'medium'} selectable style={[{ maxWidth: '62%', textAlign: 'right' }, mono && { letterSpacing: 0.6 }]}>{value || '—'}</TextBlock>
+      <TextBlock size={13} color={colors.mutedForeground} style={{ flexShrink: 1 }}>{label}</TextBlock>
+      <TextBlock size={13} weight={strong ? 'bold' : 'medium'} selectable style={[{ maxWidth: '62%', flexShrink: 0, textAlign: 'right' }, mono && { letterSpacing: 0.6 }]}>{value || '—'}</TextBlock>
     </View>
   );
 }

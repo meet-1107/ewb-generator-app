@@ -145,7 +145,7 @@ describe("admin panel API", () => {
 
   before(async () => {
     // Real app traffic from customer A: portal login, two bills, one rejection, one paid purchase, one unpaid.
-    assert.equal((await call("PUT", "/ewb-credentials", T.a(), { gstin: SELLER, username: "u", password: "p" })).status, 200);
+    assert.equal((await call("PUT", "/ewb-credentials", T.a(), { gstin: SELLER, username: "SHOP2020_API_ABC", password: "p" })).status, 200);
     assert.equal((await call("POST", "/ewb/generate", T.a(), { idempotencyKey: "adm-key-1", input: invoice("ia1", "A-001") })).status, 201);
     assert.equal((await call("POST", "/ewb/generate", T.a(), { idempotencyKey: "adm-key-2", input: invoice("ia2", "A-002") })).status, 201);
     rejectNext = true;
@@ -409,7 +409,7 @@ describe("admin: API login help email", () => {
 
   it("emails the user once when the portal refuses the login, never when the provider is down", async () => {
     loginAnswer = "down";
-    const down = await tryLogin("24AAGCP5430N1Z8", "SHREE2020", PASSWORD);
+    const down = await tryLogin("24AAGCP5430N1Z8", "SHREE2020_API_ABC", PASSWORD);
     assert.equal(down.response.status, 200, "saved unchecked");
     assert.equal(down.email, null);
     assert.equal(outbox.length, 0);
@@ -457,7 +457,7 @@ describe("admin: API login help email", () => {
     assert.equal(row.status, "sent");
     assert.ok(row.at);
     assert.match(row.reasonText, /_API_/);
-    assert.match(row.reasonText, /special characters/);
+    assert.doesNotMatch(row.reasonText, /special characters/);
     // Search by GSTIN; an admin without PII access sees it masked.
     assert.equal((await call("GET", `/admin/email/sends?q=${GSTIN}`, T.boss())).body.total, 1);
     const tech = (await call("GET", "/admin/email/sends?campaign=api_login_help", T.tec())).body.items[0];
@@ -465,6 +465,51 @@ describe("admin: API login help email", () => {
     assert.notEqual(tech.email, "c@shop.in");
     // Not part of the schedule, so the queue has no count for it.
     assert.equal("api_login_help" in (await call("GET", "/admin/email/queue", T.boss())).body.byCampaign, false);
+  });
+});
+
+describe("API login: saving a login the portal just refused", () => {
+  const UID = "repeat-1";
+  const GSTIN = "24AAGCP5430N1Z8";
+  const customer = () => token(UID, "r@shop.in");
+  before(() => { accounts.set(UID, account(UID, "r@shop.in")); });
+  after(() => { loginAnswer = "valid"; });
+
+  it("does not resend it at once, but checks it again after 15 minutes (the user may have fixed the GSP on the portal)", async () => {
+    const store = await import("../src/lib/store");
+    const login = { gstin: GSTIN, username: "SHREE2020_API_ABC", password: "Shree@2020" };
+    loginAnswer = "refused";
+    const first = await call("PUT", "/ewb-credentials", customer(), login);
+    assert.equal(first.status, 400);
+    assert.equal(first.body.repeated, undefined);
+    const repeat = await call("PUT", "/ewb-credentials", customer(), login);
+    assert.equal(repeat.status, 400);
+    assert.equal(repeat.body.repeated, true);
+    assert.match(repeat.body.message, /save this same login again after/);
+    // 16 minutes later the user has fixed the GSP on the portal: the same login is checked again and accepted.
+    await store.withWorkspace(UID, (workspace) => { workspace.refusedLogins![GSTIN]!.at = new Date(Date.now() - 16 * 60_000).toISOString(); });
+    loginAnswer = "valid";
+    const later = await call("PUT", "/ewb-credentials", customer(), login);
+    assert.equal(later.status, 200);
+  });
+
+  it("never sends a username without _API_ to the portal, so no check is used up", async () => {
+    const store = await import("../src/lib/store");
+    const gstin = "24ABIFR9607F1Z2";
+    loginAnswer = "refused";
+    for (const username of [gstin, "ramesh@gmail.com", "SHREE2020", "_API_ABC", "SHREE2020_API_"]) {
+      const blocked = await call("PUT", "/ewb-credentials", customer(), { gstin, username, password: "Shree@2020" });
+      assert.equal(blocked.status, 400, username);
+      assert.equal(blocked.body.blocked, true, username);
+      assert.match(blocked.body.message, /not sent to the portal/);
+    }
+    const attempts = (await store.peekWorkspace(UID))?.loginAttempts ?? [];
+    assert.equal(attempts.filter((item) => item.gstin === gstin && item.outcome === "blocked_input").length, 5);
+    // Five blocked tries used none of the 3 checks: a real login right after is still checked.
+    loginAnswer = "valid";
+    const real = await call("PUT", "/ewb-credentials", customer(), { gstin, username: "SHREE2020_API_ABC", password: "Shree@2020" });
+    assert.equal(real.status, 200);
+    assert.equal(real.body.checked, true);
   });
 });
 

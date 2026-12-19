@@ -35,7 +35,7 @@ export function credentialError(error: unknown) {
 /**
  * A refused login: the portal's exact words, then a check for each of the three things that can be
  * wrong. The portal never says which one it is, so each line says what to look for, using the
- * server's hints (special characters, a username already refused with other passwords, …).
+ * server's hints (a username already refused with other passwords, …).
  */
 function refusalText(error: ApiError) {
   const portal = typeof error.body['portal'] === 'string' ? (error.body['portal'] as string) : '';
@@ -61,16 +61,17 @@ export function usernameHint(username: string) {
   return looksLikeApiUsername(username) ? 'Format looks right.' : 'Missing _API_. Type the full username: the grey part from the portal plus your 3 letters (e.g. ABC@2020_API_XYZ).';
 }
 
-/** The password rule that avoids most error-108 refusals (gstinapi.in: letters and digits only). */
-export function passwordHint(password: string) {
-  return /[^A-Za-z0-9]/.test(password)
-    ? 'This password has special characters. Most error-108 login failures come from them: create the API password with letters and digits only.'
-    : 'Letters and digits only. Stored encrypted on the server; never shown again.';
+/**
+ * Under the API password field. Special characters are fine: every login the portal accepted had them
+ * (checked 18 Dec 2026); what matters is typing it exactly as it was set on the portal.
+ */
+export function passwordHint(_password: string) {
+  return 'Type it exactly as you set it on the portal: capital and small letters count. Stored encrypted on the server; never shown again.';
 }
 
 export type UsernameProblem = { title: string; text: string; stop: boolean };
 
-const NOT_API = 'The API username is a new username you create on the e-way bill portal under Registration → For GSP. It always has _API_ in it, like ABC@2020_API_XYZ. Your normal portal login does not work here.';
+const NOT_API = 'First create the API username and password on the e-way bill portal under Registration → For GSP, then type them here. The API username always has _API_ in it, like ABC@2020_API_XYZ. Your normal portal login, GSTIN, e-mail or mobile number does not work here.';
 
 /**
  * What is wrong with an API username, in plain words, before one of the 3 portal checks is spent on it.
@@ -88,7 +89,7 @@ export function usernameProblem(input: string): UsernameProblem | null {
   if (at < 0) {
     // _AI_, _AP_, -API-, API without the underscores: a typo in the part the portal adds.
     if (/API/.test(username) || /[_\-.]A[PI1l]?[_\-.]|[_\-.]AP[I1l][_\-.]/i.test(username)) return { stop: true, title: 'Check _API_ in the username', text: 'Type _API_ exactly: underscore, API in capital letters, underscore. Like ABC@2020_API_XYZ.' };
-    return { stop: true, title: 'This is not an API username', text: NOT_API };
+    return { stop: true, title: 'API username format is not right', text: NOT_API };
   }
   const before = username.slice(0, at);
   const after = username.slice(at + 5);
@@ -111,7 +112,7 @@ export function caMessage(gstin: string, business?: string) {
     '1. Log in at ewaybillgst.gov.in with the normal e-way bill login.',
     '2. Registration → For GSP → Send OTP (it comes to the registered mobile).',
     `3. Add/New → GSP → choose "${GSP}".`,
-    '4. Username: the grey part + any 3 letters (looks like ABC@2020_API_XYZ). Password: letters and digits only, up to 15.',
+    '4. Username: the grey part + any 3 letters (looks like ABC@2020_API_XYZ). Password: up to 15 characters; send it to me exactly as typed (capital and small letters count).',
     '5. Tap Add, then send me the API username and password.',
     '',
     'Guide with pictures: https://ewayeasy.in/eway-bill-api-setup',

@@ -204,7 +204,7 @@ export default function BulkEwbScreen() {
 
       <View style={[styles.footer, { backgroundColor: colors.card, borderColor: colors.border, paddingBottom: insets.bottom + 10 }]}>
         {finished ? (
-          <Button title={`Done · ${doneCount} generated`} icon="check" onPress={() => router.replace('/(tabs)/ewbs')} />
+          <Button title={`Done · ${doneCount} generated`} icon="check" onPress={() => router.dismissTo('/(tabs)/ewbs')} />
         ) : running ? (
           <Button title="Stop after this bill" icon="pause" variant="outline" onPress={() => { stop.current = true; }} />
         ) : (

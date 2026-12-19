@@ -72,6 +72,18 @@ export function gstinProblem(raw: string) {
   return null;
 }
 
+/**
+ * Transporter ID on an e-way bill: the transporter's GSTIN, or the 15-character TRANSIN the
+ * e-way bill portal gives a transporter without GST. A TRANSIN need not start with a state code
+ * (many start with 88) nor follow the GSTIN check digit, so only its shape is checked here; the
+ * portal checks that it exists.
+ */
+export function transporterIdProblem(raw: string) {
+  const id = raw.trim().toUpperCase();
+  if (!/^\d{2}[A-Z0-9]{13}$/.test(id)) return "Transporter ID must be 15 characters: the transporter's GSTIN or TRANSIN.";
+  return null;
+}
+
 export const VEHICLE_PATTERN = /^([A-Z]{2}\d{1,2}[A-Z]{0,3}\d{4}|\d{2}BH\d{4}[A-Z]{1,2}|TR[A-Z0-9]{6,12})$/;
 
 export type FieldIssue = { field: string; section: "seller" | "buyer" | "invoice" | "items" | "transport"; message: string };
@@ -235,8 +247,8 @@ export function validateEwb(input: EwbInput, now = new Date()): { issues: FieldI
   if (!["Road", "Rail", "Air", "Ship"].includes(mode)) push("transport", "transportMode", "Choose a transport mode.");
   const vehicle = input.transport.vehicleNumber.replace(/\s/g, "").toUpperCase();
   if (input.transport.transporterId.trim()) {
-    const issue = gstinProblem(input.transport.transporterId);
-    if (issue) push("transport", "transporterId", `Transporter ID: ${issue}`);
+    const issue = transporterIdProblem(input.transport.transporterId);
+    if (issue) push("transport", "transporterId", issue);
   }
   if (mode === "Road") {
     if (!vehicle && !input.transport.transporterId.trim()) {

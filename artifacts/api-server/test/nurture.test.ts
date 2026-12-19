@@ -133,7 +133,8 @@ describe("onboarding email templates", () => {
   it("shows the API username format and that the app verifies the login", () => {
     const email = templates.renderNurtureEmail("api_setup", { firstName: "", email: "r@example.com", credits: null, ctaUrl: "c", guideUrl: "g", videoUrl: null, websiteUrl: "w", whatsappUrl: "wa", unsubscribeUrl: "u", logoSrc: "l", pixelUrl: null, ewbPriceRupees: 5, ewbCostCredits: 5, welcomeCredits: 5 });
     assert.match(email.text, /API Username का format \(example\): ABC@2020_API_XYZ/);
-    assert.match(email.text, /सिर्फ letters और numbers/);
+    assert.match(email.text, /बिल्कुल वैसा ही डालें/);
+    assert.doesNotMatch(email.text, /सिर्फ letters/);
     assert.match(email.text, /✓ Verified/);
     assert.match(email.html, /ABC@2020_API_<\/span><span[^>]*>XYZ<\/span>/);
   });
@@ -404,14 +405,15 @@ describe("API login help email", () => {
   it("works out what a refused login most likely got wrong", () => {
     assert.deepEqual(loginChecks.loginIssuesOf({ username: "24AAACC1206D1ZM" }), ["username_gstin"]);
     assert.deepEqual(loginChecks.loginIssuesOf({ username: "ramesh@gmail.com" }), ["username_email"]);
-    assert.deepEqual(loginChecks.loginIssuesOf({ username: "SHREE2020", password: { length: 9, special: true } }), ["username_no_api", "password_special"]);
+    assert.deepEqual(loginChecks.loginIssuesOf({ username: "SHREE2020", password: { length: 9, special: true } }), ["username_no_api"]);
+    assert.deepEqual(loginChecks.loginIssuesOf({ username: "ABC@2020_API_XYZ", password: { length: 10, special: true } }), ["portal_refused"]);
     assert.deepEqual(loginChecks.loginIssuesOf({ username: "ABC@2020_API_XYZ", password: { length: 18, special: false } }), ["password_long"]);
     assert.deepEqual(loginChecks.loginIssuesOf({ username: "ABC@2020_API_XYZ", password: { length: 10, special: false } }), ["portal_refused"]);
   });
 
   it("explains how to create the API login, with the likely mistake, the guide and the setup screen", () => {
-    const email = templates.renderNurtureEmail("api_login_help", { ...vars, gstin: G1, loginIssues: ["username_no_api", "password_special"] });
-    for (const words of ["normal portal login से अलग", "ewaybillgst.gov.in", "Registration → For GSP", "OTP", "Add/New", "Chartered Information Systems Private Limited", "ABC@2020_API_XYZ", "15 characters", "Add दबाएं", "E-Way Easy में डालें", G1, "_API_ नहीं था", "special characters", "ये गलतियां सबसे ज़्यादा होती हैं", "5 free credits", "password नहीं मांगेंगे"]) {
+    const email = templates.renderNurtureEmail("api_login_help", { ...vars, gstin: G1, loginIssues: ["username_no_api"] });
+    for (const words of ["normal portal login से अलग", "ewaybillgst.gov.in", "Registration → For GSP", "OTP", "Add/New", "Chartered Information Systems Private Limited", "ABC@2020_API_XYZ", "15 characters", "Add दबाएं", "E-Way Easy में डालें", G1, "_API_ नहीं था", "बिल्कुल वैसा ही", "ये गलतियां सबसे ज़्यादा होती हैं", "5 free credits", "password नहीं मांगेंगे"]) {
       assert.ok(email.text.includes(words), `text has: ${words}`);
     }
     assert.match(email.text, /API Login दोबारा डालें: https:\/\/x\/cta/);
@@ -494,7 +496,7 @@ describe("API login help email", () => {
     assert.equal(rows.filter((row) => row.status === "sent").length, 5);
     assert.equal(rows.filter((row) => row.status === "failed").length, 1);
     const first = rows.find((row) => row.gstin === G1 && row.status === "sent")!;
-    assert.deepEqual(first.reason, ["username_no_api", "password_special"]);
+    assert.deepEqual(first.reason, ["username_no_api"]);
     assert.equal(first.email, "help-1@example.com");
     assert.equal(report.campaigns.find((c) => c.id === "api_login_help")!.sent, 5);
   });

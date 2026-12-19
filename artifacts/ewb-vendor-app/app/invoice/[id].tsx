@@ -29,6 +29,7 @@ import { InvoiceCharges } from '@/components/InvoiceCharges';
 import { api } from '@/lib/api';
 import { useColors } from '@/hooks/useColors';
 import { useGstinVerify } from '@/hooks/useGstinVerify';
+import { useTransporterLookup } from '@/hooks/useTransporterLookup';
 import { useDeleteInvoice } from '@/hooks/useDeleteInvoice';
 import {
   expectedSupplyType,
@@ -55,7 +56,9 @@ import {
   routePins,
   invoiceSeriesProblem,
   isPurchase,
+  isProforma,
   sameDocumentType,
+  today,
   CHALLAN_TYPES,
   DOCUMENT_TYPES,
   nextNumberForSeller,
@@ -66,6 +69,7 @@ import {
   withInvoiceStyle,
 } from '@/lib/domain';
 import { invoiceHtml, invoicePdfLabel, printHtml, shareHtmlAsPdf } from '@/lib/documents';
+import { currentEinvoice, einvoiceApplies, einvoiceLocks, hasEinvoice } from '@/lib/einvoice';
 import { useAppStore } from '@/state/app-store';
 
 const stateOptions = STATES.map((state) => ({ value: state.name, label: state.name, detail: `Code ${state.code}` }));
@@ -105,7 +109,7 @@ export default function InvoiceEditorScreen() {
   const [previewing, setPreviewing] = useState(false);
   /** Preview of a saved invoice opened from the list: no Save (it is saved), only Generate EWB. */
   const [viewOnly, setViewOnly] = useState(false);
-  const [newTransporter, setNewTransporter] = useState<{ name: string; transporterId: string; phone: string; vehicleNumber: string } | null>(null);
+  const [newTransporter, setNewTransporter] = useState<{ name: string; transporterId: string; phone: string } | null>(null);
   const [transporterError, setTransporterError] = useState<Record<string, string>>({});
   const [newBuyer, setNewBuyer] = useState<Omit<Party, 'id' | 'updatedAt'> | null>(null);
   const [buyerError, setBuyerError] = useState<Record<string, string>>({});
@@ -123,6 +127,7 @@ export default function InvoiceEditorScreen() {
     loaded.current = true;
     if (found) {
       setInvoice(found);
+      opened.current = { documentType: found.documentType, invoiceNumber: found.invoiceNumber, invoiceDate: found.invoiceDate };
       // Opening an invoice never re-checks the GSTIN it already has, except a fresh
       // PDF import: its buyer GSTIN fills the buyer's name and address once.
       autoVerifiedBuyer.current = found.extraction && !found.extraction.confirmed ? '' : sideOf(found, partySideOf(found)).gstin;
@@ -144,6 +149,11 @@ export default function InvoiceEditorScreen() {
   const stored = store.invoices.find((item) => item.id === id);
   useEffect(() => {
     if (stored && invoice && stored.status === 'ewb_generated' && invoice.status !== 'ewb_generated') setInvoice(stored);
+    // An e-invoice made on the e-invoice screen or another device: the invoice is now fixed.
+    else if (stored && invoice && einvoiceLocks(stored) && !invoice.einvoice?.irn) setInvoice(stored);
+    // A test e-invoice made, or an e-invoice cancelled, there: take that over and keep the rest of this copy
+    // (this editor never changes the e-invoice itself, so the stored one is always the right one).
+    else if (stored && invoice && (stored.einvoice?.irn !== invoice.einvoice?.irn || stored.einvoice?.cancelledAt !== invoice.einvoice?.cancelledAt)) setInvoice({ ...invoice, einvoice: stored.einvoice });
   }, [stored, invoice]);
 
   // A new invoice stays hidden (unsaved) until it is saved from the preview.
@@ -185,6 +195,9 @@ export default function InvoiceEditorScreen() {
   }, [invoice]);
 
   const locked = invoice?.status === 'ewb_generated';
+  /** It has an e-invoice (IRN): the portal keeps it as made, so it is shown, not edited or deleted. */
+  const irnLocked = Boolean(invoice && einvoiceLocks(invoice));
+  const einvoiceNow = invoice ? currentEinvoice(invoice) : undefined;
   const purchase = invoice ? isPurchase(invoice) : false;
   const partySide: Side = purchase ? 'seller' : 'buyer';
   const partyWord = 'party';
@@ -197,11 +210,37 @@ export default function InvoiceEditorScreen() {
   // The first invoice of a GSTIN and document type is numbered by the user; later ones continue from it.
   const firstInvoice = useMemo(() => Boolean(invoice) && !purchase && !store.invoices.some((other) => other.id !== invoice!.id && !isPurchase(other) && sameDocumentType(other, invoice!.documentType) && other.sellerGstin.toUpperCase() === invoice!.sellerGstin.toUpperCase() && !other.unsaved && other.invoiceNumber.trim()), [invoice, purchase, store.invoices]);
 
-  /** A new document type starts its own series: a new invoice takes that series' next number unless one was typed. */
+  /**
+   * A new document type starts its own series: a new invoice takes that series' next number unless one was typed.
+   * A saved proforma invoice changed to a tax invoice (or another document) is billed now: it takes
+   * that series' next number and today's date. Changed back, it gets its own number and date again.
+   */
   const changeDocumentType = (documentType: string) => {
     if (!invoice) return;
-    if (purchase || !invoice.unsaved || numberTyped.current) return patch({ documentType });
-    patch({ documentType, invoiceNumber: nextNumberForSeller(store.invoices.filter((other) => other.id !== invoice.id), invoice.sellerGstin, store.ewbs, documentType, invoice.invoiceDate) });
+    const from = opened.current;
+    if (purchase || sameDocumentType(invoice, documentType)) return patch({ documentType });
+    if (!invoice.unsaved && from && sameDocumentType(from, documentType)) return patch({ documentType, invoiceNumber: from.invoiceNumber, invoiceDate: isProforma(from) ? from.invoiceDate : invoice.invoiceDate });
+    const converting = !invoice.unsaved && Boolean(from && isProforma(from)) && !isProforma({ documentType });
+    if ((!invoice.unsaved && !converting) || (numberTyped.current && !converting)) return patch({ documentType });
+    const invoiceDate = converting ? today() : invoice.invoiceDate;
+    const invoiceNumber = nextNumberForSeller(store.invoices.filter((other) => other.id !== invoice.id), invoice.sellerGstin, store.ewbs, documentType, invoiceDate);
+    numberTyped.current = false;
+    patch({ documentType, invoiceNumber, invoiceDate, ...(converting ? { ewbRequired: undefined } : {}) });
+    if (converting) dialog.toast(invoiceNumber ? `Now ${documentType.toLowerCase()} ${invoiceNumber}, dated today. Tap Preview invoice to save it.` : `Now a ${documentType.toLowerCase()}, dated today. Type its number, then tap Preview invoice to save it.`, 'success');
+  };
+
+  /** From the proforma's preview: choose what it becomes, then check it in the editor. */
+  const convertProforma = async () => {
+    const result = await dialog.prompt({
+      title: 'Convert this proforma invoice',
+      message: 'It becomes the document you choose, with the next number of that series and today’s date. Check it, then tap Preview invoice to save.',
+      choices: DOCUMENT_TYPES.filter((type) => !/proforma|note/i.test(type)),
+      confirmLabel: 'Convert',
+    });
+    if (!result?.choice) return;
+    setViewOnly(false);
+    setPreviewing(false);
+    changeDocumentType(result.choice);
   };
 
   // A new invoice opened before the invoice list finished syncing has no number yet:
@@ -210,6 +249,8 @@ export default function InvoiceEditorScreen() {
   const numberTyped = useRef(false);
   // The PDF number the user chose to keep outside the series: not asked about again.
   const keptPdfNumber = useRef('');
+  /** The type, number and date a saved invoice opened with (a proforma changed back gets them again). */
+  const opened = useRef<{ documentType: string; invoiceNumber: string; invoiceDate: string } | null>(null);
   useEffect(() => {
     if (!invoice?.unsaved || purchase || invoice.invoiceNumber.trim() || numberTyped.current) return;
     const next = nextNumberForSeller(store.invoices.filter((other) => other.id !== invoice.id), invoice.sellerGstin, store.ewbs, invoice.documentType, invoice.invoiceDate);
@@ -277,6 +318,14 @@ export default function InvoiceEditorScreen() {
   };
 
   const { verify, verifying } = useGstinVerify();
+  const transporterLookup = useTransporterLookup();
+  /** The transporter ID is typed first: its name (and phone) fill in when known or found. */
+  const fillTransporter = async (transporterId: string) => {
+    const found = await transporterLookup.lookup(transporterId);
+    if (!found) return;
+    setNewTransporter((current) => (current && current.transporterId === transporterId ? { ...current, name: found.name || current.name, phone: current.phone || found.phone || '' } : current));
+    setTransporterError((current) => ({ ...current, name: '', transporterId: '' }));
+  };
   const canVerify = store.config?.gstinVerification !== false;
   // A full, valid party GSTIN (the buyer's, or the seller's on a purchase) fills the
   // party's details straight away (once per GSTIN).
@@ -381,11 +430,12 @@ export default function InvoiceEditorScreen() {
     const idProblem = transporterIdProblem(newTransporter.transporterId);
     if (idProblem) problems.transporterId = idProblem;
     if (newTransporter.phone && !/^[6-9]\d{9}$/.test(newTransporter.phone.replace(/\D/g, '').slice(-10))) problems.phone = 'Enter a 10-digit mobile number.';
-    if (newTransporter.vehicleNumber && !VEHICLE_PATTERN.test(newTransporter.vehicleNumber)) problems.vehicleNumber = 'Format looks wrong (e.g. MH12AB1234).';
     setTransporterError(problems);
     if (Object.keys(problems).length) return;
-    await store.saveTransporter({ name: newTransporter.name.trim(), transporterId: newTransporter.transporterId, phone: newTransporter.phone.trim() || undefined, vehicleNumber: newTransporter.vehicleNumber } as never);
-    patch({ transporterName: newTransporter.name.trim(), transporterId: newTransporter.transporterId, ...(newTransporter.vehicleNumber && !invoice?.vehicleNumber ? { vehicleNumber: newTransporter.vehicleNumber } : {}) });
+    // The same transporter ID saved before is updated (its usual vehicle kept), not added twice.
+    const existing = store.transporters.find((item) => item.transporterId.trim().toUpperCase() === newTransporter.transporterId);
+    await store.saveTransporter({ ...(existing ?? { vehicleNumber: '' }), name: newTransporter.name.trim(), transporterId: newTransporter.transporterId, phone: newTransporter.phone.trim() || existing?.phone || undefined } as never);
+    patch({ transporterName: newTransporter.name.trim(), transporterId: newTransporter.transporterId });
     setNewTransporter(null);
     dialog.toast('Transporter saved', 'success');
   };
@@ -507,11 +557,31 @@ export default function InvoiceEditorScreen() {
     setSaveState('saved');
     await rememberDetails(saved);
     setPreviewing(false);
+    // A proforma invoice is only a quote: no e-way bill or e-invoice to ask about.
+    if (isProforma(saved)) {
+      dialog.toast('Proforma invoice saved', 'success');
+      // Back to the invoice list already open below (replace would open a second copy of every tab).
+      router.dismissTo('/(tabs)/invoices');
+      return;
+    }
     // A purchase needs no e-way bill from you: back to the purchase list.
     if (purchase) {
       dialog.toast('Purchase saved', 'success');
       if (router.canGoBack()) router.back(); else router.replace('/purchases');
       return;
+    }
+    if (einvoiceApplies(saved, store.business) && !hasEinvoice(saved)) {
+      const einvoice = await dialog.prompt({
+        title: 'Invoice saved. Generate the e-invoice now?',
+        message: 'The IRN and QR code for this B2B invoice. With the transport details filled, the e-way bill is made in the same step. You can also generate it later from this invoice.',
+        choices: ['Yes, generate e-invoice now', 'Later'],
+        confirmLabel: 'Continue',
+      });
+      if (!einvoice) return;
+      if (einvoice.choice.startsWith('Yes')) {
+        router.replace({ pathname: '/einvoice/[invoiceId]', params: { invoiceId: saved.id } });
+        return;
+      }
     }
     const answer = await dialog.prompt({
       title: 'Invoice saved. Do you need an e-way bill?',
@@ -525,7 +595,7 @@ export default function InvoiceEditorScreen() {
       latest.current = { ...saved, ewbRequired: later };
       await store.saveInvoice(latest.current);
       dialog.toast(later ? 'Invoice saved · e-way bill pending' : 'Invoice saved', 'success');
-      router.replace('/(tabs)/invoices');
+      router.dismissTo('/(tabs)/invoices');
       return;
     }
     await continueToReview(saved);
@@ -562,7 +632,7 @@ export default function InvoiceEditorScreen() {
 
   const moreActions = async () => {
     if (!invoice) return;
-    const choices = ['Print invoice', 'Share as PDF', ...(invoice.unsaved || invoice.status === 'ewb_generated' ? [] : ['Delete invoice'])];
+    const choices = ['Print invoice', 'Share as PDF', ...(invoice.unsaved || invoice.status === 'ewb_generated' || einvoiceLocks(invoice) ? [] : ['Delete invoice'])];
     const result = await dialog.prompt({ title: purchase ? 'Purchase actions' : 'Invoice actions', choices, confirmLabel: 'Continue' });
     if (!result) return;
     try {
@@ -593,18 +663,36 @@ export default function InvoiceEditorScreen() {
       <ScreenHeader
         title={viewOnly ? invoice.invoiceNumber || (purchase ? 'Purchase' : 'Invoice') : purchase ? 'Purchase preview' : 'Invoice preview'}
         subtitle={viewOnly ? `${sideOf(invoice, partySide).name || `No ${partyWord}`} · ${invoiceEwbMeta(invoice).label}` : 'Check everything before saving'}
-        onBack={() => { setPreviewing(false); if (viewOnly) router.back(); }}
-        right={<Button title="Edit" icon="edit-2" variant="outline" size="sm" onPress={() => { setViewOnly(false); setPreviewing(false); }} testID="preview-edit" />} />
+        onBack={() => { setPreviewing(false); if (viewOnly || irnLocked) router.back(); }}
+        right={irnLocked ? undefined : <Button title="Edit" icon="edit-2" variant="outline" size="sm" onPress={() => { setViewOnly(false); setPreviewing(false); }} testID="preview-edit" />} />
       <ScrollView contentContainerStyle={[styles.body, { paddingBottom: 24 }]}>
         {!purchase && !store.business?.signature ? (
           <Notice title="Add your signature once" body="It prints above “Authorised signatory” on every invoice, so you never sign each one." action="Add signature" onAction={() => router.push('/signature')} />
         ) : null}
+        {!invoice.unsaved && einvoiceApplies(invoice, store.business) && !einvoiceNow ? (
+          <Notice tone="warning" title="E-invoice not generated yet" body="Generate the IRN and QR code for this B2B invoice." action="Generate e-invoice" onAction={() => router.push({ pathname: '/einvoice/[invoiceId]', params: { invoiceId: invoice.id } })} />
+        ) : null}
+        {einvoiceNow ? (
+          <Notice
+            tone={einvoiceNow.cancelledAt ? 'danger' : einvoiceNow.testMode ? 'warning' : 'success'}
+            title={einvoiceNow.cancelledAt ? 'E-invoice cancelled' : einvoiceNow.testMode ? 'Test e-invoice (not filed)' : 'E-invoice generated'}
+            body={einvoiceNow.cancelledAt
+              ? `Invoice number ${invoice.invoiceNumber} cannot get another e-invoice. To bill again, edit the invoice and give it a new number.`
+              : einvoiceNow.testMode
+                ? 'A sample IRN from test mode. The invoice can still be edited.'
+                : `Ack No. ${einvoiceNow.ackNo || '—'} · the invoice is fixed now and cannot be edited or deleted. Cancel within 24 hours from View e-invoice.`}
+            action="View e-invoice"
+            onAction={() => router.push({ pathname: '/einvoice/[invoiceId]', params: { invoiceId: invoice.id } })}
+          />
+        ) : null}
         <InvoicePreview invoice={withInvoiceStyle(invoice, store.business)} signature={signature} />
       </ScrollView>
       <View style={[styles.sticky, { backgroundColor: colors.card, borderColor: colors.border, paddingBottom: (Platform.OS === 'web' ? 12 : insets.bottom) + 10 }]}>
-        {purchase ? null : <Button title="Generate EWB" icon="truck" variant={viewOnly ? 'primary' : 'outline'} onPress={() => void continueToReview()} style={{ flex: 1 }} testID="continue-to-ewb" />}
-        {viewOnly ? null : <Button title={purchase ? 'Save purchase' : 'Save invoice'} icon="check" onPress={() => void finishInvoice()} style={{ flex: 1 }} testID="save-invoice" />}
-        {viewOnly && invoice.status !== 'ewb_generated' ? <Button title="Delete" icon="trash-2" variant="danger" onPress={() => void deleteInvoice(invoice, () => { discarded.current = true; }).then((done) => { if (done) { setPreviewing(false); router.back(); } })} style={{ flex: 0.7 }} testID="preview-delete" /> : null}
+        {purchase ? null : isProforma(invoice)
+          ? (viewOnly ? <Button title="Convert to invoice" icon="repeat" onPress={() => void convertProforma()} style={{ flex: 1 }} testID="convert-proforma" /> : null)
+          : <Button title="Generate EWB" icon="truck" variant={viewOnly ? 'primary' : 'outline'} onPress={() => void continueToReview()} style={{ flex: 1 }} testID="continue-to-ewb" />}
+        {viewOnly || irnLocked ? null : <Button title={purchase ? 'Save purchase' : 'Save invoice'} icon="check" onPress={() => void finishInvoice()} style={{ flex: 1 }} testID="save-invoice" />}
+        {viewOnly && invoice.status !== 'ewb_generated' && !irnLocked ? <Button title="Delete" icon="trash-2" variant="danger" onPress={() => void deleteInvoice(invoice, () => { discarded.current = true; }).then((done) => { if (done) { setPreviewing(false); router.back(); } })} style={{ flex: 0.7 }} testID="preview-delete" /> : null}
       </View>
     </View>
   );
@@ -616,6 +704,9 @@ export default function InvoiceEditorScreen() {
         <KeyboardAwareScrollViewCompat contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 30 }]}>
           <ProgressSteps steps={['Invoice', 'Review EWB', 'Generated']} current={2} />
           <Notice tone="success" title={`E-way bill ${invoice.ewbNumber} is generated`} body="Generated bills keep the invoice exactly as submitted." action="Open e-way bill" onAction={() => router.push(`/ewb/${invoice.ewbId}`)} />
+          {einvoiceApplies(invoice, store.business) && !irnLocked ? (
+            <Notice tone="warning" title="E-invoice not generated yet" body="Generate the IRN and QR code for this B2B invoice." action="Generate e-invoice" onAction={() => router.push({ pathname: '/einvoice/[invoiceId]', params: { invoiceId: invoice.id } })} />
+          ) : null}
           <InvoicePreview invoice={withInvoiceStyle(invoice, store.business)} signature={store.business?.signature} />
           <Button title="Share invoice PDF" icon="share" onPress={() => void shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), store.business?.signature), invoicePdfLabel(invoice)).catch((error: Error) => dialog.toast(error.message, 'danger'))} />
         </KeyboardAwareScrollViewCompat>
@@ -624,7 +715,8 @@ export default function InvoiceEditorScreen() {
   }
 
   // Opened from the invoice list: only the preview; Edit (or a problem to fix) switches to the form.
-  if (viewOnly && previewing) return previewPage;
+  // With an e-invoice only the preview, unless Generate EWB asked for transport details.
+  if ((viewOnly && previewing) || (irnLocked && !ewbAttempted)) return previewPage;
 
   const fromPdf = (field: string) => (invoice.extraction && !invoice.extraction.confirmed ? invoice.extraction.fields[field] : undefined);
   const toggle = (side: Side) => () => setOpen((c) => ({ ...c, [side]: !c[side] }));
@@ -703,6 +795,33 @@ export default function InvoiceEditorScreen() {
     );
   };
 
+  // Credit / debit note: the invoice (purchase: the bill) it is issued against. Picking one fills its number,
+  // date and party; all of them stay editable, for a note against an invoice that is not in the app.
+  const isNote = /^(credit|debit) note$/i.test((invoice.documentType || '').trim());
+  const ownGstin = (purchase ? invoice.buyerGstin : invoice.sellerGstin).trim().toUpperCase();
+  const ownOf = (other: Invoice) => (purchase ? other.buyerGstin : other.sellerGstin).trim().toUpperCase();
+  const noteSources = isNote
+    ? store.invoices
+      .filter((other) => other.id !== invoice.id && !other.unsaved && other.status !== 'draft' && isPurchase(other) === purchase
+        && !/note|challan|proforma/i.test(other.documentType || '') && (!ownGstin || !ownOf(other) || ownOf(other) === ownGstin))
+      .sort((a, b) => b.invoiceDate.localeCompare(a.invoiceDate) || b.invoiceNumber.localeCompare(a.invoiceNumber))
+      .slice(0, 300)
+    : [];
+  const pickNoteSource = (id: string) => {
+    const source = noteSources.find((other) => other.id === id);
+    if (!source) return;
+    patch({
+      refInvoiceId: source.id,
+      refInvoiceNumber: source.invoiceNumber,
+      refInvoiceDate: source.invoiceDate,
+      ...(purchase
+        ? { sellerName: source.sellerName, sellerGstin: source.sellerGstin, sellerAddress: source.sellerAddress, sellerState: source.sellerState, sellerPincode: source.sellerPincode }
+        : { buyerName: source.buyerName, buyerGstin: source.buyerGstin, buyerAddress: source.buyerAddress, buyerState: source.buyerState, buyerPincode: source.buyerPincode }),
+    });
+    // The note's place of supply is the original invoice's (applied after the party, which may reset it).
+    if (!purchase && source.placeOfSupply) patch({ placeOfSupply: source.placeOfSupply });
+  };
+
   const sections: Record<Section, ReactNode> = {
     // You are the seller on a sale and the buyer on a purchase; the party is the other side.
     seller: purchase ? partyBlock('seller') : ownBlock('seller'),
@@ -721,6 +840,17 @@ export default function InvoiceEditorScreen() {
             {invoice.challanType && ['For own use', 'Exhibition or fairs', 'Line sales', 'Recipient not known'].includes(invoice.challanType) ? <TextBlock size={12} color={colors.mutedForeground}>The goods stay yours: the e-way bill goes to your own GSTIN. Put the place they go to under Ship to.</TextBlock> : null}
           </>
         ) : null}
+        {isNote ? (
+          <View style={{ gap: 10 }}>
+            <SelectField label={purchase ? 'Against bill' : 'Against invoice'} value={invoice.refInvoiceId ?? ''} placeholder={noteSources.length ? (purchase ? 'Choose the bill' : 'Choose the invoice') : (purchase ? 'No saved bills yet' : 'No saved invoices yet')} title={purchase ? 'Against bill' : 'Against invoice'} options={noteSources.map((other) => ({ value: other.id, label: `${other.invoiceNumber || 'No number'} · ${purchase ? other.sellerName : other.buyerName}`, detail: `${formatDate(other.invoiceDate)} · ${formatInr(invoiceTotals(other).total)}` }))} onSelect={pickNoteSource} testID="note-against" />
+            <View style={styles.row}>
+              <View style={{ flex: 1.2 }}><Field label={purchase ? 'Original bill no.' : 'Original invoice no.'} value={invoice.refInvoiceNumber ?? ''} onChangeText={(value) => patch({ refInvoiceNumber: value.replace(/\s/g, ''), refInvoiceId: undefined })} placeholder="e.g. INV-12" testID="note-ref-number" /></View>
+              <View style={{ flex: 1 }}><DateField label="Original date" value={invoice.refInvoiceDate ?? ''} onChange={(refInvoiceDate) => patch({ refInvoiceDate })} testID="note-ref-date" /></View>
+            </View>
+            <TextBlock size={12} color={colors.mutedForeground}>{purchase ? 'Pick the bill to fill its number, date and supplier, or type them yourself.' : 'Pick the invoice to fill its number, date and party, or type them yourself.'}</TextBlock>
+          </View>
+        ) : null}
+        {!purchase && invoice.documentType === 'Proforma invoice' ? <TextBlock size={12} color={colors.mutedForeground}>A proforma invoice is only a quote: it is not counted in sales, party balances or reports, and the e-way bill portal has no e-way bill for it. When you bill it, change the document type to Tax invoice: it takes the next invoice number.</TextBlock> : null}
         {!purchase && ['Credit note', 'Debit note'].includes(invoice.documentType) ? <TextBlock size={12} color={colors.mutedForeground}>The e-way bill portal has no e-way bill for a {invoice.documentType.toLowerCase()}. For goods you send, use a tax invoice, bill of supply or delivery challan.</TextBlock> : null}
         <SelectField label="Place of supply" value={invoice.placeOfSupply} placeholder="Usually the buyer's state" options={stateOptions} onSelect={set('placeOfSupply')} />
         <View style={{ gap: 7 }}>
@@ -815,6 +945,7 @@ export default function InvoiceEditorScreen() {
       {header}
       <KeyboardAwareScrollViewCompat style={{ flex: 1 }} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" bottomOffset={110}>
         {purchase ? null : <ProgressSteps steps={['Invoice', 'Review EWB', 'Generated']} current={0} />}
+        {irnLocked ? <Notice tone="warning" title="This invoice has an e-invoice" body="Change only the transport details for the e-way bill. Other changes would not match the IRN." /> : null}
         {invoice.extraction && !invoice.extraction.confirmed ? (
           <Notice tone="warning" title="Check the values read from your PDF" body={`From ${invoice.sourceFileName ?? 'your PDF'}. Fields tagged “Please check” or “Uncertain” need a careful look — nothing is used until you review it.`} />
         ) : null}
@@ -875,7 +1006,7 @@ export default function InvoiceEditorScreen() {
         onClose={() => setPicker(null)}
         title="Choose transporter"
         emptyText="No transporters saved yet."
-        footer={<Button title="Add new transporter" icon="plus" variant="outline" onPress={() => { setPicker(null); setTransporterError({}); setTimeout(() => setNewTransporter({ name: '', transporterId: '', phone: '', vehicleNumber: '' }), 250); }} testID="new-transporter" />}
+        footer={<Button title="Add new transporter" icon="plus" variant="outline" onPress={() => { setPicker(null); setTransporterError({}); setTimeout(() => setNewTransporter({ name: '', transporterId: '', phone: '' }), 250); }} testID="new-transporter" />}
         options={store.transporters.map((item) => ({ value: item.id, label: item.name, detail: [item.transporterId, item.vehicleNumber].filter(Boolean).join(' · ') || 'No ID saved' }))}
         onSelect={(transporterId) => {
           const item = store.transporters.find((candidate) => candidate.id === transporterId);
@@ -891,10 +1022,9 @@ export default function InvoiceEditorScreen() {
       >
         {newTransporter ? (
           <View style={{ paddingHorizontal: 18, gap: 12 }}>
+            <Field label="Transporter ID / GSTIN" required value={newTransporter.transporterId} onChangeText={(value) => { const transporterId = value.toUpperCase().replace(/\s/g, ''); setNewTransporter((current) => (current ? { ...current, transporterId } : current)); void fillTransporter(transporterId); }} error={transporterError.transporterId} autoCapitalize="characters" maxLength={15} placeholder="GSTIN or TRANSIN, 15 characters" hint={transporterLookup.looking ? 'Getting the name from the GST portal…' : 'Type it first: the name fills in by itself.'} testID="transporter-id" />
             <Field label="Transporter name" required value={newTransporter.name} onChangeText={(name) => setNewTransporter({ ...newTransporter, name })} error={transporterError.name} autoCapitalize="words" testID="transporter-name" />
-            <Field label="Transporter ID / GSTIN" required value={newTransporter.transporterId} onChangeText={(value) => setNewTransporter({ ...newTransporter, transporterId: value.toUpperCase().replace(/\s/g, '') })} error={transporterError.transporterId} autoCapitalize="characters" maxLength={15} placeholder="15-character ID" testID="transporter-id" />
             <Field label="Phone number" value={newTransporter.phone} onChangeText={(phone) => setNewTransporter({ ...newTransporter, phone })} error={transporterError.phone} keyboardType="phone-pad" maxLength={14} placeholder="Optional" />
-            <Field label="Usual vehicle number" value={newTransporter.vehicleNumber} onChangeText={(value) => setNewTransporter({ ...newTransporter, vehicleNumber: value.toUpperCase().replace(/[\s-]/g, '') })} error={transporterError.vehicleNumber} autoCapitalize="characters" maxLength={12} placeholder="Optional" />
           </View>
         ) : null}
       </Sheet>

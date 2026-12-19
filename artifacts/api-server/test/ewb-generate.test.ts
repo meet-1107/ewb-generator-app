@@ -131,7 +131,7 @@ function invoice(invoiceId: string, invoiceNumber: string, taxablePaise = 25_000
 
 async function readyWorkspace() {
   const ws = workspace();
-  const saved = await ws.call("PUT", "/ewb-credentials", { gstin: SELLER, username: "api_user", password: "secret" });
+  const saved = await ws.call("PUT", "/ewb-credentials", { gstin: SELLER, username: "SHOP2020_API_ABC", password: "secret" });
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
   return ws;
 }

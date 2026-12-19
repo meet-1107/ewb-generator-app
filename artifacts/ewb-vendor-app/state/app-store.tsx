@@ -292,17 +292,22 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           const incoming = result.changes[key] ?? [];
           if (!incoming.length) return;
           const list = [...(next[key] as unknown as T[])];
+          let changed = false;
           for (const record of incoming) {
             // Deleted on this phone and not yet sent: the server's copy must not bring it back.
             if (pending[key]?.[record.id]) continue;
             const index = list.findIndex((item) => item.id === record.id);
             if (record.deleted) {
-              if (index >= 0 && list[index]!.updatedAt <= record.updatedAt) list.splice(index, 1);
+              if (index >= 0 && list[index]!.updatedAt <= record.updatedAt) { list.splice(index, 1); changed = true; }
             } else if (record.data && (index < 0 || list[index]!.updatedAt < record.updatedAt)) {
               if (index >= 0) list[index] = map(record.data);
               else list.push(map(record.data));
+              changed = true;
             }
           }
+          // The server also sends back what this phone just sent: with nothing newer the list stays
+          // the same object, so screens do not recompute their totals and lists after every sync.
+          if (!changed) return;
           next = { ...next, [key]: list.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')) };
         };
         merge<Invoice>('invoices', (raw) => migrateInvoice(raw as Invoice));
@@ -339,7 +344,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       update((state) => {
         // A partial list holds only the changed bills: merge them in by id.
         const ewbs = result.full === false
-          ? [...new Map([...state.ewbs, ...result.ewbs].map((ewb) => [ewb.id, ewb])).values()].sort((a, b) => b.generatedAt.localeCompare(a.generatedAt))
+          ? !result.ewbs.length ? state.ewbs : [...new Map([...state.ewbs, ...result.ewbs].map((ewb) => [ewb.id, ewb])).values()].sort((a, b) => b.generatedAt.localeCompare(a.generatedAt))
           : result.ewbs;
         return { ...state, ewbs, ewbsFetchedAt: new Date().toISOString(), ewbsSince: result.serverTime ?? null, invoices: linkInvoices(state.invoices, ewbs) };
       });
@@ -407,10 +412,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     void refreshEwbs().catch(() => undefined);
     void syncNow();
     let backgroundAt = 0;
+    let refreshedAt = Date.now();
     const subscriptionHandle = AppState.addEventListener('change', (state) => {
       if (state === 'background') backgroundAt = Date.now();
       if (state === 'active') {
         if (backgroundAt && Date.now() - backgroundAt >= OPEN_GAP_MS) countOpen();
+        // Back from the share sheet, print dialog or a payment page a moment later: no new
+        // refresh each time (local edits still sync on their own, a few seconds after the change).
+        if (Date.now() - refreshedAt < 30_000) return;
+        refreshedAt = Date.now();
         void refreshEwbs().catch(() => undefined);
         void syncNow();
       }

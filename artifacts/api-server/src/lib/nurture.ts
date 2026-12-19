@@ -467,8 +467,11 @@ export async function onBalanceChange(workspaceId: string, before: number | null
   return result;
 }
 
-/** Login-check outcomes that mean the portal refused the login itself (routes/ewb.ts, lib/login-checks.ts). */
-const REFUSED_OUTCOMES = new Set(["refused", "refused_again_skipped"]);
+/**
+ * Login-check outcomes that mean the login cannot work: the portal refused it, or (blocked_input) the
+ * username can never be an API user, so it was not even sent (routes/ewb.ts, lib/login-checks.ts).
+ */
+const REFUSED_OUTCOMES = new Set(["refused", "refused_again_skipped", "blocked_input"]);
 
 type AccountCore = Pick<Workspace, "ewbCredentials" | "loginAttempts" | "welcomeGstin" | "deletionRequest"> & { wallet?: { ledger?: { kind?: string }[] } };
 
@@ -512,7 +515,7 @@ async function creditsStillOffered(workspaceId: string, core: AccountCore, gstin
  */
 export async function onLoginRefused(workspaceId: string, beforeData: unknown, afterData: unknown, now = Date.now()): Promise<SendResult | null> {
   // Cheap test first: this runs on every account write.
-  if (typeof afterData !== "string" || !afterData.includes('"refused')) return null;
+  if (typeof afterData !== "string" || !(afterData.includes('"refused') || afterData.includes('"blocked_input'))) return null;
   if (workspaceId.startsWith("sbx_")) return null;
   const after = parseCore(afterData);
   if (!after || after.deletionRequest) return null;

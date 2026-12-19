@@ -59,7 +59,7 @@ Chartered Information Systems Private Limited.
 ## 8. Step 5 (आगे) — API password
 
 अब एक नया password बनाइए — ज़्यादा से ज़्यादा 15 अक्षर।
-सिर्फ़ अक्षर और नंबर रखिए। at the rate, hash, dollar जैसे special characters मत डालिए — इनसे login अक्सर reject हो जाता है।
+इसे लिख लीजिए: E-Way Easy में बिल्कुल वैसा ही डालना है — capital और small letters भी वैसे ही।
 
 यही password दोनों password boxes में डालिए, और कागज़ पर लिख लीजिए। [रुकें]
 
@@ -82,7 +82,7 @@ E-Way Easy portal से आपका login check करेगा। पहल�
 
 एक — normal portal login, GSTIN, mobile number या e-mail मत डालिए। ये API username नहीं हैं।
 दो — username के बीच में "अंडरस्कोर ए-पी-आई अंडरस्कोर" ज़रूर होना चाहिए।
-तीन — password में special characters मत रखिए।
+तीन — password बिल्कुल वैसा ही डालिए जैसा portal पर बनाया था।
 
 Portal हर 15 मिनट में सिर्फ़ 3 बार login check करने देता है। इसलिए डालने से पहले, कागज़ से एक बार मिला लीजिए। [रुकें]
 

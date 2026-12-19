@@ -141,8 +141,11 @@ export const inPeriod = (date: string, range: { from: string; to: string }) => d
 /** A party is the same business by GSTIN, else by name. */
 export const partyKey = (name?: string, gstin?: string) => (gstin?.trim() ? gstin.trim().toUpperCase() : `name:${(name ?? '').trim().toLowerCase()}`);
 
-/** Credit note: money back to the buyer (sales) or from the seller (purchase); delivery challans are not sales. */
-const SIGN: Record<string, number> = { 'credit note': -1, 'debit note': 1, 'delivery challan': 0 };
+/**
+ * Credit note: money back to the buyer (sales) or from the seller (purchase). Delivery challans and
+ * proforma invoices (a quote before the sale) are not sales: they count for nothing.
+ */
+const SIGN: Record<string, number> = { 'credit note': -1, 'debit note': 1, 'delivery challan': 0, 'proforma invoice': 0 };
 
 /**
  * How a document counts in money: +1 (invoice, debit note), -1 (credit note), 0 (delivery

@@ -26,6 +26,8 @@ const COST_ROWS: { action: WalletAction; label: string }[] = [
   { action: 'consolidate', label: 'Consolidated e-way bill' },
   { action: 'cancel', label: 'Cancel an e-way bill' },
   { action: 'extend', label: 'Extend validity' },
+  { action: 'einvoice', label: 'Generate an e-invoice (IRN)' },
+  { action: 'einvoice_cancel', label: 'Cancel an e-invoice' },
 ];
 
 export default function WalletScreen() {
@@ -85,7 +87,7 @@ export default function WalletScreen() {
   const paid = (credits: number, balance: number | undefined) => {
     store.setWalletBalance(balance);
     void store.refreshWallet();
-    router.replace({ pathname: '/(tabs)', params: { credited: String(credits) } });
+    router.dismissTo({ pathname: '/(tabs)', params: { credited: String(credits) } });
   };
 
   /** Waits for Razorpay to report the payment (the webhook may also credit it first). */
@@ -300,7 +302,7 @@ export default function WalletScreen() {
 
         <SectionTitle title="What each action costs" />
         <Card>
-          {COST_ROWS.map((row, index) => (
+          {COST_ROWS.filter((row) => !row.action.startsWith('einvoice') || wallet?.costs[row.action] !== undefined).map((row, index) => (
             <React.Fragment key={row.action}>
               {index ? <Divider /> : null}
               <KeyValue label={row.label} value={wallet ? (wallet.costs[row.action] ? `${wallet.costs[row.action]} credits` : 'Free') : '—'} strong />

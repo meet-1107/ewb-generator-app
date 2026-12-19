@@ -167,20 +167,18 @@ export function collectAttempts(data: BiData, logs: LogRecord[]): AttemptRow[] {
 export const REFUSAL_REASONS = {
   no_api: "Username has no _API_",
   username_is_gstin: "Username is the GSTIN",
-  special_chars: "Password has special characters",
   email_like: "Username looks like an e-mail",
   unknown_108: "Unknown (portal code 108 only)",
 } as const;
 export type RefusalReason = keyof typeof REFUSAL_REASONS;
-const isRefused = (outcome: string) => outcome === "refused" || outcome === "refused_again_skipped";
+const isRefused = (outcome: string) => outcome === "refused" || outcome === "refused_again_skipped" || outcome === "blocked_input";
 
 /** Why a refused login was probably refused: the same rules as the hints shown to the user (lib/login-checks.ts loginHints). */
-export function refusalReasons(attempt: Pick<AttemptRow, "gstin" | "username" | "special">): RefusalReason[] {
+export function refusalReasons(attempt: Pick<AttemptRow, "gstin" | "username">): RefusalReason[] {
   const reasons: RefusalReason[] = [];
   const username = attempt.username.trim();
   if (!/_API_/i.test(username)) reasons.push("no_api");
   if (/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/i.test(username) && username.toUpperCase() === attempt.gstin.toUpperCase()) reasons.push("username_is_gstin");
-  if (attempt.special) reasons.push("special_chars");
   if (/@[a-z0-9-]+\.[a-z]{2,}$/i.test(username)) reasons.push("email_like");
   return reasons.length ? reasons : ["unknown_108"];
 }

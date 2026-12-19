@@ -14,6 +14,7 @@ import {
   invoiceTotals,
   isPurchase,
   lineTax,
+  noteAgainstText,
   signatureHtml,
   type Signature,
   templates,
@@ -23,6 +24,7 @@ import {
 } from '@/lib/domain';
 import { code128Svg } from '@/lib/code128';
 import { ewbSheet, nicDate, nicDateTime, qrPath } from '@/lib/ewb-sheet';
+import { currentEinvoice, einvoiceQrUri, formatAckDate } from '@/lib/einvoice';
 import type { CewbRecord } from '@/lib/api';
 
 const esc = (value: string | number | undefined) =>
@@ -54,6 +56,39 @@ const baseCss = (accent: string, compact: boolean) => `
 function numberLabel(invoice: Invoice) {
   const type = (invoice.documentType || '').toLowerCase();
   return type.includes('challan') ? 'Challan No.' : type.includes('note') ? 'Note No.' : isPurchase(invoice) ? 'Bill No.' : 'Invoice No.';
+}
+
+/** Credit / debit note: the invoice (purchase: the bill) it is issued against, under the note's own number. */
+function noteAgainst(invoice: Invoice) {
+  const text = noteAgainstText(invoice);
+  // Its own line under the header, so a long reference never squeezes the seller's name.
+  return text ? `<div style="margin:-6px 0 12px;padding:6px 10px;border-radius:6px;background:#f1f2ec;font-size:11px;font-weight:600">${esc(text)}</div>` : '';
+}
+
+/** The e-invoice: IRN, Ack No. and date beside its signed QR code, under the header of every copy. */
+function einvoiceBlock(invoice: Invoice) {
+  const einvoice = currentEinvoice(invoice);
+  // A cancelled IRN is not printed: the invoice no longer stands on it.
+  if (!einvoice?.irn || einvoice.cancelledAt) return '';
+  const uri = einvoiceQrUri(einvoice.qrImage);
+  // About 3 cm: the signed QR holds a long text, so it needs the room to scan from paper.
+  let qr = uri ? `<img src="${esc(uri)}" alt="E-invoice QR" style="width:116px;height:116px;display:block" />` : '';
+  if (!qr && einvoice.signedQr) {
+    try {
+      const path = qrPath(einvoice.signedQr, 'L');
+      qr = `<svg width="116" height="116" viewBox="-2 -2 ${path.size + 4} ${path.size + 4}" shape-rendering="crispEdges"><rect x="-2" y="-2" width="${path.size + 4}" height="${path.size + 4}" fill="#fff"/><path d="${path.d}" fill="#000"/></svg>`;
+    } catch {
+      qr = '';
+    }
+  }
+  return `<div style="display:flex;gap:12px;align-items:center;margin:-4px 0 12px;padding:8px 10px;border:1px solid #d9ddd5;border-radius:6px;font-size:10px">
+    ${qr ? `<div style="flex-shrink:0">${qr}</div>` : ''}
+    <div style="flex:1;min-width:0">
+      <div style="font-weight:700;font-size:11px;margin-bottom:3px">E-INVOICE${einvoice.testMode ? ' (TEST, NOT FILED)' : ''}</div>
+      <div><span class="muted">IRN:</span> <span style="word-break:break-all;font-family:monospace">${esc(einvoice.irn)}</span></div>
+      <div><span class="muted">Ack No.:</span> <strong>${esc(einvoice.ackNo)}</strong> · <span class="muted">Ack date:</span> ${esc(formatAckDate(einvoice.ackDate))}</div>
+      ${einvoice.ewbNumber ? `<div><span class="muted">E-way bill:</span> <strong>${esc(einvoice.ewbNumber)}</strong></div>` : ''}
+    </div></div>`;
 }
 
 /** `signature`: the business's saved signature, printed above "Authorised signatory". */
@@ -121,6 +156,8 @@ export function invoiceHtml(invoice: Invoice, signature?: Signature) {
     <div style="text-align:right;flex-shrink:0"><div class="copy-label">${label}</div><span class="badge">${esc(invoice.documentType.toUpperCase())}</span>
     <div style="margin-top:8px;font-size:14px"><span class="muted" style="font-size:10px">${numberLabel(invoice)} </span><strong>${esc(invoice.invoiceNumber || 'Draft')}</strong></div>
     <div class="muted">${formatDate(invoice.invoiceDate)}</div></div></div>
+  ${noteAgainst(invoice)}
+  ${einvoiceBlock(invoice)}
   ${template.id === 'dispatch' ? transport : ''}
   <div class="row" style="margin-top:${template.id === 'dispatch' ? 12 : 0}px">
     ${party(service ? 'Client' : 'Bill to', invoice.buyerName, invoice.buyerGstin, invoice.buyerAddress, invoice.buyerState, invoice.buyerPincode)}

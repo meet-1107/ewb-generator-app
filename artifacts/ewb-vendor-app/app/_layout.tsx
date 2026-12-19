@@ -79,6 +79,8 @@ function RootLayoutNav() {
         <Stack.Screen name="ewb/[id]" />
         <Stack.Screen name="ewb/consolidate" />
         <Stack.Screen name="ewb/bulk" />
+        <Stack.Screen name="einvoice/[invoiceId]" />
+        <Stack.Screen name="einvoice-guide" />
         <Stack.Screen name="account" />
         <Stack.Screen name="bank-details" />
         <Stack.Screen name="bank-entry" />

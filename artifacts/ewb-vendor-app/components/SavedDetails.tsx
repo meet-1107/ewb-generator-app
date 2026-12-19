@@ -3,12 +3,13 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Button, Card, Divider, EmptyState, Field, IconButton, ListRow, LoadMore, MoneyField, ScreenHeader, SearchBar, SelectField, Sheet, StatusPill, TextBlock } from '@/components/AppUI';
+import { Button, Card, Divider, EmptyState, Field, IconButton, ListRow, LoadMore, MoneyField, ScreenHeader, SearchBar, Segmented, SelectField, Sheet, StatusPill, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { useColors } from '@/hooks/useColors';
 import { useGstinVerify } from '@/hooks/useGstinVerify';
+import { useTransporterLookup } from '@/hooks/useTransporterLookup';
 import { nearEnd, useLoadMore } from '@/hooks/useLoadMore';
-import { businessNameOf, formatInr, partyGstinLine, partyOwnerName, GST_RATES, gstinProblem, STATES, stateForGstin, transporterIdProblem, UNIT_OPTIONS, toUqc, VEHICLE_PATTERN, type Party, type Product, type Transporter } from '@/lib/domain';
+import { businessNameOf, formatInr, isServiceProduct, partyRoles, partyGstinLine, partyOwnerName, GST_RATES, gstinProblem, STATES, stateForGstin, transporterIdProblem, UNIT_OPTIONS, toUqc, VEHICLE_PATTERN, type Party, type Product, type Transporter } from '@/lib/domain';
 import { useAppStore } from '@/state/app-store';
 import { AccountButton } from '@/components/Brand';
 
@@ -20,6 +21,17 @@ const META: Record<Kind, { title: string; singular: string; icon: 'users' | 'pac
   transporters: { title: 'Transporters', singular: 'transporter', icon: 'truck', empty: 'Save transporters and their usual vehicle to speed up e-way bills.' },
 };
 const stateOptions = STATES.map((state) => ({ value: state.name, label: state.name }));
+/** Two lists on one screen: customers and suppliers, products and services. */
+const TABS: Partial<Record<Kind, { label: string; singular: string; empty: string }[]>> = {
+  parties: [
+    { label: 'Customers', singular: 'customer', empty: 'Customers are saved when you save a sales invoice, or add one here.' },
+    { label: 'Suppliers', singular: 'supplier', empty: 'Suppliers are saved when you save a purchase bill, or add one here.' },
+  ],
+  products: [
+    { label: 'Products', singular: 'product', empty: 'Save products with HSN, unit and GST rate to fill invoice lines in one tap.' },
+    { label: 'Services', singular: 'service', empty: 'Save services with their SAC code and GST rate to fill invoice lines in one tap.' },
+  ],
+};
 
 type Draft = Record<string, unknown>;
 
@@ -32,9 +44,22 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
   const dialog = useDialog();
   const [query, setQuery] = useState('');
   const list = useLoadMore(20);
+  const tabs = TABS[kind];
+  const [side, setSide] = useState(0);
+  const label = tabs?.[side]?.label ?? meta.title;
+  const singular = tabs?.[side]?.singular ?? meta.singular;
+  const icon = kind === 'products' && side ? 'briefcase' : meta.icon;
   const [draft, setDraft] = useState<Draft | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const { verify, verifying } = useGstinVerify();
+  const transporterLookup = useTransporterLookup();
+  /** A transporter's ID is typed first: its name (and phone) fill in when known or found. */
+  const fillTransporter = async (transporterId: string) => {
+    const found = await transporterLookup.lookup(transporterId);
+    if (!found) return;
+    setDraft((current) => (current && current.transporterId === transporterId ? { ...current, name: found.name || current.name, phone: String(current.phone ?? '') || found.phone || '' } : current));
+    setErrors((current) => ({ ...current, name: '' }));
+  };
   const canVerify = store.config?.gstinVerification !== false;
 
   const verifyParty = async () => {
@@ -63,14 +88,25 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
   }, [draftGstin, canVerify]);
 
   const items = (kind === 'parties' ? store.parties : kind === 'products' ? store.products : store.transporters) as (Party | Product | Transporter)[];
+  // Customers are on your sales and suppliers on your purchases (a party on both is in both); services have a SAC code.
+  const inSide = useMemo(() => {
+    const roleOf = kind === 'parties' ? partyRoles(store.invoices) : null;
+    return (item: Party | Product | Transporter, which: number) => (roleOf ? (which ? roleOf(item as Party).supplier : roleOf(item as Party).customer)
+      : kind === 'products' ? isServiceProduct(item as Product) === (which === 1) : true);
+  }, [kind, store.invoices]);
+  const counts = useMemo(() => (tabs ?? []).map((_, which) => items.filter((item) => inSide(item, which)).length), [tabs, items, inSide]);
   const filtered = useMemo(() => {
     const clean = query.trim().toLowerCase();
-    return [...items].sort((a, b) => a.name.localeCompare(b.name)).filter((item) => !clean || JSON.stringify(item).toLowerCase().includes(clean));
-  }, [items, query]);
+    return [...items].sort((a, b) => a.name.localeCompare(b.name)).filter((item) => inSide(item, side) && (!clean || JSON.stringify(item).toLowerCase().includes(clean)));
+  }, [items, query, inSide, side]);
 
   const blank = (): Draft => (kind === 'parties'
-    ? { name: '', gstin: '', address: '', state: '', pincode: '', phone: '' }
-    : kind === 'products' ? { name: '', hsn: '', unit: 'NOS', taxRate: 18, unitPricePaise: 0 } : { name: '', transporterId: '', phone: '', vehicleNumber: '' });
+    ? { name: '', gstin: '', address: '', state: '', pincode: '', phone: '', role: side ? 'supplier' : 'customer' }
+    : kind === 'products' ? { name: '', hsn: '', unit: side ? 'OTH' : 'NOS', taxRate: 18, unitPricePaise: 0, kind: side ? 'service' : 'goods' } : { name: '', transporterId: '', phone: '' });
+  // What the open sheet holds: a customer or supplier (an older party without a role: the open tab), a product or service.
+  const draftService = kind === 'products' && Boolean(draft) && isServiceProduct({ hsn: String(draft?.hsn ?? ''), kind: draft?.kind as Product['kind'] });
+  const draftWord = kind === 'products' ? (draftService ? 'service' : 'product')
+    : kind === 'parties' ? (draft?.role === 'supplier' || (!draft?.role && side) ? 'supplier' : 'customer') : meta.singular;
 
   const save = async () => {
     if (!draft) return;
@@ -86,7 +122,6 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
       const idProblem = transporterIdProblem(String(draft.transporterId ?? ''));
       if (idProblem) next.transporterId = idProblem;
       if (draft.phone && !/^[6-9]\d{9}$/.test(String(draft.phone).replace(/\D/g, '').slice(-10))) next.phone = 'Enter a 10-digit mobile number.';
-      if (draft.vehicleNumber && !VEHICLE_PATTERN.test(String(draft.vehicleNumber))) next.vehicleNumber = 'Format looks wrong (e.g. MH12AB1234).';
     }
     setErrors(next);
     if (Object.keys(next).length) return;
@@ -94,7 +129,7 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
     if (kind === 'parties') await store.saveParty(clean as unknown as Party);
     else if (kind === 'products') await store.saveProduct(clean as unknown as Product);
     else await store.saveTransporter(clean as unknown as Transporter);
-    dialog.toast(`${meta.singular[0]!.toUpperCase()}${meta.singular.slice(1)} saved`, 'success');
+    dialog.toast(`${draftWord[0]!.toUpperCase()}${draftWord.slice(1)} saved`, 'success');
     setDraft(null);
   };
 
@@ -116,47 +151,50 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <ScreenHeader back={!tab} title={meta.title} subtitle={`${items.length} saved · synced to your account`} right={tab ? <AccountButton /> : undefined} />
       <KeyboardAwareScrollViewCompat contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + (tab ? 180 : 100) }]} keyboardShouldPersistTaps="handled" onScroll={(event) => { if (nearEnd(event.nativeEvent)) list.more(filtered.length); }} scrollEventThrottle={120}>
-        {items.length > 5 ? <SearchBar value={query} onChangeText={(value) => { setQuery(value); list.reset(); }} placeholder={`Search ${meta.title.toLowerCase()}`} /> : null}
+        {tabs ? <Segmented options={tabs.map((tab, which) => ({ value: String(which), label: `${tab.label} · ${counts[which]}` }))} value={String(side)} onChange={(value) => { setSide(Number(value)); setQuery(''); list.reset(); }} /> : null}
+        {items.length > 5 ? <SearchBar value={query} onChangeText={(value) => { setQuery(value); list.reset(); }} placeholder={`Search ${label.toLowerCase()}`} /> : null}
         {filtered.length ? (
           <Card style={{ padding: 0, gap: 0 }}>
             {filtered.slice(0, list.limit).map((item, index) => (
               <React.Fragment key={item.id}>
                 {index ? <Divider inset={64} /> : null}
                 <ListRow
-                  icon={meta.icon}
+                  icon={icon}
                   title={item.name}
                   lines={'gstin' in item ? [partyOwnerName(item as Party), partyGstinLine(item as Party)] : undefined}
-                  detail={'gstin' in item ? undefined : 'hsn' in item ? `HSN ${item.hsn} · ${item.taxRate}% · ${item.unitPricePaise ? `${formatInr(item.unitPricePaise)}/${item.unit}` : item.unit}` : [item.transporterId, (item as Transporter).phone, item.vehicleNumber].filter(Boolean).join(' · ') || 'No ID saved'}
+                  detail={'gstin' in item ? undefined : 'hsn' in item ? `${isServiceProduct(item as Product) ? 'SAC' : 'HSN'} ${item.hsn} · ${item.taxRate}% · ${item.unitPricePaise ? `${formatInr(item.unitPricePaise)}/${item.unit}` : item.unit}` : [item.transporterId, (item as Transporter).phone, item.vehicleNumber].filter(Boolean).join(' · ') || 'No ID saved'}
                   onPress={() => { setErrors({}); setDraft({ ...(item as unknown as Draft) }); }}
                 />
               </React.Fragment>
             ))}
           </Card>
         ) : null}
-        {filtered.length ? <LoadMore remaining={filtered.length - list.limit} loading={list.loading} onPress={() => list.more(filtered.length)} noun={`more ${meta.title.toLowerCase()}`} /> : (
-          <Card><EmptyState icon={meta.icon} title={query ? 'No matches' : `No ${meta.title.toLowerCase()} yet`} body={query ? 'Try another search.' : meta.empty} action={!query ? <Button title={`Add ${meta.singular}`} icon="plus" onPress={() => setDraft(blank())} /> : undefined} /></Card>
+        {filtered.length ? <LoadMore remaining={filtered.length - list.limit} loading={list.loading} onPress={() => list.more(filtered.length)} noun={`more ${label.toLowerCase()}`} /> : (
+          <Card><EmptyState icon={icon} title={query ? 'No matches' : `No ${label.toLowerCase()} yet`} body={query ? 'Try another search.' : tabs?.[side]?.empty ?? meta.empty} action={!query ? <Button title={`Add ${singular}`} icon="plus" onPress={() => setDraft(blank())} /> : undefined} /></Card>
         )}
       </KeyboardAwareScrollViewCompat>
 
       <Pressable
         onPress={() => { autoVerified.current = ''; setErrors({}); setDraft(blank()); }}
         accessibilityRole="button"
-        accessibilityLabel={`Add ${meta.singular}`}
+        accessibilityLabel={`Add ${singular}`}
         testID={`add-${meta.singular}`}
         style={({ pressed }) => [styles.fab, { bottom: insets.bottom + (tab ? 84 : 24), backgroundColor: colors.primary, opacity: pressed ? 0.9 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] }]}
       >
         <Feather name="plus" size={20} color={colors.primaryForeground} />
-        <TextBlock size={15} weight="bold" color={colors.primaryForeground}>Add {meta.singular}</TextBlock>
+        <TextBlock size={15} weight="bold" color={colors.primaryForeground}>{`Add ${singular}`}</TextBlock>
       </Pressable>
 
-      <Sheet visible={Boolean(draft)} onClose={() => setDraft(null)} title={draft?.id ? `Edit ${meta.singular}` : `New ${meta.singular}`}
+      <Sheet visible={Boolean(draft)} onClose={() => setDraft(null)} title={draft?.id ? `Edit ${draftWord}` : `New ${draftWord}`}
         footer={<View style={{ flexDirection: 'row', gap: 10 }}>
           {draft?.id ? <Button title="Delete" variant="danger" onPress={() => void remove()} style={{ flex: 1 }} /> : null}
           <Button title="Save" onPress={() => void save()} style={{ flex: 2 }} />
         </View>}>
         {draft ? (
           <View style={{ paddingHorizontal: 18, gap: 12 }}>
-            {kind !== 'parties' ? <Field label={kind === 'transporters' ? 'Transporter name' : 'Product name'} required {...field('name')} autoCapitalize="words" testID="saved-name" /> : null}
+            {kind === 'products' ? <Segmented options={[{ value: 'goods', label: 'Product' }, { value: 'service', label: 'Service' }]} value={draftService ? 'service' : 'goods'} onChange={(value) => setDraft((c) => (c ? { ...c, kind: value, ...(value === 'service' && c.unit === 'NOS' ? { unit: 'OTH' } : value === 'goods' && c.unit === 'OTH' ? { unit: 'NOS' } : {}) } : c))} /> : null}
+            {kind === 'parties' ? <Segmented options={[{ value: 'customer', label: 'Customer' }, { value: 'supplier', label: 'Supplier' }]} value={draftWord === 'supplier' ? 'supplier' : 'customer'} onChange={(role) => setDraft((c) => (c ? { ...c, role } : c))} /> : null}
+            {kind === 'products' ? <Field label={draftService ? 'Service name' : 'Product name'} required {...field('name')} autoCapitalize="words" testID="saved-name" /> : null}
             {kind === 'parties' ? <>
               <Field label="GSTIN" {...field('gstin')} onChangeText={(value) => {
                 const gstin = value.toUpperCase().replace(/\s/g, '');
@@ -187,16 +225,16 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
             </> : null}
             {kind === 'products' ? <>
               <View style={{ flexDirection: 'row', gap: 10 }}>
-                <View style={{ flex: 1 }}><Field label="HSN / SAC" required {...field('hsn')} keyboardType="number-pad" maxLength={8} /></View>
+                <View style={{ flex: 1 }}><Field label={draftService ? 'SAC code' : 'HSN code'} required {...field('hsn')} keyboardType="number-pad" maxLength={8} /></View>
                 <View style={{ flex: 1 }}><SelectField label="Unit" value={draft.unit ? toUqc(String(draft.unit)) : ''} placeholder="NOS – Numbers" options={UNIT_OPTIONS} onSelect={(value) => setDraft({ ...draft, unit: value })} /></View>
               </View>
               <MoneyField label="Default rate per unit" paise={Number(draft.unitPricePaise) || 0} onChange={(value) => setDraft((current) => (current ? { ...current, unitPricePaise: value } : current))} hint="Optional — fills quantity × rate" />
               <SelectField label="GST rate" value={String(draft.taxRate)} placeholder="18%" options={GST_RATES.map((rate) => ({ value: String(rate), label: `${rate}%` }))} onSelect={(value) => setDraft({ ...draft, taxRate: Number(value) })} />
             </> : null}
             {kind === 'transporters' ? <>
-              <Field label="Transporter ID / GSTIN" required {...field('transporterId')} onChangeText={(value) => { setDraft({ ...draft, transporterId: value.toUpperCase().replace(/\s/g, '') }); setErrors((current) => ({ ...current, transporterId: '' })); }} autoCapitalize="characters" maxLength={15} placeholder="15-character ID" testID="saved-transporter-id" />
+              <Field label="Transporter ID / GSTIN" required {...field('transporterId')} onChangeText={(value) => { const transporterId = value.toUpperCase().replace(/\s/g, ''); setDraft((current) => (current ? { ...current, transporterId } : current)); setErrors((current) => ({ ...current, transporterId: '' })); void fillTransporter(transporterId); }} autoCapitalize="characters" maxLength={15} placeholder="GSTIN or TRANSIN, 15 characters" hint={transporterLookup.looking ? 'Getting the name from the GST portal…' : 'Type it first: the name fills in by itself.'} testID="saved-transporter-id" />
+              <Field label="Transporter name" required {...field('name')} autoCapitalize="words" testID="saved-name" />
               <Field label="Phone number" {...field('phone')} keyboardType="phone-pad" maxLength={14} placeholder="Optional" />
-              <Field label="Usual vehicle number" {...field('vehicleNumber')} onChangeText={(value) => setDraft({ ...draft, vehicleNumber: value.toUpperCase().replace(/[\s-]/g, '') })} autoCapitalize="characters" maxLength={12} />
             </> : null}
             <TextBlock size={11} color={colors.mutedForeground}>Editing saved details never changes invoices or bills you already created.</TextBlock>
           </View>

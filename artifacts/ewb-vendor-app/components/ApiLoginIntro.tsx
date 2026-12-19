@@ -51,7 +51,7 @@ const WORKFLOW: { title: string; text: string }[] = [
   { title: 'Open Registration → For GSP', text: 'Left menu → Registration → For GSP.' },
   { title: 'Verify with OTP', text: 'Send OTP → enter the OTP sent to your registered mobile.' },
   { title: 'Choose our GSP', text: `Add/New → GSP → GSP Name: ${GSP_NAME}.` },
-  { title: 'Create API username & password', text: 'Type 3 letters after the grey part (both boxes). New password with letters and digits, max 15 (both boxes).' },
+  { title: 'Create API username & password', text: 'Type 3 letters after the grey part (both boxes). New password, up to 15 characters (both boxes): write it down exactly.' },
   { title: 'Tap Add', text: 'The portal confirms the GSP. Note down the API username and password.' },
   { title: 'Enter it in E-Way Easy', text: 'Come back here, enter the API username and password, tap Save. We verify it with the portal.' },
 ];

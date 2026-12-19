@@ -40,6 +40,15 @@ describe("e-way bill validation", () => {
     assert.ok(fields({ ...base, totals: { ...base.totals, total: 1_179_700 } }).includes("totals"));
   });
 
+  it("accepts a transporter ID that is a TRANSIN starting with 88, not a state code", () => {
+    const withId = (transporterId: string) => ({ ...base, transport: { ...base.transport, transporterId } });
+    assert.ok(!fields(withId("88AABCT1234F1ZX")).includes("transporterId"));
+    assert.ok(!fields(withId("27AAPFU0939F1ZV")).includes("transporterId"));
+    assert.ok(!fields(withId(" 88aabct1234f1zx ")).includes("transporterId"));
+    assert.ok(fields(withId("88AABCT1234")).includes("transporterId"));
+    assert.ok(fields(withId("AB1234567890123")).includes("transporterId"));
+  });
+
   it("refuses tomorrow's date in India time", () => {
     assert.ok(fields({ ...base, invoiceDate: "2026-11-19" }).includes("invoiceDate"));
     assert.ok(!fields(base).includes("invoiceDate"));

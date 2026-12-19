@@ -7,7 +7,7 @@ import { LOGIN_MESSAGES, placeOf, testCredentials, transactionTypeOf } from "../
 import { currentContext } from "../lib/context";
 import { audit, currentPeriod, withWorkspace, type CewbRecord, type EwbRecord, type Workspace } from "../lib/store";
 import { decryptSecret, encryptSecret, loginFingerprint, secretsConfigured } from "../lib/secrets";
-import { logAttempt, loginHints, noteAttempt } from "../lib/login-checks";
+import { blockedUsernameMessage, logAttempt, loginHints, noteAttempt } from "../lib/login-checks";
 import { blockLoginChecks, CHECK_WINDOW_MS, CHECKS_PER_WINDOW, claimLoginCheck, dropRecheck, queueRecheck } from "../lib/login-recheck";
 import { holdCredits, refundCredits, settleCredits, walletSummary } from "../lib/wallet";
 import { noticeEwbGenerated, pushNotices } from "../lib/notify";
@@ -17,7 +17,7 @@ import { computeValidity, gstinProblem, nicDocType, stateFromName, VEHICLE_PATTE
 const router: IRouter = Router();
 
 const party = z.object({ name: z.string().max(120), gstin: z.string().max(15), address: z.string().max(400), state: z.string().max(60), pincode: z.string().max(6) });
-const inputSchema = z.object({
+export const inputSchema = z.object({
   invoiceId: z.string().min(1).max(80),
   invoiceNumber: z.string().max(40),
   invoiceDate: z.string().max(10),
@@ -120,19 +120,19 @@ function credentialsMissing(res: Response, gstin: string) {
   return res.status(428).json({ error: "credentials_missing", gstin, message: `Add the e-way bill portal API login for ${gstin} first (Account → E-way bill portal login).` });
 }
 
-function insufficient(res: Response, cost: number, balance: number, what: string) {
+export function insufficient(res: Response, cost: number, balance: number, what: string) {
   return res.status(402).json({ error: "insufficient_credits", cost, balance, message: `${what} needs ${cost} credits. Your wallet has ${balance}. Add credits to continue.` });
 }
 
 /** A pending request older than this was left by an instance that stopped mid-call (the function times out at 300 s). */
-const STALE_PENDING_MS = 6 * 60_000;
+export const STALE_PENDING_MS = 6 * 60_000;
 
 /**
  * Provider failures after which the bill may or may not exist (no reply, cut
  * connection, provider outage, a reply without a number). Retrying with the
  * same document number is safe: the provider returns the existing bill.
  */
-const UNKNOWN_OUTCOME = new Set(["TIMEOUT", "NETWORK", "PROVIDER_UNAVAILABLE", "HTTP_ERROR", "PROVIDER_ERROR", "NO_NUMBER"]);
+export const UNKNOWN_OUTCOME = new Set(["TIMEOUT", "NETWORK", "PROVIDER_UNAVAILABLE", "HTTP_ERROR", "PROVIDER_ERROR", "NO_NUMBER"]);
 
 function outcomeUnknown(res: Response, reference: string) {
   return res.status(502).json({ error: "outcome_unknown", message: "We could not confirm whether the e-way bill was created. Submit again: the same request is reused, so you get the existing bill and are never charged twice.", reference });
@@ -140,12 +140,12 @@ function outcomeUnknown(res: Response, reference: string) {
 
 /** Document numbers compare without case or surrounding spaces. */
 /** The portal keeps one bill per GSTIN + document type + number: challan 5 and invoice 5 are different documents. */
-const docKey = (gstin: string, number: string, documentType = "") => {
+export const docKey = (gstin: string, number: string, documentType = "") => {
   const type = nicDocType(documentType) ?? "INV";
   return `${gstin.trim().toUpperCase()}|${type === "INV" ? "" : `${type}:`}${number.trim().toUpperCase()}`;
 };
 
-function rollUsage(workspace: Workspace) {
+export function rollUsage(workspace: Workspace) {
   const period = currentPeriod();
   if (workspace.subscription.usagePeriod !== period) {
     workspace.subscription.usagePeriod = period;
@@ -153,7 +153,7 @@ function rollUsage(workspace: Workspace) {
   }
 }
 
-function normalize(input: EwbInput): EwbInput {
+export function normalize<T extends EwbInput>(input: T): T {
   const upper = (value: string) => value.trim().toUpperCase();
   return {
     ...input,
@@ -165,7 +165,7 @@ function normalize(input: EwbInput): EwbInput {
       vehicleNumber: input.transport.vehicleNumber.replace(/[\s-]/g, "").toUpperCase(),
       transporterId: upper(input.transport.transporterId),
     },
-  };
+  } as T;
 }
 
 router.post("/ewb/validate", (req, res) => {
@@ -651,6 +651,12 @@ router.put("/ewb-credentials", async (req, res) => {
   let checksLeft: number | undefined;
   let retryAt: string | undefined;
   if (ewbProvider?.id === "gstinapi") {
+    // A username that can never work (no _API_: the GSTIN, an e-mail, the normal login) is never sent.
+    const blocked = blockedUsernameMessage(username);
+    if (blocked) {
+      await note("blocked_input");
+      return res.status(400).json({ error: "credentials_invalid", blocked: true, message: blocked });
+    }
     // gstinapi.in allows 3 checks per GSTIN every 15 minutes. Spend one only when it can help:
     // never on a login the portal just refused, never while the provider is refusing checks anyway.
     const gate = await withWorkspace(req.workspaceId, (workspace) => {
@@ -662,7 +668,8 @@ router.put("/ewb-credentials", async (req, res) => {
     if (gate.kind === "refused") {
       const hints = await hintsFor();
       await note("refused_again_skipped", PORTAL_108);
-      return res.status(400).json({ error: "credentials_invalid", repeated: true, portal: PORTAL_108, hints, message: `You entered the same username and password that the portal refused at ${istTime(gate.at)}. It was not sent again (only 3 checks are allowed every 15 minutes). Change the wrong field and try again.` });
+      const again = istTime(new Date(Date.parse(gate.at) + REFUSED_MEMORY_MS).toISOString());
+      return res.status(400).json({ error: "credentials_invalid", repeated: true, portal: PORTAL_108, hints, message: `You entered the same username and password that the portal refused at ${istTime(gate.at)}, so it was not sent again yet (only 3 checks are allowed every 15 minutes). If a field is wrong, change it and try again. If you fixed it on the portal instead (for example the GSP), save this same login again after ${again}.` });
     }
     if (gate.kind === "blocked") {
       // No call: it could only come back 429. Saved unchecked; the first bill checks it.
@@ -723,11 +730,15 @@ router.put("/ewb-credentials", async (req, res) => {
 /** What the portal answers for every wrong login, whichever field is wrong. */
 const PORTAL_108 = "Invalid login credentials. (code 108)";
 
-/** A refused login is not sent again for this long (it would only be refused again and use up a check). */
-const REFUSED_MEMORY_MS = 24 * 60 * 60_000;
-const INVISIBLE = /[​-‍⁠﻿­]/g;
+/**
+ * A refused login is not sent again for this long: a quick repeat would only be refused again and use up
+ * one of the 3 checks. Kept to one check window (it was 24 hours), because the user may fix the portal side
+ * (the GSP, a new API user) and then save the very same username and password again.
+ */
+const REFUSED_MEMORY_MS = 15 * 60_000;
+export const INVISIBLE = /[​-‍⁠﻿­]/g;
 /** Usernames never contain spaces: drop them along with invisible characters from copy-paste. */
-const cleanLogin = (value: string) => value.replace(INVISIBLE, "").replace(/\s+/g, "");
+export const cleanLogin = (value: string) => value.replace(INVISIBLE, "").replace(/\s+/g, "");
 const istTime = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata" });
 
 router.delete("/ewb-credentials/:gstin", async (req, res) => {

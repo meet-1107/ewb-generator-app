@@ -12,7 +12,7 @@ let base = "";
 const call = (method: string, pathname: string, workspace: string, body?: unknown) =>
   fetch(`${base}/api${pathname}`, { method, headers: { "Content-Type": "application/json", "x-workspace-id": workspace }, body: body === undefined ? undefined : JSON.stringify(body) });
 const saveLogin = async (workspace: string, gstin: string) =>
-  (await (await call("PUT", "/ewb-credentials", workspace, { gstin, username: "api_user", password: "secret" })).json()) as { welcomeCredits: number; balance?: number };
+  (await (await call("PUT", "/ewb-credentials", workspace, { gstin, username: "SHOP2020_API_ABC", password: "secret" })).json()) as { welcomeCredits: number; balance?: number };
 const wallet = async (workspace: string) => (await (await call("GET", "/wallet", workspace)).json()) as { balance: number; welcomeCredits: number };
 
 before(async () => {

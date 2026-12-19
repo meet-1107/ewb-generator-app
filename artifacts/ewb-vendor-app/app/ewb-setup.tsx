@@ -53,6 +53,9 @@ export default function EwbSetupScreen() {
   /** A username that can never work: shown instead of spending a portal check on it. */
   const [stop, setStop] = useState<UsernameProblem | null>(null);
   const shareSteps = () => shareWithCa(gstin, store.business?.name);
+  // Checked as soon as the user leaves the username field: a username that can never work is stopped
+  // right there, before it is sent to the portal (a refusal, and one of the 3 checks every 15 minutes).
+  const checkUsername = () => { const problem = usernameProblem(username); if (problem?.stop) setStop(problem); };
   const fade = useRef(new Animated.Value(1)).current;
 
   useEffect(() => { if (!gstin && gstins[0]) setGstin(gstins[0]); }, [gstin, gstins]);
@@ -67,7 +70,7 @@ export default function EwbSetupScreen() {
   };
 
   const leave = () => {
-    if (first || !router.canGoBack()) router.replace('/(tabs)');
+    if (first || !router.canGoBack()) router.dismissTo('/(tabs)');
     else router.back();
   };
 
@@ -226,10 +229,10 @@ export default function EwbSetupScreen() {
                     <TextBlock size={14} weight="bold" color={colors.primary}>{gstin || 'No GSTIN in your business profile'}</TextBlock>
                   </View>
                 )}
-                <Field label="API username" required value={username} onChangeText={(value) => { setUsername(value.replace(/\s/g, '')); setError(''); setStop(null); }} autoCapitalize="none" placeholder="e.g. ABC@2020_API_XYZ" hint={usernameHint(username)} testID="ewb-setup-username" />
+                <Field label="API username" required value={username} onChangeText={(value) => { setUsername(value.replace(/\s/g, '')); setError(''); setStop(null); }} autoCapitalize="none" placeholder="e.g. ABC@2020_API_XYZ" hint={usernameHint(username)} onBlur={checkUsername} error={stop ? 'API username format is not right' : undefined} testID="ewb-setup-username" />
+                {stop ? <ApiLoginStop problem={stop} onShowHow={() => go(1)} onShare={shareSteps} /> : null}
                 <Field label="API password" required value={password} onChangeText={(value) => { setPassword(value); setError(''); }} secureTextEntry autoCapitalize="none" maxLength={15} hint={`Up to 15 characters · ${passwordHint(password)}`} testID="ewb-setup-password" />
                 {error ? <Notice tone="danger" title="Not saved" body={error} /> : null}
-                {stop ? <ApiLoginStop problem={stop} onShowHow={() => go(1)} onShare={shareSteps} /> : null}
                 <Button title="Save and check" icon="check-circle" onPress={() => void save()} testID="ewb-setup-save" />
                 <Button title="See the steps again" icon="book-open" variant="ghost" onPress={() => go(1)} />
               </>

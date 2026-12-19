@@ -12,7 +12,7 @@ import type { Wallet, WalletAction, WalletEntry, Workspace } from "./store";
  * GSTIN lookup past the free ones 1; override with CREDIT_COSTS_JSON, e.g. {"generate":5,"extend":5}.
  */
 
-const defaults: Record<WalletAction, number> = { generate: 5, part_b: 5, consolidate: 5, cancel: 5, extend: 5, gst_verify: 1 };
+const defaults: Record<WalletAction, number> = { generate: 5, part_b: 5, consolidate: 5, cancel: 5, extend: 5, gst_verify: 1, einvoice: 5, einvoice_cancel: 5 };
 
 /** New GSTIN lookups on the GST network an account gets free (GSTIN_FREE_LOOKUPS, default 20); each later one costs gst_verify credits. */
 const freeLookups = Number(process.env["GSTIN_FREE_LOOKUPS"] ?? 20);
@@ -30,6 +30,8 @@ export const ACTION_LABELS: Record<WalletEntry["kind"], string> = {
   cancel: "E-way bill cancelled",
   extend: "Validity extended",
   gst_verify: "GSTIN verified",
+  einvoice: "E-invoice (IRN) generated",
+  einvoice_cancel: "E-invoice (IRN) cancelled",
   grant: "Welcome credits",
   topup: "Credits added",
   adjust: "Adjusted by support",

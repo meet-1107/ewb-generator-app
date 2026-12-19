@@ -82,8 +82,9 @@ export function verdictFor(attempt: LoginAttempt, all: LoginAttempt[]): string |
  * password's shape, never the password). Used for the API-login help email and its admin log.
  * "portal_refused" when nothing stands out: a wrong password, or an API user not made for our GSP.
  */
-export type LoginIssue = "username_gstin" | "username_email" | "username_no_api" | "password_special" | "password_long" | "portal_refused";
-export const LOGIN_ISSUES: readonly LoginIssue[] = ["username_gstin", "username_email", "username_no_api", "password_special", "password_long", "portal_refused"];
+// Special characters in the password are not an issue: every login the portal accepted had them (checked 18 Dec 2026).
+export type LoginIssue = "username_gstin" | "username_email" | "username_no_api" | "password_long" | "portal_refused";
+export const LOGIN_ISSUES: readonly LoginIssue[] = ["username_gstin", "username_email", "username_no_api", "password_long", "portal_refused"];
 
 export function loginIssuesOf(attempt: { username?: string; password?: Partial<LoginAttempt["password"]> }): LoginIssue[] {
   const username = attempt.username ?? "";
@@ -92,13 +93,29 @@ export function loginIssuesOf(attempt: { username?: string; password?: Partial<L
   if (/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/i.test(username)) issues.push("username_gstin");
   else if (/@[a-z0-9-]+\.[a-z]{2,}$/i.test(username)) issues.push("username_email");
   else if (!/_API_/i.test(username)) issues.push("username_no_api");
-  if (attempt.password?.special) issues.push("password_special");
   // The portal allows at most 15 characters for an API password: a longer one is another password.
   if ((attempt.password?.length ?? 0) > 15) issues.push("password_long");
   return issues.length ? issues : ["portal_refused"];
 }
 
 /** Plain hints about which field to check, from what this login looks like and earlier attempts. */
+/**
+ * Why a username can never be an e-way bill API user, so it is not sent to the portal at all (a sure
+ * refusal that would also use up one of the 3 checks every 15 minutes). Every API username is the grey
+ * part the portal shows, then _API_, then the user's own letters. The same hard stop as the Android app
+ * (lib/ewb-credential.ts: usernameProblem), kept here for older apps and the web app. null: send it.
+ */
+export function blockedUsernameMessage(username: string): string | null {
+  const upper = username.toUpperCase();
+  const at = upper.indexOf("_API_");
+  const notSent = " It was not sent to the portal, so none of your 3 checks was used.";
+  if (at < 0) return `This is not an e-way bill API username: it has no _API_ in it. Your normal portal login, GSTIN, e-mail or mobile number does not work here. First create the API username and password on ewaybillgst.gov.in → Registration → For GSP, choosing "Chartered Information Systems Private Limited", then enter them here. The API username looks like ABC@2020_API_XYZ.${notSent}`;
+  if (at === 0) return `Type the grey part the portal shows before _API_ too, exactly as shown, then _API_ and your letters (like ABC@2020_API_XYZ).${notSent}`;
+  if (at + 5 >= username.length) return `After _API_, type the letters you chose on the portal (like ABC@2020_API_XYZ).${notSent}`;
+  if (upper === "ABC@2020_API_XYZ") return `ABC@2020_API_XYZ is only the example. Type your own API username from the portal.${notSent}`;
+  return null;
+}
+
 export function loginHints(gstin: string, username: string, password: string, earlier: LoginAttempt[]) {
   const hints: { field: "username" | "password" | "gsp"; text: string }[] = [];
   const mine = earlier.filter((item) => item.gstin === gstin && (item.outcome === "refused" || item.outcome === "refused_again_skipped"));
@@ -106,7 +123,6 @@ export function loginHints(gstin: string, username: string, password: string, ea
   const passHash = fieldHash(gstin, "pass", password);
   const sameUserTries = new Set(mine.filter((item) => item.userHash === userHash).map((item) => item.passHash));
   const samePassTries = new Set(mine.filter((item) => item.passHash === passHash).map((item) => item.userHash));
-  if (passwordShape(password).special) hints.push({ field: "password", text: "Your password has special characters (like @ # $). The API password usually has letters and digits only — most refusals come from this." });
   if (/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/i.test(username) && username.toUpperCase() === gstin) hints.push({ field: "username", text: "The username is just your GSTIN. The API username is the one you created under Registration → For GSP, not the GSTIN." });
   // Every login the portal accepted so far ends in "_API_" + 3 characters (the portal adds
   // "<main username>_API_"); most refused ones were only the user's own part, or the normal login.

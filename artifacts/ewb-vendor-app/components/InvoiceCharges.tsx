@@ -25,7 +25,14 @@ export function InvoiceCharges({ invoice, subtotal, onChange }: {
   // Freight or packing for goods usually takes the goods' GST rate: start from the highest rate on the invoice.
   const defaultRate = invoice.lines.reduce((max, line) => (line.description.trim() ? Math.max(max, line.taxRate) : max), 0) || 18;
   const update = (id: string, changes: Partial<InvoiceCharge>) => onChange({ charges: charges.map((charge) => (charge.id === id ? { ...charge, ...changes } : charge)) });
-  const add = (name: string) => onChange({ charges: [...charges, { id: uid(), name: name === 'Other charges' ? '' : name, amountPaise: 0, taxRate: defaultRate }] });
+  // A new charge only once every charge has its amount: tapping the chips again and again piled up empty
+  // charge cards (each with its own fields), which made the invoice screen slow and could hang the app.
+  const pendingIndex = charges.findIndex((charge) => !(charge.amountPaise > 0));
+  const pending = pendingIndex >= 0 ? charges[pendingIndex] : undefined;
+  const add = (name: string) => {
+    if (pending) return;
+    onChange({ charges: [...charges, { id: uid(), name: name === 'Other charges' ? '' : name, amountPaise: 0, taxRate: defaultRate }] });
+  };
   const remove = (id: string) => onChange({ charges: charges.filter((charge) => charge.id !== id) });
 
   const switchMode = (next: 'amount' | 'percent') => {
@@ -54,12 +61,18 @@ export function InvoiceCharges({ invoice, subtotal, onChange }: {
           {charge.amountPaise > 0 ? <TextBlock size={11} color={colors.mutedForeground}>+ {formatInr(chargeTax(charge))} GST = {formatInr(charge.amountPaise + chargeTax(charge))}</TextBlock> : null}
         </View>
       ))}
-      <View style={{ gap: 8 }}>
-        <TextBlock size={13} weight="semibold">{charges.length ? 'Add another charge' : 'Add a charge'}</TextBlock>
-        <View style={styles.chips}>
-          {CHARGE_NAMES.map((name) => <Chip key={name} label={name} icon="plus" selected={false} onPress={() => add(name)} />)}
+      {pending ? (
+        <View style={[styles.wait, { backgroundColor: colors.muted }]} testID="charge-wait">
+          <TextBlock size={13} color={colors.mutedForeground} style={{ lineHeight: 18 }}>{`Enter the amount for ${pending.name.trim() || `Charge ${pendingIndex + 1}`} first. Then you can add another charge.`}</TextBlock>
         </View>
-      </View>
+      ) : (
+        <View style={{ gap: 8 }}>
+          <TextBlock size={13} weight="semibold">{charges.length ? 'Add another charge' : 'Add a charge'}</TextBlock>
+          <View style={styles.chips}>
+            {CHARGE_NAMES.map((name) => <Chip key={name} label={name} icon="plus" selected={false} onPress={() => add(name)} />)}
+          </View>
+        </View>
+      )}
 
       <View style={[styles.divider, { backgroundColor: colors.border }]} />
       <View style={{ gap: 8 }}>
@@ -95,4 +108,5 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   divider: { height: 1 },
+  wait: { borderRadius: 12, padding: 12 },
 });

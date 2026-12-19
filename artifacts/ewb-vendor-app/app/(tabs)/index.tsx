@@ -11,6 +11,7 @@ import { useDialog } from '@/components/Dialog';
 import { fetchFirmDetails, withFirm } from '@/lib/gstin-firm';
 import { useFinancialYear } from '@/state/financial-year';
 import { ledgerSign } from '@/lib/ledger';
+import { currentEinvoice, einvoiceApplies, einvoiceOn, hasEinvoice } from '@/lib/einvoice';
 import {
   ewbStatusMeta,
   formatDate,
@@ -80,6 +81,9 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
     const live = ewbs.map((ewb) => ({ ewb, status: liveEwbStatus(ewb) }));
     // Saved purchase bills of the same year; drafts are not counted, as with sales.
     const bills = purchases.filter((purchase) => inYear(purchase.invoiceDate) && purchase.status !== 'draft');
+    // E-invoices of this year's saved invoices (as on the E-invoice tab): live and test IRNs, cancelled ones apart.
+    const saved = issued.filter((invoice) => !invoice.unsaved);
+    const irns = saved.map((invoice) => currentEinvoice(invoice)).filter((einvoice) => einvoice !== undefined);
     return {
       // Delivery challans are rough challans (not sales or purchases); credit notes reduce the total.
       sales: issued.reduce((sum, invoice) => sum + ledgerSign(invoice) * invoiceTotals(invoice).total, 0),
@@ -90,9 +94,15 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
       drafts: fyInvoices.length - issued.length,
       ewbCount: fyEwbs.filter((ewb) => liveEwbStatus(ewb) !== 'cancelled').length,
       cancelled: fyEwbs.filter((ewb) => liveEwbStatus(ewb) === 'cancelled').length,
+      einvoiceCount: irns.filter((einvoice) => !einvoice.cancelledAt).length,
+      einvoiceTest: irns.filter((einvoice) => !einvoice.cancelledAt && einvoice.testMode).length,
+      einvoiceCancelled: irns.filter((einvoice) => einvoice.cancelledAt).length,
+      einvoiceWaiting: saved.filter((invoice) => einvoiceApplies(invoice, store.business) && !hasEinvoice(invoice)).length,
       expiringSoon: live.filter(({ status, ewb }) => status === 'active' && Date.parse(ewb.validUntil) - Date.now() < 8 * 3_600_000),
     };
-  }, [invoices, purchases, ewbs, fy.from, fy.to]);
+  }, [invoices, purchases, ewbs, fy.from, fy.to, store.business]);
+  // Only for a GSTIN with e-invoicing on (E-invoice tab), or one that already has e-invoices this year.
+  const showEinvoices = einvoiceOn(store.business, store.activeGstin) || stats.einvoiceCount + stats.einvoiceCancelled > 0;
   const difference = stats.sales - stats.purchases;
 
   useEffect(() => {
@@ -240,6 +250,26 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
         <MoneyCard label="Total invoices" value={String(stats.invoiceCount)} hint={fy.label} onPress={() => router.push({ pathname: '/(tabs)/invoices', params: { from: fy.from, to: fy.to } })} testID="stat-invoices" />
         <MoneyCard label="Total e-way bills" value={String(stats.ewbCount)} hint={stats.cancelled ? `${fy.label} · ${stats.cancelled} cancelled` : fy.label} onPress={() => router.push({ pathname: '/(tabs)/ewbs', params: { status: 'all', period: '', from: fy.from, to: fy.to } })} testID="stat-ewbs" />
       </View>
+
+      {showEinvoices ? (
+        <View style={styles.stats}>
+          <MoneyCard
+            label="Total e-invoices"
+            value={String(stats.einvoiceCount)}
+            hint={stats.einvoiceCancelled ? `${fy.label} · ${stats.einvoiceCancelled} cancelled` : stats.einvoiceTest ? `${fy.label} · ${stats.einvoiceTest} test` : fy.label}
+            onPress={() => router.push('/(tabs)/einvoice')}
+            testID="stat-einvoices"
+          />
+          <MoneyCard
+            label="Waiting for e-invoice"
+            value={String(stats.einvoiceWaiting)}
+            hint={stats.einvoiceWaiting ? 'Tap to generate' : 'All done'}
+            color={stats.einvoiceWaiting ? colors.warningForeground : undefined}
+            onPress={() => router.push('/(tabs)/einvoice')}
+            testID="stat-einvoice-waiting"
+          />
+        </View>
+      ) : null}
 
       {sandbox ? <Notice title="Sandbox mode" body="E-way bills come from a test provider. Nothing is sent to the government portal — use test data only." tone="warning" /> : null}
       {store.online === false ? <Notice title="You're offline" body="Drafts keep saving on this device. E-way bill generation needs a connection and is never queued." tone="info" /> : null}

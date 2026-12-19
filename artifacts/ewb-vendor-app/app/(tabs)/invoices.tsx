@@ -5,7 +5,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useLoadMore } from '@/hooks/useLoadMore';
 import { useDeleteInvoice } from '@/hooks/useDeleteInvoice';
-import { formatRupees, invoiceTotals, withInvoiceStyle, type Invoice } from '@/lib/domain';
+import { ewbNotNeeded, formatRupees, invoiceTotals, isProforma, withInvoiceStyle, type Invoice } from '@/lib/domain';
 import { ledgerSign } from '@/lib/ledger';
 import { invoiceHtml, invoicePdfLabel, printHtml, shareHtmlAsPdf } from '@/lib/documents';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
@@ -41,9 +41,9 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
   const deleteInvoice = useDeleteInvoice();
   /** Choosing invoices for bulk e-way bills; null when not choosing. */
   const [picked, setPicked] = useState<Set<string> | null>(null);
-  const canPick = (invoice: Invoice) => invoice.status !== 'ewb_generated' && invoice.ewbRequired !== false;
+  const canPick = (invoice: Invoice) => invoice.status !== 'ewb_generated' && !ewbNotNeeded(invoice);
   const toggle = (invoice: Invoice) => {
-    if (!canPick(invoice)) return dialog.toast(invoice.status === 'ewb_generated' ? 'This invoice already has an e-way bill.' : 'This invoice is marked as not needing an e-way bill.', 'default');
+    if (!canPick(invoice)) return dialog.toast(invoice.status === 'ewb_generated' ? 'This invoice already has an e-way bill.' : isProforma(invoice) ? 'A proforma invoice needs no e-way bill.' : 'This invoice is marked as not needing an e-way bill.', 'default');
     setPicked((current) => {
       const next = new Set(current ?? []);
       if (next.has(invoice.id)) next.delete(invoice.id); else next.add(invoice.id);
@@ -75,7 +75,7 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
   }, [fy.range.from, fy.range.to, params.period, params.from, params.to]);
 
   const issued = useMemo(() => invoices.filter((item) => item.status !== 'draft'), [invoices]);
-  const pending = useMemo(() => invoices.filter((item) => item.status === 'ready' && item.ewbRequired !== false).length, [invoices]);
+  const pending = useMemo(() => invoices.filter((item) => item.status === 'ready' && !ewbNotNeeded(item)).length, [invoices]);
 
   // Parties that have invoices, with how many each.
   const parties = useMemo(() => {

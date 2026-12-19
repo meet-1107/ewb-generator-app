@@ -52,7 +52,7 @@ Step 4. ऊपर Add/New चुनिए। [short pause] फिर Registratio
 Picture: ① Suffix id (3 Char.) boxes, ② Password boxes.
 
 ```
-Step 5. [serious] यह सबसे ज़रूरी step है। [short pause] User Name में grey हिस्सा पहले से भरा होता है। उसके आगे, Suffix id वाले box में, कोई भी तीन अक्षर लिखिए, जैसे X Y Z। नीचे वाले box में भी वही तीन अक्षर। [pause] फिर नया password बनाइए: पंद्रह अक्षर तक, सिर्फ़ letters और numbers। दोनों password boxes में वही password डालिए।
+Step 5. [serious] यह सबसे ज़रूरी step है। [short pause] User Name में grey हिस्सा पहले से भरा होता है। उसके आगे, Suffix id वाले box में, कोई भी तीन अक्षर लिखिए, जैसे X Y Z। नीचे वाले box में भी वही तीन अक्षर। [pause] फिर नया password बनाइए: पंद्रह अक्षर तक, और उसे लिख लीजिए। दोनों password boxes में वही password डालिए।
 ```
 
 ## Clip 6 → frame-6 (Step 6: Add)

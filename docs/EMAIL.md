@@ -19,7 +19,7 @@ admin panel's **Email** page.
   (API login help does push the next scheduled email back by 2 days).
 - API login help: `PUT /ewb-credentials` (routes/ewb.ts) only records the refused attempt in the account, as before; `emailAccountEvents`
   sees the new refused attempt and sends the email (`onLoginRefused` in nurture.ts), so the user's answer is not slowed down.
-  The email names the GSTIN and the likely mistake (no `_API_`, a GSTIN or e-mail as username, special characters, over 15 characters),
+  The email names the GSTIN and the likely mistake (no `_API_`, a GSTIN or e-mail as username, over 15 characters; special characters are not a mistake: every accepted login had them),
   never the username or password typed. Each send is logged with the GSTIN and reason; the admin Email page shows them under
   Who got what → Email: API login help.
 - At most **daily limit** emails a day (default 50). Welcome and low-credits emails are never held back but count.

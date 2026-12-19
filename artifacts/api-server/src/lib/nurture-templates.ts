@@ -86,10 +86,6 @@ export const LOGIN_ISSUE_TEXT: Record<LoginIssue, { label: string; email: string
     label: 'Username had no _API_ (normal login, or only the last letters)',
     email: 'Username में **_API_** नहीं था। शायद normal portal login या सिर्फ अपने आखिरी अक्षर डाले गए। **पूरा** username लिखें: grey हिस्सा + आपके अक्षर (जैसे ABC@2020_API_XYZ)।',
   },
-  password_special: {
-    label: 'Password had special characters',
-    email: 'Password में **special characters** (जैसे @ # $) थे। API Password में सिर्फ **letters और numbers** रखें।',
-  },
   password_long: {
     label: 'Password longer than 15 characters',
     email: 'Password **15 characters से लंबा** था, जबकि API Password ज़्यादा से ज़्यादा 15 characters का होता है। शायद यह आपका normal portal password है।',
@@ -221,7 +217,7 @@ const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
             'Left menu में **Registration → For GSP** खोलें और registered mobile पर आया **OTP** verify करें।',
             `**Add/New** दबाएं और GSP Name में **${GSP_NAME}** चुनें।`,
             'Username: portal का **grey हिस्सा** पहले से भरा होता है, उसके आगे **3 या ज़्यादा अक्षर** लिखें (जैसे ABC@2020_API_**XYZ**)।',
-            'Password: सिर्फ **letters और numbers**, ज़्यादा से ज़्यादा **15 characters**। फिर **Add** दबाएं।',
+            'Password: ज़्यादा से ज़्यादा **15 characters**। इसे लिख लें, क्योंकि E-Way Easy में **बिल्कुल वैसा ही** डालना होगा (capital और small letters का भी फ़र्क पड़ता है)। फिर **Add** दबाएं।',
             'वही **पूरा** API Username (grey हिस्सा + आपके अक्षर) और Password **E-Way Easy में डालें**। App तुरंत portal से login check करेगा और **✓ Verified** दिखाएगा।',
           ],
         },
@@ -232,7 +228,7 @@ const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
           items: [
             'Normal portal login, GSTIN या email को API Username की जगह डालना',
             'Username में सिर्फ अपने अक्षर लिखना: grey हिस्सा (जैसे ABC@2020_API_) भी साथ में लिखना होता है',
-            'Password में @ # $ जैसे special characters, या 15 से ज़्यादा characters रखना',
+            'Password बनाने के बाद E-Way Easy में उससे अलग लिखना (capital/small letter बदलना भी), या 15 से ज़्यादा characters रखना',
             `GSP Name में **${GSP_NAME}** की जगह कोई और GSP चुनना`,
             'Username और Password बनाने के बाद portal पर **Add** न दबाना',
           ],
@@ -420,7 +416,7 @@ function blockHtml(b: Block, v: NurtureVars): string {
 <div style="font-family:${FONT};font-size:13px;line-height:1.4;color:${C.muted};font-weight:700;">API Username का format (example)</div>
 <div style="font-family:Consolas,Menlo,'Courier New',monospace;font-size:20px;line-height:1.5;font-weight:700;padding:4px 0 6px;word-break:break-all;"><span style="color:#8a948e;">${esc(b.given)}</span><span style="color:${C.green};">${esc(b.yours)}</span></div>
 <div style="font-family:${FONT};font-size:13px;line-height:1.6;color:${C.muted};"><span style="font-family:Consolas,Menlo,monospace;color:#8a948e;font-weight:700;">${esc(b.given)}</span> = portal अपने-आप भरता है (grey हिस्सा, इसमें <strong style="color:${C.ink}">_API_</strong> होता है)<br><span style="font-family:Consolas,Menlo,monospace;color:${C.green};font-weight:700;">${esc(b.yours)}</span> = ${esc(b.yoursNote ?? 'आपके चुने कोई भी 3 अक्षर या अंक')}</div>
-<div style="font-family:${FONT};font-size:13px;line-height:1.6;color:${C.muted};padding-top:6px;"><strong style="color:${C.ink}">Password:</strong> 15 characters तक, सिर्फ letters और numbers (special characters से login fail हो सकता है)</div>
+<div style="font-family:${FONT};font-size:13px;line-height:1.6;color:${C.muted};padding-top:6px;"><strong style="color:${C.ink}">Password:</strong> 15 characters तक; E-Way Easy में बिल्कुल वैसा ही डालें जैसा portal पर बनाया (capital/small letters भी)</div>
 </td></tr></table>`;
   }
 }
@@ -450,7 +446,7 @@ function blockText(b: Block, v: NurtureVars): string {
       return [
         `API Username का format (example): ${b.given}${b.yours}`,
         `${b.given} = portal अपने-आप भरता है (grey हिस्सा, इसमें _API_ होता है); ${b.yours} = ${b.yoursNote ?? 'आपके चुने कोई भी 3 अक्षर या अंक'}`,
-        'Password: 15 characters तक, सिर्फ letters और numbers (special characters से login fail हो सकता है)',
+        'Password: 15 characters तक; E-Way Easy में बिल्कुल वैसा ही डालें जैसा portal पर बनाया (capital/small letters भी)',
       ].join('\n');
   }
 }

@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 import { useDialog } from '@/components/Dialog';
 import { formatInr, invoiceTotals, isPurchase, type Invoice } from '@/lib/domain';
+import { einvoiceLocks } from '@/lib/einvoice';
 import { useAppStore } from '@/state/app-store';
 
 /**
@@ -17,6 +18,14 @@ export function useDeleteInvoice() {
       await dialog.alert({
         title: 'Cancel the e-way bill first',
         message: `Invoice ${number} has e-way bill ${invoice.ewbNumber ?? ''} on it. Cancel the e-way bill from the E-way bills tab, then you can delete the invoice.`,
+        tone: 'warning',
+      });
+      return false;
+    }
+    if (einvoiceLocks(invoice)) {
+      await dialog.alert({
+        title: 'This invoice has an e-invoice',
+        message: `Invoice ${number} has an IRN, so it is kept as it was filed. To undo it, open the invoice → View e-invoice → Cancel e-invoice (possible within 24 hours of making it), then delete it.`,
         tone: 'warning',
       });
       return false;

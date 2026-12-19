@@ -1,4 +1,4 @@
-import { attemptsOf, ewaybillCall, gstinApiTestMode, GstinApiError, type EwbCredentials } from "../lib/gstinapi";
+import { attemptsOf, einvoiceCall, ewaybillCall, gstinApiTestMode, GstinApiError, type EwbCredentials } from "../lib/gstinapi";
 
 const istDay = (date: Date) => Math.floor((date.getTime() + 5.5 * 3_600_000) / 86_400_000);
 import { CHALLAN_TYPES, computeValidity, nicDocType, SELF_CHALLAN, stateFromName, validateEwb, type EwbInput } from "../lib/validation";
@@ -25,11 +25,11 @@ import type { ActionResult, ConsolidateResult, EwbProvider, GenerateResult, Move
  */
 
 // NIC master codes.
-const TRANS_MODE: Record<string, string> = { Road: "1", Rail: "2", Air: "3", Ship: "4" };
+export const TRANS_MODE: Record<string, string> = { Road: "1", Rail: "2", Air: "3", Ship: "4" };
 // All 45 unit quantity codes on the e-way bill master codes list; units saved before the full list ("Nos", "Kgs", "Hrs") still map.
 const UQC = new Set("BAG BAL BDL BKL BOU BOX BTL BUN CAN CBM CCM CMS CTN DOZ DRM GGK GMS GRS GYD KGS KLR KME LTR MLT MTR MTS NOS OTH PAC PCS PRS QTL ROL SET SQF SQM SQY TBS TGM THD TON TUB UGS UNT YDS".split(" "));
 const UNIT_ALIASES: Record<string, string> = { KG: "KGS", MTRS: "MTR", LTRS: "LTR", PC: "PCS", HRS: "OTH" };
-const qtyUnit = (unit: string) => {
+export const qtyUnit = (unit: string) => {
   const upper = (unit ?? "").trim().toUpperCase();
   return UQC.has(upper) ? upper : UNIT_ALIASES[upper] ?? "OTH";
 };
@@ -46,7 +46,7 @@ const stateCode = (name: string) => Number(stateFromName(name)?.code ?? 0);
  * Parses NIC timestamps ("12/10/2026 11:59:00 PM", IST), NIC dates
  * ("12/10/2026" → `dateOnly` time of that day, IST) and ISO strings.
  */
-function parseNicTime(value: unknown, dateOnly: "start" | "end" = "start"): Date | null {
+export function parseNicTime(value: unknown, dateOnly: "start" | "end" = "start"): Date | null {
   if (typeof value !== "string" || !value.trim()) return null;
   const day = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value.trim());
   if (day) {
@@ -67,7 +67,7 @@ function parseNicTime(value: unknown, dateOnly: "start" | "end" = "start"): Date
 }
 
 /** Finds the first matching key in the response, its `data` or `result`. */
-function pick(body: Record<string, unknown>, keys: string[]): unknown {
+export function pick(body: Record<string, unknown>, keys: string[]): unknown {
   for (const scope of [body, body["data"], body["result"]]) {
     if (!scope || typeof scope !== "object") continue;
     for (const key of keys) {
@@ -181,7 +181,7 @@ export function buildGeneratePayload(input: EwbInput) {
     cessNonAdvolValue: 0,
     otherValue: rupees(other + roundOff),
     totInvValue: rupees(exact + roundOff),
-    transporterId: input.transport.transporterId,
+    transporterId: input.transport.transporterId.trim().toUpperCase(),
     transporterName: input.transport.transporterName,
     transDistance: nicDistance(input),
     // Part-B left for the transporter: NIC wants the mode and vehicle blank, else it asks for a vehicle number.
@@ -360,7 +360,7 @@ const UNCHECKED = "Could not check the login right now; it was saved and will be
 
 /** What users are told, by what the portal answered (shared by the login check and bill generation). */
 export const LOGIN_MESSAGES = {
-  invalid: "Your e-way bill API username or password is not accepted. These are NOT your GST portal login: create them on ewaybillgst.gov.in → Registration → For GSP → Chartered Information Systems Private Limited, and use only letters and digits in the password.",
+  invalid: "Your e-way bill API username or password is not accepted. These are NOT your GST portal login: create them on ewaybillgst.gov.in → Registration → For GSP → Chartered Information Systems Private Limited, and type the password exactly as you set it there (capital and small letters count).",
   rateLimited: "The government login service allows only 3 checks per GSTIN every 15 minutes, so this login could not be checked now. It is saved and will be checked on your first e-way bill. If that bill fails with a login error, wait 15 minutes and save the login again.",
   unavailable: "The login check service is not answering right now. Your login is saved and will be checked on your first e-way bill.",
   network: "Could not reach the login check service. Your login is saved and will be checked on your first e-way bill.",
@@ -377,12 +377,14 @@ export function isBadLogin(message: string) {
   return BAD_LOGIN.test(message) && !PASSING.test(message);
 }
 
-/** Checks a portal API login with gstinapi.in (free; limited to 3 per GSTIN per 15 min). */
-export async function testCredentials(credentials: EwbCredentials): Promise<{ valid: boolean | null; message: string; rateLimited?: boolean; detail?: string }> {
+/** Checks a portal API login with gstinapi.in: the e-way bill API user, or the e-invoice one (free; limited to 3 per GSTIN per 15 min). */
+export async function testCredentials(credentials: EwbCredentials, kind: "ewaybill" | "einvoice" = "ewaybill"): Promise<{ valid: boolean | null; message: string; rateLimited?: boolean; detail?: string }> {
   try {
     // Kept short: a slow portal must not keep the user waiting. A login that cannot be
     // checked in time is saved anyway and checked on first use.
-    const body = await ewaybillCall("/credentials/test", credentials, {}, { testMode: false, timeoutMs: 25_000 });
+    const body = kind === "einvoice"
+      ? await einvoiceCall("/credentials/test", credentials, {}, { testMode: false, timeoutMs: 25_000 })
+      : await ewaybillCall("/credentials/test", credentials, {}, { testMode: false, timeoutMs: 25_000 });
     // The answer may carry `valid` at the top or under `data` (the API log reads both too).
     const data = (body["data"] && typeof body["data"] === "object" ? body["data"] : {}) as Record<string, unknown>;
     const text = (value: unknown) => (typeof value === "string" ? value : "");

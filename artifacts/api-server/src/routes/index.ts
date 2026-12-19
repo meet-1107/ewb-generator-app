@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import healthRouter from "./health";
 import ewbRouter from "./ewb";
+import einvoiceRouter from "./einvoice";
 import gstRouter from "./gst";
 import pdfRouter from "./pdf";
 import accountRouter from "./account";
@@ -25,6 +26,7 @@ router.use(emailLinksRouter);
 router.use("/admin", adminPanelRouter);
 router.use(requireWorkspace);
 router.use(ewbRouter);
+router.use(einvoiceRouter);
 router.use(gstRouter);
 router.use(pdfRouter);
 router.use(accountRouter);

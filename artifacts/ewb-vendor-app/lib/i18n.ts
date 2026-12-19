@@ -98,7 +98,8 @@ export function tr(text: string | undefined, language: Language = current) {
   const hit = cache.get(text);
   if (hit !== undefined) return hit;
   const result = translate(text);
-  if (cache.size > 5000) cache.clear();
+  // Full: drop the oldest fifth, not everything (a full clear made every screen translate again from scratch).
+  if (cache.size > 5000) for (const key of [...cache.keys()].slice(0, 1000)) cache.delete(key);
   cache.set(text, result);
   return result;
 }

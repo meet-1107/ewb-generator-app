@@ -87,7 +87,7 @@ async function request<T>(path: string, init: { method?: string; body?: unknown;
 
 export type ProviderInfo = { id: string; label: string; sandbox: boolean } | null;
 export type PaymentStep = 'wallet_opened' | 'checkout_opened' | 'checkout_closed' | 'payment_page_opened' | 'returned_paid' | 'returned_unpaid' | 'payment_error';
-export type WalletAction = 'generate' | 'part_b' | 'consolidate' | 'cancel' | 'extend' | 'gst_verify';
+export type WalletAction = 'generate' | 'part_b' | 'consolidate' | 'cancel' | 'extend' | 'gst_verify' | 'einvoice' | 'einvoice_cancel';
 export type CreditCosts = Record<WalletAction, number>;
 export type ServiceConfig = {
   authMode: string;
@@ -185,6 +185,17 @@ export type ExtractedInvoice = {
   lines: { description: string; hsn: string; quantity: string; unit?: string; unitPricePaise?: number; taxablePaise: number; taxRate: number; confidence: Confidence }[];
   pageCount: number;
 };
+/** An e-invoice (IRN) as the server keeps it. `ewbError`: why the e-way bill asked for in the same step was not made. */
+export type EinvoiceRecord = {
+  id: string; invoiceId: string; invoiceNumber: string; invoiceDate: string; docType: string;
+  sellerGstin: string; buyerGstin: string; buyerName: string; totalPaise: number;
+  state: 'pending' | 'generated' | 'rejected' | 'unknown' | 'cancelled';
+  irn?: string; ackNo?: string; ackDate?: string; signedQr?: string; qrImage?: string;
+  ewbId?: string; ewbNumber?: string; ewbError?: string; testMode?: boolean; createdAt: string; completedAt?: string;
+  cancelledAt?: string; cancelReason?: string; cancelRemark?: string; cancelDate?: string;
+};
+/** `testMode`: e-invoices made now are samples (TEST- numbers), not filed and not charged. */
+export type EinvoiceLogins = { credentials: EwbCredential[]; available: boolean; canStore: boolean; provider: 'live' | 'test' | 'none'; testMode?: boolean; costs: { einvoice: number; ewb: number; cancel?: number } };
 export type SyncEnvelope = { id: string; updatedAt: string; deleted?: boolean; data?: unknown };
 
 /** A notification under the bell; a tap opens the wallet or the e-way bill (targetId). */
@@ -225,6 +236,17 @@ export const api = {
   saveEwbCredential: (gstin: string, username: string, password: string) =>
     request<{ credential: EwbCredential; checked: boolean; rateLimited?: boolean; message: string; welcomeCredits?: number; balance?: number }>('/ewb-credentials', { method: 'PUT', body: { gstin, username, password }, timeoutMs: 55_000 }),
   deleteEwbCredential: (gstin: string) => request<{ ok: true }>(`/ewb-credentials/${encodeURIComponent(gstin)}`, { method: 'DELETE' }),
+  /** E-invoice portal API logins (a separate API user from the e-way bill one). */
+  einvoiceCredentials: () => request<EinvoiceLogins>('/einvoice-credentials', { timeoutMs: 15_000 }),
+  saveEinvoiceCredential: (gstin: string, username: string, password: string) =>
+    request<{ credential: EwbCredential; message: string; verified?: boolean }>('/einvoice-credentials', { method: 'PUT', body: { gstin, username, password }, timeoutMs: 40_000 }),
+  deleteEinvoiceCredential: (gstin: string) => request<{ ok: true }>(`/einvoice-credentials/${encodeURIComponent(gstin)}`, { method: 'DELETE' }),
+  /** The IRN for an invoice; with `withEwb` the portal makes its e-way bill in the same call. A repeat returns the IRN already made. */
+  generateEinvoice: (idempotencyKey: string, input: unknown, withEwb: boolean) =>
+    request<{ einvoice: EinvoiceRecord; ewb?: EwbRecord; replay?: boolean; balance?: number }>('/einvoice/generate', { body: { idempotencyKey, input, withEwb }, timeoutMs: 80_000 }),
+  /** Cancels an IRN (within 24 hours of it). `test`: it was a test IRN, so the invoice can get an e-invoice again. */
+  cancelEinvoice: (body: { gstin: string; invoiceNumber: string; documentType: string; irn: string; reason: string; remark: string }) =>
+    request<{ einvoice: EinvoiceRecord; balance?: number; replay?: boolean; test?: boolean }>('/einvoice/cancel', { body, timeoutMs: 60_000 }),
   /** Road distance between two PIN codes (Google Routes, looked up once per pair on the server). */
   distance: (from: string, to: string) => request<{ from: string; to: string; km: number; cached: boolean }>(`/distance?from=${from}&to=${to}`, { timeoutMs: 20_000 }),
   /** `pay`: the user agreed to spend credits on a new lookup past the free ones (402 credit_needed asks). */

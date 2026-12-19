@@ -2,8 +2,10 @@ import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { TextBlock } from '@/components/AppUI';
 import { useColors } from '@/hooks/useColors';
-import { amountInWords, formatDate, formatInr, formatRoundOff, hasDispatch, hasShipTo, invoiceAccent, invoiceCharges, invoiceTotals, lineTax, type Invoice, type Signature } from '@/lib/domain';
+import { amountInWords, formatDate, formatInr, formatRoundOff, hasDispatch, hasShipTo, invoiceAccent, invoiceCharges, invoiceTotals, lineTax, noteAgainstText, type Invoice, type Signature } from '@/lib/domain';
 import { SignatureView } from '@/components/SignatureView';
+import { EinvoiceQr } from '@/components/EinvoiceQr';
+import { currentEinvoice, formatAckDate } from '@/lib/einvoice';
 
 /** The invoice laid out like the printed copy, for checking before it is saved. */
 export function InvoicePreview({ invoice, signature }: { invoice: Invoice; signature?: Signature }) {
@@ -13,6 +15,8 @@ export function InvoicePreview({ invoice, signature }: { invoice: Invoice; signa
   const cashPercent = Number(invoice.cashDiscountPercent) || 0;
   const lines = invoice.lines.filter((line) => line.description.trim() || line.taxablePaise);
   const muted = colors.mutedForeground;
+  // A cancelled or outdated e-invoice is not printed.
+  const einvoice = currentEinvoice(invoice);
   const shipTo = hasShipTo(invoice);
 
   const party = (title: string, name: string, gstin: string, address: string, state: string, pincode: string) => (
@@ -47,6 +51,24 @@ export function InvoicePreview({ invoice, signature }: { invoice: Invoice; signa
           <TextBlock size={11} color={muted}>{formatDate(invoice.invoiceDate)}</TextBlock>
         </View>
       </View>
+      {/* Its own line under the header: in the number column a long reference squeezed the seller's name. */}
+      {noteAgainstText(invoice) ? (
+        <View style={[styles.noteRef, { backgroundColor: colors.muted }]}>
+          <TextBlock size={11} weight="semibold">{noteAgainstText(invoice)}</TextBlock>
+        </View>
+      ) : null}
+      {einvoice && !einvoice.cancelledAt ? (
+        <View style={[styles.einvoice, { borderColor: colors.border }]}>
+          <EinvoiceQr einvoice={einvoice} size={84} />
+          <View style={{ flex: 1, gap: 2 }}>
+            <TextBlock size={11} weight="bold">E-INVOICE{einvoice.testMode ? ' (TEST, NOT FILED)' : ''}</TextBlock>
+            <TextBlock size={10} color={muted}>IRN: <TextBlock size={10} selectable>{einvoice.irn}</TextBlock></TextBlock>
+            <TextBlock size={10} color={muted}>Ack No.: <TextBlock size={10} weight="semibold">{einvoice.ackNo}</TextBlock></TextBlock>
+            <TextBlock size={10} color={muted}>Ack date: <TextBlock size={10}>{formatAckDate(einvoice.ackDate)}</TextBlock></TextBlock>
+            {einvoice.ewbNumber ? <TextBlock size={10} color={muted}>E-way bill: <TextBlock size={10} weight="semibold">{einvoice.ewbNumber}</TextBlock></TextBlock> : null}
+          </View>
+        </View>
+      ) : null}
 
       <View style={styles.parties}>
         {party('BILL TO', invoice.buyerName, invoice.buyerGstin, invoice.buyerAddress, invoice.buyerState, invoice.buyerPincode)}
@@ -123,6 +145,8 @@ const styles = StyleSheet.create({
   paper: { borderWidth: 1, borderRadius: 14, padding: 14, gap: 12 },
   head: { flexDirection: 'row', gap: 10, borderBottomWidth: 2, paddingBottom: 10 },
   badge: { borderRadius: 99, paddingHorizontal: 8, paddingVertical: 3 },
+  noteRef: { borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6 },
+  einvoice: { flexDirection: 'row', gap: 10, alignItems: 'center', borderWidth: 1, borderRadius: 8, padding: 8 },
   parties: { flexDirection: 'row', gap: 8 },
   box: { flex: 1, borderWidth: 1, borderRadius: 10, padding: 9, gap: 2 },
   label: { letterSpacing: 0.8 },

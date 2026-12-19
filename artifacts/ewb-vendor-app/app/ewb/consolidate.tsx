@@ -160,7 +160,7 @@ export default function ConsolidateScreen() {
               <Button title={Platform.OS === 'web' ? 'Save PDF' : 'Download'} icon="download" size="sm" style={{ flex: 1 }} onPress={() => void pdf.download(html(created), label(created))} testID="cewb-download" />
               {Platform.OS !== 'web' ? <Button title="Share" icon="share-2" size="sm" variant="outline" style={{ flex: 1 }} onPress={() => void pdf.share(html(created), label(created))} testID="cewb-share" /> : null}
             </View>
-            <Button title="Back to e-way bills" variant="outline" onPress={() => router.replace('/(tabs)/ewbs')} />
+            <Button title="Back to e-way bills" variant="outline" onPress={() => router.dismissTo('/(tabs)/ewbs')} />
           </Card>
         ) : null}
 
