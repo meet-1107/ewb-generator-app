@@ -352,25 +352,6 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
         <ListRow icon="book-open" title="Party ledger" detail={`To receive ${formatRupees(books.receive)} · To pay ${formatRupees(books.pay)}`} onPress={() => router.push('/ledger')} testID="my-business-ledger" />
       </Card>
 
-      <SectionTitle title="API logins" />
-      <ApiLoginBox
-        title="API e-way bill login"
-        icon="truck"
-        summary={loginSummary(ewbLogins?.credentials, loginGstins, false)}
-        onPress={() => router.push({ pathname: '/ewb-login', params: { from: 'account' } })}
-        testID="account-ewb-login"
-      />
-      <ApiLoginBox
-        title="API e-invoice login"
-        icon="check-square"
-        summary={loginSummary(einvoiceLogins?.credentials, loginGstins, Boolean(einvoiceLogins?.testMode))}
-        onPress={() => {
-          const missing = loginGstins.find((gstin) => !einvoiceLogins?.credentials.some((item) => item.gstin.toUpperCase() === gstin && item.status === 'verified'));
-          router.push({ pathname: '/einvoice-guide', params: missing ? { gstin: missing } : {} });
-        }}
-        testID="account-einvoice-login"
-      />
-
       <SectionTitle title="Saved details" />
       <Card style={{ padding: 0, gap: 0 }}>
         <ListRow icon="users" title="Parties" detail={`${store.parties.length} saved`} onPress={() => router.push('/saved/parties')} testID="saved-parties" />
@@ -408,6 +389,25 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
           </Card>
         </View>
       </Sheet>
+
+      <SectionTitle title="API logins" />
+      <ApiLoginBox
+        title="API e-way bill login"
+        icon="truck"
+        summary={loginSummary(ewbLogins?.credentials, loginGstins, false)}
+        onPress={() => router.push({ pathname: '/ewb-login', params: { from: 'account' } })}
+        testID="account-ewb-login"
+      />
+      <ApiLoginBox
+        title="API e-invoice login"
+        icon="check-square"
+        summary={loginSummary(einvoiceLogins?.credentials, loginGstins, Boolean(einvoiceLogins?.testMode))}
+        onPress={() => {
+          const missing = loginGstins.find((gstin) => !einvoiceLogins?.credentials.some((item) => item.gstin.toUpperCase() === gstin && item.status === 'verified'));
+          router.push({ pathname: '/einvoice-guide', params: missing ? { gstin: missing } : {} });
+        }}
+        testID="account-einvoice-login"
+      />
 
       <SectionTitle title="Help & data" />
       <Card style={{ padding: 0, gap: 0 }}>

@@ -46,14 +46,11 @@ export default function EwbRegisterScreen() {
     api.ewbCredentials().then((result) => { if (active) setEwbLogins({ credentials: result.credentials, required: result.required }); }, () => undefined);
     return () => { active = false; };
   }, [workspaceId]));
-  const loginGstins = useMemo(() => {
-    const list = new Set<string>();
-    if (store.business?.gstin) list.add(store.business.gstin.toUpperCase());
-    for (const registration of store.business?.gstRegistrations ?? []) list.add(registration.gstin.toUpperCase());
-    return [...list];
-  }, [store.business]);
-  const needEwbLogin = ewbLogins?.required
-    ? loginGstins.filter((gstin) => !ewbLogins.credentials.some((item) => item.gstin.toUpperCase() === gstin && item.status === 'verified'))
+  // Only the GSTIN shown now (switched on the dashboard or in Account): the card goes once its login is
+  // verified, and comes back after switching to a GSTIN that has none yet.
+  const shownGstin = (store.activeGstin || store.business?.defaultGstin || store.business?.gstin || '').toUpperCase();
+  const needEwbLogin = ewbLogins?.required && shownGstin && !ewbLogins.credentials.some((item) => item.gstin.toUpperCase() === shownGstin && item.status === 'verified')
+    ? [shownGstin]
     : [];
   const addEwbLogin = () => router.push({ pathname: '/ewb-login', params: { gstin: needEwbLogin[0] ?? '', from: 'ewb' } });
   const [query, setQuery] = useState('');

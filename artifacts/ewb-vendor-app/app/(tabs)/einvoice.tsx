@@ -46,8 +46,9 @@ export default function EinvoiceScreen() {
   };
   const loginOf = (gstin: string): EwbCredential | undefined => logins?.credentials.find((item) => item.gstin === gstin);
   const anyOn = gstins.some((gstin) => einvoiceOn(business, gstin));
-  /** GSTINs with e-invoice on and no working login yet (none saved, or refused): only they need the steps. */
-  const needLogin = logins ? gstins.filter((gstin) => einvoiceOn(business, gstin) && (!loginOf(gstin) || loginOf(gstin)!.status === 'refused')) : [];
+  /** The GSTIN shown now, when e-invoice is on for it and it has no working login yet (none saved, or refused). */
+  const shownGstin = (store.activeGstin || business?.defaultGstin || business?.gstin || '').toUpperCase();
+  const needLogin = logins && gstins.includes(shownGstin) && einvoiceOn(business, shownGstin) && (!loginOf(shownGstin) || loginOf(shownGstin)!.status === 'refused') ? [shownGstin] : [];
 
   const load = useCallback(async () => {
     if (!store.workspaceId) return;
