@@ -392,14 +392,14 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
 
       <SectionTitle title="API logins" />
       <ApiLoginBox
-        title="API e-way bill login"
+        title="API E-way bill login"
         icon="truck"
         summary={loginSummary(ewbLogins?.credentials, loginGstins, false)}
         onPress={() => router.push({ pathname: '/ewb-login', params: { from: 'account' } })}
         testID="account-ewb-login"
       />
       <ApiLoginBox
-        title="API e-invoice login"
+        title="API E-invoice login"
         icon="check-square"
         summary={loginSummary(einvoiceLogins?.credentials, loginGstins, Boolean(einvoiceLogins?.testMode))}
         onPress={() => router.push('/einvoice-guide')}
