@@ -1,8 +1,8 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { Linking, ScrollView, Share, StyleSheet, View } from 'react-native';
-import { useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Button, Card, Chip, ChipRow, Field, ScreenHeader, StatusPill, TextBlock } from '@/components/AppUI';
+import { Button, Card, Field, ScreenHeader, StatusPill, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { api, ApiError, type EinvoiceLogins } from '@/lib/api';
 import { GuideImage } from '@/components/GuideImage';
@@ -28,14 +28,16 @@ const REFUSED = [
  * password boxes to save it. Opened from the E-invoice tab and from Account → API logins.
  */
 export default function EinvoiceGuideScreen() {
-  const params = useLocalSearchParams<{ gstin?: string }>();
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const store = useAppStore();
   const dialog = useDialog();
   const business = store.business;
   const gstins = [...new Set([business?.gstin, ...(business?.gstRegistrations ?? []).map((item) => item.gstin)].filter((item): item is string => Boolean(item)).map((item) => item.toUpperCase()))];
-  const [gstin, setGstin] = useState(params.gstin?.toUpperCase() || gstins[0] || '');
+  // The company switched on the dashboard only, so the login is never saved under another GSTIN.
+  const activeGstin = (store.activeGstin || business?.defaultGstin || business?.gstin || '').toUpperCase();
+  const gstin = gstins.includes(activeGstin) ? activeGstin : gstins[0] ?? '';
+  const company = business?.gstRegistrations?.find((item) => item.gstin.toUpperCase() === gstin)?.name || business?.name || '';
   const [logins, setLogins] = useState<EinvoiceLogins | null>(null);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -120,10 +122,11 @@ export default function EinvoiceGuideScreen() {
 
         <Card style={{ gap: 12, borderColor: colors.primary }}>
           <TextBlock size={15} weight="semibold">Your e-invoice API login</TextBlock>
-          {gstins.length > 1 ? (
-            <ChipRow>
-              {gstins.map((item) => <Chip key={item} label={item} selected={item === gstin} onPress={() => { setGstin(item); setUsername(''); setPassword(''); }} />)}
-            </ChipRow>
+          {gstin ? (
+            <View style={[styles.tip, { backgroundColor: colors.muted }]}>
+              <TextBlock size={13} weight="semibold">{company ? `${company} · ${gstin}` : gstin}</TextBlock>
+              {gstins.length > 1 ? <TextBlock size={12} color={colors.mutedForeground}>For another GSTIN, switch company on the Dashboard first.</TextBlock> : null}
+            </View>
           ) : null}
           <View style={styles.savedRow}>
             <TextBlock size={13} color={colors.mutedForeground} style={{ flex: 1 }}>

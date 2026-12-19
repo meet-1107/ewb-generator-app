@@ -2179,5 +2179,8 @@ export const HI: Record<string, string> = {
   "Save and check login": "सेव करें और लॉगिन जाँचें",
   "Turn on e-invoice for {0}?": "{0} के लिए ई-इनवॉइस चालू करें?",
   "Saved invoices for this GSTIN will then get an e-invoice (IRN) when you choose.": "फिर इस GSTIN के सेव इनवॉइस का ई-इनवॉइस (IRN) आप जब चाहें बना सकेंगे।",
-  "Turn on": "चालू करें"
+  "Turn on": "चालू करें",
+  "Your GSTIN": "आपका GSTIN",
+  "Showing the company you switched to. For another GSTIN, switch company on the Dashboard.": "जिस कंपनी पर आपने स्विच किया है वही दिख रही है। दूसरे GSTIN के लिए डैशबोर्ड पर कंपनी बदलें।",
+  "For another GSTIN, switch company on the Dashboard first.": "दूसरे GSTIN के लिए पहले डैशबोर्ड पर कंपनी बदलें।"
 };

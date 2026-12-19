@@ -402,10 +402,7 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
         title="API e-invoice login"
         icon="check-square"
         summary={loginSummary(einvoiceLogins?.credentials, loginGstins, Boolean(einvoiceLogins?.testMode))}
-        onPress={() => {
-          const missing = loginGstins.find((gstin) => !einvoiceLogins?.credentials.some((item) => item.gstin.toUpperCase() === gstin && item.status === 'verified'));
-          router.push({ pathname: '/einvoice-guide', params: missing ? { gstin: missing } : {} });
-        }}
+        onPress={() => router.push('/einvoice-guide')}
         testID="account-einvoice-login"
       />
 

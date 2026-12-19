@@ -45,10 +45,12 @@ export default function EinvoiceScreen() {
     return registration?.name || registration?.displayName || business?.name || '';
   };
   const loginOf = (gstin: string): EwbCredential | undefined => logins?.credentials.find((item) => item.gstin === gstin);
-  const anyOn = gstins.some((gstin) => einvoiceOn(business, gstin));
+  // Only the company switched on the dashboard is listed, so a login is never typed under another GSTIN.
+  const activeGstin = (store.activeGstin || business?.defaultGstin || business?.gstin || '').toUpperCase();
+  const shownGstin = gstins.includes(activeGstin) ? activeGstin : gstins[0] ?? '';
+  const shownList = shownGstin ? [shownGstin] : [];
   /** The GSTIN shown now, when e-invoice is on for it and it has no working login yet (none saved, or refused). */
-  const shownGstin = (store.activeGstin || business?.defaultGstin || business?.gstin || '').toUpperCase();
-  const needLogin = logins && gstins.includes(shownGstin) && einvoiceOn(business, shownGstin) && (!loginOf(shownGstin) || loginOf(shownGstin)!.status === 'refused') ? [shownGstin] : [];
+  const needLogin = logins && shownGstin && einvoiceOn(business, shownGstin) && (!loginOf(shownGstin) || loginOf(shownGstin)!.status === 'refused') ? [shownGstin] : [];
 
   const load = useCallback(async () => {
     if (!store.workspaceId) return;
@@ -117,7 +119,8 @@ export default function EinvoiceScreen() {
     await load();
   };
 
-  const saved = store.invoices.filter((invoice) => !invoice.unsaved && invoice.status !== 'draft');
+  // Only the switched company's invoices, like the Dashboard and Invoices tabs.
+  const saved = store.invoices.filter((invoice) => !invoice.unsaved && invoice.status !== 'draft' && (!shownGstin || !invoice.sellerGstin || invoice.sellerGstin.toUpperCase() === shownGstin));
   // Once the server files real e-invoices, test IRNs no longer count: those invoices wait again.
   const live = Boolean(logins?.available && !logins.testMode);
   const waiting = saved.filter((invoice) => einvoiceApplies(invoice, business) && !hasEinvoice(invoice, live))
@@ -169,7 +172,7 @@ export default function EinvoiceScreen() {
         {logins && !logins.available ? <Notice tone="warning" title="E-invoice is not switched on on the server yet" body="You can turn it on and save your login now; generating works once the server is ready." /> : null}
         {logins?.available && logins.testMode ? <Notice tone="warning" title="Test mode" body="E-invoices made now are samples (TEST-…): not filed with the portal and free. Try every step with them; real e-invoices start when test mode is turned off on the server." /> : null}
 
-        {!anyOn ? (
+        {shownGstin && !einvoiceOn(business, shownGstin) ? (
           <Card style={styles.intro}>
             <View style={[styles.icon, { backgroundColor: colors.accent }]}><EinvoiceIcon size={28} color={colors.primary} /></View>
             <TextBlock size={17} weight="bold" style={styles.center}>Does your business need e-invoices?</TextBlock>
@@ -188,10 +191,11 @@ export default function EinvoiceScreen() {
           </Card>
         ) : null}
 
-        <SectionTitle title="Your GSTINs" />
-        {gstins.length ? (
+        <SectionTitle title="Your GSTIN" />
+        {gstins.length > 1 ? <TextBlock size={12} color={colors.mutedForeground} style={{ marginTop: -6 }}>Showing the company you switched to. For another GSTIN, switch company on the Dashboard.</TextBlock> : null}
+        {shownList.length ? (
           <Card style={styles.list}>
-            {gstins.map((gstin, index) => {
+            {shownList.map((gstin, index) => {
               const on = einvoiceOn(business, gstin);
               const login = loginOf(gstin);
               const status = loginStatus(login);
@@ -231,7 +235,7 @@ export default function EinvoiceScreen() {
           <Notice title="Add your GSTIN first" body="Your business GSTIN is set in Account." action="Open account" onAction={() => router.push('/account')} />
         )}
 
-        {anyOn ? (
+        {shownGstin && einvoiceOn(business, shownGstin) ? (
           <>
             <SectionTitle title="Waiting for e-invoice" count={waiting.length} />
             {waiting.length ? (
