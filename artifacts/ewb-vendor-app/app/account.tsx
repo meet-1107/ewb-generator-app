@@ -15,10 +15,11 @@ import { LANGUAGES, setLanguage, tr, useLanguage } from '@/lib/i18n';
 import { BrandBar } from '@/components/Brand';
 import { api, SUPPORT_EMAIL, type EinvoiceLogins, type EwbCredential } from '@/lib/api';
 import { fetchFirmDetails, withFirm } from '@/lib/gstin-firm';
+import { einvoiceOn } from '@/lib/einvoice';
 import { openPlayStore } from '@/lib/play-store';
 import { pushClient } from '@/lib/push';
 
-type LoginSummary = { line: string; pill: { label: string; tone: 'green' | 'amber' | 'red' } } | null;
+type LoginSummary = { line: string; pill: { label: string; tone: 'green' | 'amber' | 'red' | 'neutral' } } | null;
 
 /** The API username saved for each GSTIN and whether the portal accepted it, in one line. */
 function loginSummary(credentials: EwbCredential[] | undefined, gstins: string[], testMode: boolean): LoginSummary {
@@ -37,11 +38,26 @@ function loginSummary(credentials: EwbCredential[] | undefined, gstins: string[]
     return { line: `API username ${login.username}`, pill: { label: testMode ? 'Saved · test mode' : 'Not verified', tone: 'amber' } };
   }
   const verified = gstins.filter((gstin) => of(gstin)?.status === 'verified').length;
-  const refused = gstins.some((gstin) => of(gstin)?.status === 'refused');
+  // E-invoices using the e-way bill API login are ready until the e-invoice portal refuses it.
+  const ready = gstins.filter((gstin) => { const login = of(gstin); return login?.status === 'verified' || (login?.source === 'ewb' && login.status !== 'refused'); }).length;
+  const refused = gstins.some((gstin) => { const login = of(gstin); return login?.status === 'refused' && login.source !== 'ewb'; });
   return {
-    line: `${verified} of ${gstins.length} GSTINs verified`,
-    pill: verified === gstins.length ? { label: 'Verified', tone: 'green' } : refused ? { label: 'Fix login', tone: 'red' } : { label: 'Add login', tone: 'amber' },
+    line: ready > verified ? `${ready} of ${gstins.length} GSTINs ready` : `${verified} of ${gstins.length} GSTINs verified`,
+    pill: ready === gstins.length ? { label: verified === gstins.length ? 'Verified' : 'Ready', tone: 'green' } : refused ? { label: 'Fix login', tone: 'red' } : { label: 'Add login', tone: 'amber' },
   };
+}
+
+/** The e-invoice box: only GSTINs with e-invoices turned on need a login, so with all of them off it asks for nothing. */
+function einvoiceLoginSummary(credentials: EwbCredential[] | undefined, gstins: string[], onGstins: string[], testMode: boolean): LoginSummary {
+  if (!credentials) return null;
+  if (!onGstins.length) {
+    const shared = gstins.some((gstin) => credentials.some((item) => item.gstin.toUpperCase() === gstin && item.source === 'ewb' && item.status !== 'refused'));
+    return {
+      line: shared ? 'Turned off · your e-way bill API login is used when you turn it on' : 'Turned off · needed only after you turn on e-invoices',
+      pill: { label: 'Off', tone: 'neutral' },
+    };
+  }
+  return loginSummary(credentials, onGstins, testMode);
 }
 
 function ApiLoginBox({ title, icon, summary, onPress }: { title: string; icon: keyof typeof Feather.glyphMap; summary: LoginSummary; onPress: () => void; testID?: string }) {
@@ -84,12 +100,15 @@ export default function AccountScreen() {
   }, [workspaceId]));
 
   const business = store.business;
+  // The API login boxes speak for the company switched to on the Dashboard only, like the login screens they open.
   const loginGstins = useMemo(() => {
     const list = new Set<string>();
     if (business?.gstin) list.add(business.gstin.toUpperCase());
     for (const registration of business?.gstRegistrations ?? []) list.add(registration.gstin.toUpperCase());
-    return [...list];
-  }, [business]);
+    const all = [...list];
+    const active = (store.activeGstin || business?.defaultGstin || business?.gstin || '').toUpperCase();
+    return all.includes(active) ? [active] : all.slice(0, 1);
+  }, [business, store.activeGstin]);
   const registrations = business?.gstRegistrations ?? [];
   // One-line summaries for the Bank entry, Cash entry, Expenses and Party ledger rows.
   const books = useMemo(() => {
@@ -406,7 +425,7 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
       <ApiLoginBox
         title="API E-invoice login"
         icon="check-square"
-        summary={loginSummary(einvoiceLogins?.credentials, loginGstins, Boolean(einvoiceLogins?.testMode))}
+        summary={einvoiceLoginSummary(einvoiceLogins?.credentials, loginGstins, loginGstins.filter((gstin) => einvoiceOn(business, gstin)), Boolean(einvoiceLogins?.testMode))}
         onPress={() => router.push('/einvoice-guide')}
         testID="account-einvoice-login"
       />

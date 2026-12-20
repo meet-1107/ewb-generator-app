@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, Pressable, StyleSheet, View } from 'react-native';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -45,13 +45,19 @@ export default function EwbLoginScreen() {
   // right there, before it is sent to the portal (a refusal, and one of the 3 checks every 15 minutes).
   const checkUsername = () => { const problem = usernameProblem(username); if (problem?.stop) setStop(problem); };
 
+  const business = store.business;
   const gstins = useMemo(() => {
     const list = new Set<string>();
-    if (store.business?.gstin) list.add(store.business.gstin);
-    for (const registration of store.business?.gstRegistrations ?? []) list.add(registration.gstin);
-    for (const credential of saved) list.add(credential.gstin);
+    if (business?.gstin) list.add(business.gstin.toUpperCase());
+    for (const registration of business?.gstRegistrations ?? []) list.add(registration.gstin.toUpperCase());
     return [...list];
-  }, [saved, store.business]);
+  }, [business]);
+  // Only the company switched to on the Dashboard (or the GSTIN of the bill that opened this screen).
+  const activeGstin = (store.activeGstin || business?.defaultGstin || business?.gstin || '').toUpperCase();
+  const asked = params.gstin && !gstinProblem(params.gstin) ? params.gstin.toUpperCase() : '';
+  const shownGstin = asked || (gstins.includes(activeGstin) ? activeGstin : gstins[0] ?? '');
+  const company = business?.gstRegistrations?.find((item) => item.gstin.toUpperCase() === shownGstin)?.name || business?.name || '';
+  const shownLogin = saved.find((item) => item.gstin.toUpperCase() === shownGstin);
 
   const load = useCallback(async () => {
     if (!store.workspaceId) return;
@@ -75,15 +81,20 @@ export default function EwbLoginScreen() {
 
   const open = (gstin: string) => {
     setEditing(gstin);
-    setUsername(saved.find((item) => item.gstin === gstin)?.username ?? '');
+    setUsername(saved.find((item) => item.gstin.toUpperCase() === gstin)?.username ?? '');
     setPassword('');
     setStop(null);
   };
 
+  // No working login for the company shown: ask for its API username and password straight away (once per visit).
+  const askedOnce = useRef(false);
   useEffect(() => {
-    if (loaded && params.gstin && !gstinProblem(params.gstin)) open(params.gstin);
+    if (!loaded || askedOnce.current || !shownGstin) return;
+    if (!asked && (!canStore || (shownLogin && shownLogin.status !== 'refused'))) return;
+    askedOnce.current = true;
+    open(shownGstin);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loaded, params.gstin]);
+  }, [loaded, shownGstin, asked, canStore]);
 
   const save = async () => {
     if (!editing) return;
@@ -144,9 +155,9 @@ export default function EwbLoginScreen() {
         {loaded && provider === 'test' && required ? <Notice tone="warning" title="Test mode" body="Bills are checked by gstinapi.in but not filed with NIC. Ask the app owner to switch to live mode." /> : null}
         {!canStore ? <Notice tone="warning" title="Server setup needed" body="The server cannot store passwords securely yet (EWB_CREDENTIALS_SECRET is not set)." /> : null}
         <ApiLoginHero
-          done={loaded && gstins.length > 0 && gstins.every((gstin) => saved.some((item) => item.gstin === gstin && item.status === 'verified'))}
+          done={loaded && shownLogin?.status === 'verified'}
           onShowHow={() => setShowHow(true)}
-          onEnter={() => open(gstins.find((gstin) => !saved.some((item) => item.gstin === gstin)) ?? gstins[0] ?? 'new')}
+          onEnter={() => open(shownGstin || 'new')}
         />
         <Card style={{ gap: 14 }}>
           <TextBlock size={15} weight="semibold">How to create the API login</TextBlock>
@@ -159,23 +170,25 @@ export default function EwbLoginScreen() {
           </View>
         </Card>
         <Card style={{ padding: 0, gap: 0 }}>
-          {gstins.map((gstin, index) => {
-            const credential = saved.find((item) => item.gstin === gstin);
-            return (
-              <React.Fragment key={gstin}>
-                {index ? <Divider inset={64} /> : null}
-                <ListRow
-                  icon="key"
-                  title={gstin}
-                  detail={credential ? `${credential.username} · ${credential.status === 'refused' ? 'refused by the portal (error 108) · tap to fix' : credential.status === 'unchecked' ? 'saved, not verified yet' : credential.status === 'verified' ? `verified ${formatDate(credential.verifiedAt ?? credential.updatedAt)}` : `saved ${formatDate(credential.updatedAt)}`}` : 'No login saved'}
-                  right={<StatusPill label={!credential ? 'Missing' : credential.status === 'refused' ? 'Fix login' : credential.status === 'unchecked' ? 'Not verified' : credential.status === 'verified' ? 'Verified' : 'Saved'} tone={!credential || credential.status === 'unchecked' ? 'amber' : credential.status === 'refused' ? 'red' : 'green'} />}
-                  onPress={() => open(gstin)}
-                />
-              </React.Fragment>
-            );
-          })}
-          {gstins.length ? <Divider /> : null}
-          <ListRow icon="plus" title="Add another GSTIN" onPress={() => open('new')} />
+          {shownGstin ? (
+            <>
+              <View style={styles.companyHead}>
+                <TextBlock size={13} weight="semibold">{company ? `${company} · ${shownGstin}` : shownGstin}</TextBlock>
+                {gstins.length > 1 && !asked ? <TextBlock size={12} color={colors.mutedForeground}>For another GSTIN, switch company on the Dashboard first.</TextBlock> : null}
+              </View>
+              <Divider />
+              <ListRow
+                icon="key"
+                title={shownLogin ? 'API username and password' : 'Enter API username and password'}
+                detail={shownLogin ? `${shownLogin.username} · ${shownLogin.status === 'refused' ? 'refused by the portal (error 108) · tap to fix' : shownLogin.status === 'unchecked' ? 'saved, not verified yet' : shownLogin.status === 'verified' ? `verified ${formatDate(shownLogin.verifiedAt ?? shownLogin.updatedAt)}` : `saved ${formatDate(shownLogin.updatedAt)}`}` : `No login saved for ${shownGstin}`}
+                right={<StatusPill label={!shownLogin ? 'Missing' : shownLogin.status === 'refused' ? 'Fix login' : shownLogin.status === 'unchecked' ? 'Not verified' : shownLogin.status === 'verified' ? 'Verified' : 'Saved'} tone={!shownLogin || shownLogin.status === 'unchecked' ? 'amber' : shownLogin.status === 'refused' ? 'red' : 'green'} />}
+                onPress={() => open(shownGstin)}
+                testID="ewb-login-current"
+              />
+            </>
+          ) : (
+            <ListRow icon="plus" title="Add your GSTIN and API login" onPress={() => open('new')} />
+          )}
         </Card>
       </KeyboardAwareScrollViewCompat>
 
@@ -201,7 +214,7 @@ export default function EwbLoginScreen() {
           <Field label="API password" required value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" hint={passwordHint(password)} />
         </View>}
       </Sheet>
-      <ApiLoginWorkflow visible={showHow} onClose={() => setShowHow(false)} onEnter={() => open(gstins.find((gstin) => !saved.some((item) => item.gstin === gstin)) ?? gstins[0] ?? 'new')} />
+      <ApiLoginWorkflow visible={showHow} onClose={() => setShowHow(false)} onEnter={() => open(shownGstin || 'new')} />
     </View>
   );
 }
@@ -209,4 +222,5 @@ export default function EwbLoginScreen() {
 const styles = StyleSheet.create({
   body: { padding: 16, gap: 14, maxWidth: 720, width: '100%', alignSelf: 'center' },
   formHead: { borderRadius: 12, padding: 12, gap: 6 },
+  companyHead: { paddingHorizontal: 16, paddingVertical: 12, gap: 3 },
 });
