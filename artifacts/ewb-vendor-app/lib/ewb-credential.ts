@@ -57,7 +57,7 @@ export const looksLikeApiUsername = (username: string) => /_API_/i.test(username
 
 /** Hint under the username box: what a full API username looks like. */
 export function usernameHint(username: string) {
-  if (!username.trim()) return 'Looks like ABC@2020_API_XYZ — the grey part from the portal plus your 3 letters.';
+  if (!username.trim()) return 'Looks like ABC@2020_API_XYZ\nThe grey part from the portal plus your 3 letters.';
   return looksLikeApiUsername(username) ? 'Format looks right.' : 'Missing _API_. Type the full username: the grey part from the portal plus your 3 letters (e.g. ABC@2020_API_XYZ).';
 }
 

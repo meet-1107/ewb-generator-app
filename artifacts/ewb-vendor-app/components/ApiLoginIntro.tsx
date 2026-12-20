@@ -79,17 +79,20 @@ function Rise({ delay = 0, children }: { delay?: number; children: React.ReactNo
 }
 
 /**
- * Top of the portal-login screen: why this setup is needed, and the one tap to see how.
- * `done` = every GSTIN already has a working login (then it shrinks to a quiet line).
+ * The setup block of the portal-login screen, in the order a new user needs it: how to make the API
+ * login (the guide with the Hindi voice), the portal to make it on, then the button for someone who
+ * already has one. `done` = the login is verified: a plain card with the guide and the portal only.
  */
 export function ApiLoginHero({ onShowHow, onEnter, done }: { onShowHow: () => void; onEnter: () => void; done: boolean }) {
   const colors = useColors();
+  const openPortal = () => void Linking.openURL(EWB_PORTAL_URL);
   if (done) {
     return (
-      <Pressable onPress={onShowHow} style={[styles.quiet, { borderColor: colors.border }]} accessibilityRole="button">
-        <Feather name="play-circle" size={18} color={colors.primary} />
-        <TextBlock size={13} color={colors.primary} weight="semibold">How to create an API login (2 min guide)</TextBlock>
-      </Pressable>
+      <View style={[styles.doneCard, { borderColor: colors.border, backgroundColor: colors.card }]}>
+        <TextBlock size={15} weight="semibold">Need a new API login?</TextBlock>
+        <Button title="How to create API username & password? Click here" icon="play-circle" onPress={onShowHow} testID="api-login-how" />
+        <Button title="Open e-way bill portal" icon="external-link" variant="outline" onPress={openPortal} testID="api-login-portal" />
+      </View>
     );
   }
   return (
@@ -105,27 +108,27 @@ export function ApiLoginHero({ onShowHow, onEnter, done }: { onShowHow: () => vo
       </Rise>
       <Rise delay={300}>
         <TextBlock size={13} color="#e4efe9" style={{ lineHeight: 19 }}>
-          The government files your e-way bills only through an API login made for your GSTIN. It is not your normal portal password. Create it once in about 5 minutes and you are ready for every bill.
+          Make an API username and password once on the e-way bill portal, in about 5 minutes. It is not your normal portal password.
         </TextBlock>
       </Rise>
       <Rise delay={450}>
-        <View style={styles.badges}>
-          {['⏱ 5 minutes', '🔒 Stored encrypted', '🎁 Free credits after setup'].map((label) => (
-            <View key={label} style={styles.badge}><TextBlock size={12} weight="semibold" color="#ffffff">{label}</TextBlock></View>
-          ))}
-        </View>
-      </Rise>
-      <Rise delay={600}>
         <View style={{ gap: 10 }}>
           <Pressable onPress={onShowHow} style={styles.howButton} accessibilityRole="button" testID="api-login-how">
             <Feather name="play-circle" size={20} color="#175b42" />
-            <TextBlock size={15} weight="bold" color="#175b42">How to create API username & password? Click here</TextBlock>
+            <TextBlock size={15} weight="bold" color="#175b42" style={{ flex: 1 }}>How to create API username & password? Click here</TextBlock>
+          </Pressable>
+          <Pressable onPress={openPortal} style={styles.portalButton} accessibilityRole="link" testID="api-login-portal">
+            <Feather name="external-link" size={18} color="#ffffff" />
+            <TextBlock size={14} weight="semibold" color="#ffffff">Open e-way bill portal</TextBlock>
           </Pressable>
           <Pressable onPress={onEnter} style={styles.haveButton} accessibilityRole="button" testID="api-login-have">
+            <Feather name="key" size={16} color="#ffffff" />
             <TextBlock size={14} weight="semibold" color="#ffffff">I have a username with _API_ — enter it</TextBlock>
-            <Feather name="arrow-right" size={16} color="#ffffff" />
           </Pressable>
         </View>
+      </Rise>
+      <Rise delay={600}>
+        <TextBlock size={12} color="#cfe3da" style={{ textAlign: 'center' }}>Free credits after setup · password stored encrypted</TextBlock>
       </Rise>
     </LinearGradient>
   );
@@ -302,11 +305,10 @@ export function ApiLoginWorkflow({ visible, onClose, onEnter }: { visible: boole
 const styles = StyleSheet.create({
   hero: { borderRadius: 18, padding: 18, gap: 10, overflow: 'hidden' },
   helloRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  badges: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  badge: { backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5 },
   howButton: { backgroundColor: '#f2d48a', borderRadius: 12, paddingVertical: 13, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 10 },
   haveButton: { borderRadius: 12, paddingVertical: 11, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, borderWidth: 1, borderColor: 'rgba(255,255,255,0.4)' },
-  quiet: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 12, padding: 12 },
+  portalButton: { borderRadius: 12, paddingVertical: 12, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: 'rgba(255,255,255,0.14)' },
+  doneCard: { borderWidth: 1, borderRadius: 16, padding: 16, gap: 10 },
   modalTop: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1 },
   footer: { paddingHorizontal: 16, paddingTop: 12, borderTopWidth: 1 },
   pausedBadge: { position: 'absolute', top: 54, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },

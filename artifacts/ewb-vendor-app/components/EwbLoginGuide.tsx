@@ -58,7 +58,7 @@ export function EwbLoginGuide({ visible, gstin, onClose }: { visible: boolean; g
   const video = useTutorialVideo();
   const addLogin = () => {
     onClose();
-    router.push({ pathname: '/ewb-login', params: { gstin, from: 'ewb' } });
+    router.push({ pathname: '/ewb-login', params: { gstin, from: 'ewb', enter: '1' } });
   };
   return (
     <Sheet

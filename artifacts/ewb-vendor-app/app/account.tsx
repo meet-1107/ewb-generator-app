@@ -7,14 +7,13 @@ import { useColors } from '@/hooks/useColors';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
 import { useAuth } from '@/state/auth';
 import { useFinancialYear } from '@/state/financial-year';
-import { defaultBank, firmFor, formatRupees, gstinProblem, INVOICE_COLORS, invoiceAccent, stateForGstin, templates, type GstRegistration } from '@/lib/domain';
+import { defaultBank, formatRupees, INVOICE_COLORS, invoiceAccent, templates } from '@/lib/domain';
 import { accountBook, accountLabel, CASH, inPeriod, partySummaries, periodRange, scopedEntries } from '@/lib/ledger';
 import { Button, Card, ColorField, Divider, Heading, ListRow, Notice, Page, SectionTitle, Sheet, StatusPill, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { LANGUAGES, setLanguage, tr, useLanguage } from '@/lib/i18n';
 import { BrandBar } from '@/components/Brand';
 import { api, SUPPORT_EMAIL, type EinvoiceLogins, type EwbCredential } from '@/lib/api';
-import { fetchFirmDetails, withFirm } from '@/lib/gstin-firm';
 import { einvoiceOn } from '@/lib/einvoice';
 import { openPlayStore } from '@/lib/play-store';
 import { pushClient } from '@/lib/push';
@@ -109,7 +108,6 @@ export default function AccountScreen() {
     const active = (store.activeGstin || business?.defaultGstin || business?.gstin || '').toUpperCase();
     return all.includes(active) ? [active] : all.slice(0, 1);
   }, [business, store.activeGstin]);
-  const registrations = business?.gstRegistrations ?? [];
   // One-line summaries for the Bank entry, Cash entry, Expenses and Party ledger rows.
   const books = useMemo(() => {
     // Balances as at the end of the financial year selected on the dashboard (its closing = next year's opening).
@@ -127,106 +125,6 @@ export default function AccountScreen() {
       pay: parties.reduce((sum, party) => sum + Math.max(0, -party.balance), 0),
     };
   }, [store.entries, store.activeGstin, business, records.invoices, records.purchases, fy.range, fy.isCurrent]);
-  const name = auth.user?.displayName || (auth.previewMode ? 'Preview workspace' : auth.user?.email) || 'Your account';
-  const initials = name.split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase();
-
-  const addRegistration = async () => {
-    if (!business) return;
-    const result = await dialog.prompt({
-      title: 'Add GST registration',
-      message: 'For businesses registered in more than one state. Format and check digit are validated; the portal is not contacted.',
-      inputLabel: 'GSTIN',
-      placeholder: '29AABCT1332L1ZA',
-      autoCapitalize: 'characters',
-      requireInput: true,
-      confirmLabel: 'Add',
-      validate: ({ text }) => {
-        const gstin = text.toUpperCase();
-        if (registrations.some((item) => item.gstin === gstin)) return 'This GSTIN is already added.';
-        return gstinProblem(gstin);
-      },
-    });
-    if (!result) return;
-    const gstin = result.text.toUpperCase();
-    const state = stateForGstin(gstin)?.name ?? '';
-    // Another GSTIN can be another firm: its name and address come from the GST record.
-    // Only when the record cannot be fetched does the user type them.
-    const found = await fetchFirmDetails(gstin);
-    const firm = found ? await confirmFirm(gstin, found) : await askFirm(gstin, { name: '', address: '', pincode: '' });
-    if (!firm) return;
-    await store.saveBusiness({ ...business, gstRegistrations: [...registrations, { gstin, displayName: firm.name, state, isDefault: false, ...firm }] });
-    dialog.toast(`${gstin} added as ${firm.name}`, 'success');
-  };
-
-  /** Shows the firm fetched from the GST record for confirmation; Edit lets the user correct it. */
-  const confirmFirm = async (gstin: string, found: { name: string; address: string; pincode: string }) => {
-    const ok = await dialog.confirm({ title: 'Is this the firm for this GSTIN?', message: `${gstin}
-
-${found.name}
-${found.address}${found.pincode ? ` - ${found.pincode}` : ''}
-
-From the GST record. It is printed on sales and purchases made with this GSTIN.`, confirmLabel: 'Yes, save', cancelLabel: 'Edit', icon: 'check-circle' });
-    return ok ? found : askFirm(gstin, found, true);
-  };
-
-  /** Asks for the firm name, address and PIN of a GSTIN (prefilled); null when cancelled. */
-  const askFirm = async (gstin: string, current: { name: string; address: string; pincode: string }, fromRecord = false) => {
-    const name = await dialog.prompt({ title: `Firm for ${gstin}`, message: fromRecord ? 'Filled from the GST record. This name is printed on sales and purchases made with this GSTIN.' : 'This name is printed on sales and purchases made with this GSTIN.', inputLabel: 'Firm name', defaultValue: current.name, autoCapitalize: 'characters', requireInput: true, confirmLabel: 'Next' });
-    if (!name) return null;
-    const address = await dialog.prompt({ title: `Address for ${gstin}`, message: 'The place of business registered with this GSTIN.', inputLabel: 'Address', defaultValue: current.address, requireInput: true, confirmLabel: 'Next' });
-    if (!address) return null;
-    const pin = await dialog.prompt({ title: `PIN code for ${gstin}`, inputLabel: 'PIN code', defaultValue: current.pincode, requireInput: true, confirmLabel: 'Save', validate: ({ text }) => (/^[1-9]\d{5}$/.test(text.trim()) ? null : 'PIN code is 6 digits.') });
-    if (!pin) return null;
-    return { name: name.text.trim(), address: address.text.trim(), pincode: pin.text.trim() };
-  };
-
-  const refreshFirm = async (registration: GstRegistration) => {
-    if (!business) return;
-    const found = await fetchFirmDetails(registration.gstin);
-    if (!found) return dialog.toast('Could not fetch the GST record right now. Try again, or edit the details yourself.', 'danger');
-    const firm = await confirmFirm(registration.gstin, found);
-    if (!firm) return;
-    await store.saveBusiness(withFirm(business, registration.gstin, firm));
-    dialog.toast(`${registration.gstin}: ${firm.name}`, 'success');
-  };
-
-  const editFirm = async (registration: GstRegistration) => {
-    if (!business) return;
-    const firm = await askFirm(registration.gstin, firmFor(business, registration.gstin));
-    if (!firm) return;
-    await store.saveBusiness({ ...business, gstRegistrations: registrations.map((item) => (item.gstin === registration.gstin ? { ...item, ...firm, displayName: firm.name } : item)) });
-    dialog.toast(`Firm details saved for ${registration.gstin}`, 'success');
-  };
-
-  const registrationActions = async (gstin: string) => {
-    if (!business) return;
-    const registration = registrations.find((item) => item.gstin === gstin)!;
-    const choices = [
-      ...(store.activeGstin !== gstin ? ['Switch dashboard to this GSTIN'] : []),
-      'Fetch firm details from GST record',
-      'Edit firm name and address',
-      ...(!registration.isDefault ? ['Make default for new invoices', 'Remove registration'] : []),
-    ];
-    const result = await dialog.prompt({ title: gstin, message: `${firmFor(business, gstin).name} · ${registration.state}`, choices });
-    if (!result) return;
-    if (result.choice.startsWith('Fetch firm')) {
-      await refreshFirm(registration);
-    } else if (result.choice.startsWith('Edit firm')) {
-      await editFirm(registration);
-    } else if (result.choice.startsWith('Switch')) {
-      await store.setActiveGstin(gstin);
-      dialog.toast(`Showing ${gstin}`);
-    } else if (result.choice.startsWith('Make default')) {
-      await store.saveBusiness({ ...business, gstin, defaultGstin: gstin, state: registration.state, gstRegistrations: registrations.map((item) => ({ ...item, isDefault: item.gstin === gstin })) });
-      dialog.toast('Default registration updated', 'success');
-    } else {
-      const ok = await dialog.confirm({ title: 'Remove this registration?', message: 'Invoices and e-way bills already created with it are kept. You can add it again later.', confirmLabel: 'Remove', tone: 'danger', icon: 'trash-2' });
-      if (!ok) return;
-      await store.saveBusiness({ ...business, gstRegistrations: registrations.filter((item) => item.gstin !== gstin) });
-      if (store.activeGstin === gstin) await store.setActiveGstin(business.defaultGstin ?? business.gstin);
-      dialog.toast('Registration removed');
-    }
-  };
 
   // Invoice layout and its colour are chosen together in one sheet; both apply to every sales invoice.
   const [styleSheet, setStyleSheet] = useState(false);
@@ -331,35 +229,7 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
         <TextBlock size={14} weight="bold" color={colors.primary}>Back</TextBlock>
       </Pressable>
       <BrandBar />
-      <Heading eyebrow="Settings" title="Account" />
-
-      <Card style={styles.profile}>
-        <View style={[styles.avatar, { backgroundColor: colors.primary }]}><TextBlock size={18} weight="bold" color={colors.primaryForeground}>{initials || 'U'}</TextBlock></View>
-        <View style={{ flex: 1, gap: 3 }}>
-          <TextBlock size={16} weight="semibold" numberOfLines={1}>{name}</TextBlock>
-          <TextBlock size={12} color={colors.mutedForeground} numberOfLines={1}>{auth.user?.email ?? 'Test data only · not signed in'}</TextBlock>
-        </View>
-        {auth.previewMode ? <StatusPill label="Preview" tone="amber" /> : <StatusPill label="Verified" tone="green" icon="check" />}
-      </Card>
-
-      <SectionTitle title="GST registrations" count={registrations.length} action="Add" onPress={() => void addRegistration()} />
-      <Card style={{ padding: 0, gap: 0 }}>
-        {registrations.map((registration, index) => (
-          <React.Fragment key={registration.gstin}>
-            {index ? <Divider inset={64} /> : null}
-            <ListRow
-              icon="shield"
-              title={registration.gstin}
-              detail={`${firmFor(business!, registration.gstin).name} · ${registration.state || 'State not set'} · ${business?.verified && registration.gstin === business.gstin ? `verified · ${business.verified.status}` : 'format checked'}`}
-              onPress={() => void registrationActions(registration.gstin)}
-              right={<View style={{ gap: 4, alignItems: 'flex-end' }}>
-                {registration.isDefault ? <StatusPill label="Default" tone="green" /> : null}
-                {store.activeGstin === registration.gstin ? <StatusPill label="Showing" tone="blue" /> : null}
-              </View>}
-            />
-          </React.Fragment>
-        ))}
-      </Card>
+      <Heading title="Account" />
 
       <SectionTitle title="My business" />
       <Card style={{ padding: 0, gap: 0 }}>
@@ -461,8 +331,6 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
 const styles = StyleSheet.create({
   back: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 99, paddingHorizontal: 14, paddingVertical: 8, marginBottom: -4 },
   page: { gap: 14 },
-  profile: { flexDirection: 'row', alignItems: 'center', gap: 13 },
-  avatar: { width: 50, height: 50, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
   planTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   loginIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
 });

@@ -1,12 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Linking, Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, Card, Divider, Field, ListRow, Notice, ScreenHeader, Sheet, StatusPill, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { CredentialProgress } from '@/components/CredentialProgress';
-import { EWB_PORTAL_URL, EwbLoginSteps, useTutorialVideo } from '@/components/EwbLoginGuide';
 import { useColors } from '@/hooks/useColors';
 import { api, ApiError, type EwbCredential } from '@/lib/api';
 import { formatDate, gstinProblem } from '@/lib/domain';
@@ -20,7 +19,7 @@ import { useAppStore } from '@/state/app-store';
  * which stores it encrypted and uses it only to call the e-way bill system.
  */
 export default function EwbLoginScreen() {
-  const params = useLocalSearchParams<{ gstin?: string; from?: string }>();
+  const params = useLocalSearchParams<{ gstin?: string; from?: string; enter?: string }>();
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const store = useAppStore();
@@ -36,7 +35,6 @@ export default function EwbLoginScreen() {
   const [newGstin, setNewGstin] = useState('');
   const [busy, setBusy] = useState(false);
   const [savedOk, setSavedOk] = useState(false);
-  const video = useTutorialVideo();
   const [showHow, setShowHow] = useState(false);
   /** A username that can never work: shown instead of spending a portal check on it. */
   const [stop, setStop] = useState<UsernameProblem | null>(null);
@@ -58,6 +56,7 @@ export default function EwbLoginScreen() {
   const shownGstin = asked || (gstins.includes(activeGstin) ? activeGstin : gstins[0] ?? '');
   const company = business?.gstRegistrations?.find((item) => item.gstin.toUpperCase() === shownGstin)?.name || business?.name || '';
   const shownLogin = saved.find((item) => item.gstin.toUpperCase() === shownGstin);
+  const verified = loaded && shownLogin?.status === 'verified';
 
   const load = useCallback(async () => {
     if (!store.workspaceId) return;
@@ -86,15 +85,15 @@ export default function EwbLoginScreen() {
     setStop(null);
   };
 
-  // No working login for the company shown: ask for its API username and password straight away (once per visit).
+  // The login form opens only on a tap: most people do not have an API username yet, so the screen
+  // shows how to make one first. The one exception is a button that already said "enter API login".
   const askedOnce = useRef(false);
   useEffect(() => {
-    if (!loaded || askedOnce.current || !shownGstin) return;
-    if (!asked && (!canStore || (shownLogin && shownLogin.status !== 'refused'))) return;
+    if (!loaded || askedOnce.current || !shownGstin || params.enter !== '1') return;
     askedOnce.current = true;
     open(shownGstin);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loaded, shownGstin, asked, canStore]);
+  }, [loaded, shownGstin, params.enter]);
 
   const save = async () => {
     if (!editing) return;
@@ -154,21 +153,8 @@ export default function EwbLoginScreen() {
         {loaded && provider !== 'none' && !required ? <Notice title="Not needed right now" body="The server is using the sandbox provider, which does not need a portal login." /> : null}
         {loaded && provider === 'test' && required ? <Notice tone="warning" title="Test mode" body="Bills are checked by gstinapi.in but not filed with NIC. Ask the app owner to switch to live mode." /> : null}
         {!canStore ? <Notice tone="warning" title="Server setup needed" body="The server cannot store passwords securely yet (EWB_CREDENTIALS_SECRET is not set)." /> : null}
-        <ApiLoginHero
-          done={loaded && shownLogin?.status === 'verified'}
-          onShowHow={() => setShowHow(true)}
-          onEnter={() => open(shownGstin || 'new')}
-        />
-        <Card style={{ gap: 14 }}>
-          <TextBlock size={15} weight="semibold">How to create the API login</TextBlock>
-          <TextBlock size={12} color={colors.mutedForeground}>One-time setup for each GSTIN. The API login is different from your normal portal login.</TextBlock>
-          <EwbLoginSteps />
-          <View style={{ gap: 10 }}>
-            <Button title="Step-by-step guide with pictures" icon="book-open" onPress={() => router.push('/ewb-setup')} testID="ewb-login-guide" />
-            <Button title="Watch setup video" icon="play-circle" variant="outline" onPress={() => void video.open()} testID="ewb-login-video" />
-            <Button title="Open e-way bill portal" icon="external-link" variant="outline" onPress={() => void Linking.openURL(EWB_PORTAL_URL)} />
-          </View>
-        </Card>
+        {/* Not set up yet: the setup block comes first. Verified: the company's login first, the guide under it. */}
+        {verified ? null : <ApiLoginHero done={false} onShowHow={() => setShowHow(true)} onEnter={() => open(shownGstin || 'new')} />}
         <Card style={{ padding: 0, gap: 0 }}>
           {shownGstin ? (
             <>
@@ -190,6 +176,7 @@ export default function EwbLoginScreen() {
             <ListRow icon="plus" title="Add your GSTIN and API login" onPress={() => open('new')} />
           )}
         </Card>
+        {verified ? <ApiLoginHero done onShowHow={() => setShowHow(true)} onEnter={() => open(shownGstin || 'new')} /> : null}
       </KeyboardAwareScrollViewCompat>
 
       <Sheet

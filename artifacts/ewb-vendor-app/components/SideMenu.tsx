@@ -6,6 +6,7 @@ import { Button, Divider, Field, IconButton, ListRow, Segmented, SelectField, Sh
 import { useDialog } from '@/components/Dialog';
 import { router } from 'expo-router';
 import { useColors } from '@/hooks/useColors';
+import { useGstRegistrations } from '@/hooks/useGstRegistrations';
 import { useSupportUnread } from '@/state/support';
 import { SUPPORT_EMAIL } from '@/lib/api';
 import { firmFor, relativeTime, STATES, type Business } from '@/lib/domain';
@@ -18,8 +19,8 @@ const stateOptions = STATES.map((state) => ({ value: state.name, label: state.na
 type EditMode = 'profile' | 'contact';
 
 /**
- * The left panel (menu button on the dashboard): business profile, contact
- * details and preferences, each editable from here.
+ * The left panel (menu button on the dashboard): the signed-in email, business profile, GST registrations,
+ * contact details and preferences, each editable from here.
  */
 export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () => void }) {
   const colors = useColors();
@@ -30,6 +31,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
   const dialog = useDialog();
   const theme = useThemePreference();
   const supportUnread = useSupportUnread(visible);
+  const gst = useGstRegistrations();
   const panelWidth = Math.min(340, Math.round(width * 0.86));
   const slide = useRef(new Animated.Value(0)).current;
   const [shown, setShown] = useState(visible);
@@ -92,9 +94,25 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
             <Section title="Business profile" action="Edit" onAction={() => edit('profile')}>
               <ListRow icon="briefcase" title={business?.name || 'Not set'} detail={[business?.address, business?.state, business?.pincode].filter(Boolean).join(', ') || 'Add your address'} onPress={() => edit('profile')} testID="menu-profile" />
               <Divider inset={64} />
-              <ListRow icon="shield" title="GSTIN" detail={business?.gstin || 'Not added'} />
-              <Divider inset={64} />
               <ListRow icon="at-sign" title="Business email" detail={business?.email || 'Not added · tap to add'} onPress={() => edit('contact')} testID="menu-business-contact" />
+            </Section>
+
+            <Section title="GST registrations" action="Add" onAction={() => void gst.addRegistration()}>
+              {gst.registrations.length ? gst.registrations.map((registration, index) => (
+                <React.Fragment key={registration.gstin}>
+                  {index ? <Divider inset={64} /> : null}
+                  <ListRow
+                    icon="shield"
+                    // GSTIN and firm name on one line; only a long name runs on to the next. The status goes in
+                    // plain lines below instead of pills, so the GSTIN keeps the full width and is never split.
+                    title={[registration.gstin, business ? firmFor(business, registration.gstin).name : ''].filter(Boolean).join(' · ')}
+                    detail={registration.state || 'State not set'}
+                    lines={[registration.isDefault ? 'Default for new invoices' : '', store.activeGstin === registration.gstin ? 'Showing on the dashboard' : '']}
+                    onPress={() => void gst.registrationActions(registration.gstin)}
+                    testID={`menu-gstin-${registration.gstin}`}
+                  />
+                </React.Fragment>
+              )) : <ListRow icon="shield" title="GSTIN" detail={business?.gstin || 'Not added'} />}
             </Section>
 
             <Section title="Contact details">
