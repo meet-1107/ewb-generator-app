@@ -237,7 +237,11 @@ export type EinvoiceResult =
   | { ok: false; code: string; message: string };
 
 export const EINVOICE_LOGIN_INVALID =
-  "Your e-invoice API username or password is not accepted. These are NOT your GST portal login or your e-way bill API login: create them on einvoice1.gst.gov.in → API Registration → Create API User → Through GSP → Chartered Information Systems Private Limited, then save them in E-invoice.";
+  "Your e-invoice API username or password is not accepted. Use the API login made for our GSP, not your GST portal login. If you have none that works, create one on einvoice1.gst.gov.in → API Registration → Create API User → Through GSP → Chartered Information Systems Private Limited, then save it in E-invoice.";
+
+/** When the e-invoice portal refuses the e-way bill API login that e-invoices tried first. */
+export const EWB_LOGIN_NOT_FOR_EINVOICE = (gstin: string) =>
+  `The e-invoice portal did not accept your e-way bill API login for ${gstin}, so this GSTIN needs its own e-invoice API login. Create it on einvoice1.gst.gov.in → API Registration → Create API User → Through GSP → Chartered Information Systems Private Limited, then save it in E-invoice.`;
 
 function failure(error: unknown): { ok: false; code: string; message: string } {
   if (error instanceof GstinApiError) {

@@ -214,7 +214,7 @@ export function rowFor(uid: string, account: DirectoryUser | undefined, workspac
 async function build(): Promise<Snapshot> {
   const [accounts, ids, suspended] = await Promise.all([directory().list(), listWorkspaceIds(), suspendedAccounts()]);
   const workspaces = new Map<string, Workspace>();
-  const loaded = await mapLimit(ids, 10, (id) => peekWorkspace(id, { ewbs: true, requests: true, syncKeys: ["business/profile"], syncNames: ["invoices"] }));
+  const loaded = await mapLimit(ids, 10, (id) => peekWorkspace(id, { ewbs: true, requests: true, einvoices: true, syncKeys: ["business/profile"], syncNames: ["invoices"] }));
   loaded.forEach((workspace, index) => { if (workspace) workspaces.set(ids[index]!, workspace); });
 
   const byUid = new Map<string, DirectoryUser>(accounts.map((account) => [account.uid, account]));
@@ -399,6 +399,71 @@ export async function activity(range: Range) {
     days,
     activeSeries: days.map((row) => ({ day: row.day, value: row.activeUsers })),
     opensSeries: days.map((row) => ({ day: row.day, value: row.opens })),
+    users,
+  };
+}
+
+export type DailyDocCounts = { invoices: number; ewbs: number; einvoices: number };
+export type DailyDocUserRow = DailyDocCounts & { day: string; uid: string; email: string | null; name: string | null; businessName: string | null; gstin: string | null };
+
+/**
+ * Documents made each India-time day, platform-wide and per account: saved sales invoices
+ * (any non-purchase document that is not a draft, by its creation time), e-way bills (by
+ * generation time, cancelled ones included) and e-invoices that got a real IRN (by when it
+ * came back, cancelled ones included; test-mode IRNs left out).
+ */
+export function dailyDocuments(range: Range, snap: Pick<Snapshot, "users" | "workspaces">) {
+  const days = daysOf(range);
+  const byDay = new Map(days.map((day) => [day, { invoices: 0, ewbs: 0, einvoices: 0, users: new Set<string>() }]));
+  const byUserDay = new Map<string, DailyDocCounts & { day: string; uid: string }>();
+  const add = (uid: string, at: string | null | undefined, field: keyof DailyDocCounts) => {
+    if (!at || !inRange(at, range)) return;
+    const day = istDay(at);
+    const total = byDay.get(day);
+    if (!total) return;
+    total[field] += 1;
+    total.users.add(uid);
+    const key = `${day}|${uid}`;
+    const row = byUserDay.get(key) ?? { day, uid, invoices: 0, ewbs: 0, einvoices: 0 };
+    row[field] += 1;
+    byUserDay.set(key, row);
+  };
+  for (const [uid, workspace] of snap.workspaces) {
+    for (const record of Object.values(workspace.sync["invoices"] ?? {})) {
+      const invoice = record.data as { kind?: string; status?: string; unsaved?: boolean; createdAt?: string } | undefined;
+      if (record.deleted || !invoice || invoice.unsaved || invoice.status === "draft" || invoice.kind === "purchase") continue;
+      add(uid, invoice.createdAt ?? record.updatedAt, "invoices");
+    }
+    for (const ewb of Object.values(workspace.ewbs ?? {})) add(uid, ewb.generatedAt, "ewbs");
+    for (const einvoice of Object.values(workspace.einvoices ?? {})) {
+      if (!einvoice.irn || einvoice.testMode || (einvoice.state !== "generated" && einvoice.state !== "cancelled")) continue;
+      add(uid, einvoice.completedAt ?? einvoice.createdAt, "einvoices");
+    }
+  }
+  const accounts = new Map(snap.users.map((user) => [user.uid, user]));
+  const users: DailyDocUserRow[] = [...byUserDay.values()].map((row) => {
+    const account = accounts.get(row.uid);
+    return { ...row, email: account?.email ?? null, name: account?.name ?? null, businessName: account?.businessName ?? null, gstin: account?.gstin ?? null };
+  }).sort((a, b) => b.day.localeCompare(a.day) || (b.invoices + b.ewbs + b.einvoices) - (a.invoices + a.ewbs + a.einvoices));
+  const rows = days.map((day) => {
+    const total = byDay.get(day)!;
+    return { day, invoices: total.invoices, ewbs: total.ewbs, einvoices: total.einvoices, users: total.users.size };
+  });
+  const sum = (field: keyof DailyDocCounts) => rows.reduce((total, row) => total + row[field], 0);
+  const today = rows.find((row) => row.day === istDay(new Date().toISOString())) ?? null;
+  return {
+    range,
+    summary: {
+      invoices: sum("invoices"), ewbs: sum("ewbs"), einvoices: sum("einvoices"),
+      users: new Set(users.map((row) => row.uid)).size,
+      today: today ? { invoices: today.invoices, ewbs: today.ewbs, einvoices: today.einvoices, users: today.users } : { invoices: 0, ewbs: 0, einvoices: 0, users: 0 },
+    },
+    days: rows,
+    series: {
+      invoices: rows.map((row) => ({ day: row.day, value: row.invoices })),
+      ewbs: rows.map((row) => ({ day: row.day, value: row.ewbs })),
+      einvoices: rows.map((row) => ({ day: row.day, value: row.einvoices })),
+    },
     users,
   };
 }

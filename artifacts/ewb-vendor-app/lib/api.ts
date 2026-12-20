@@ -164,7 +164,8 @@ export type CewbRecord = {
   generatedAt: string;
 };
 /** `status`: what the portal last said (verified / saved unchecked / refused by a bill); null on older logins. */
-export type EwbCredential = { gstin: string; username: string; updatedAt: string; status?: 'verified' | 'unchecked' | 'refused' | null; verifiedAt?: string | null };
+/** `source` (e-invoice logins only): 'ewb' when the GSTIN uses its e-way bill API login for e-invoices. */
+export type EwbCredential = { gstin: string; username: string; updatedAt: string; status?: 'verified' | 'unchecked' | 'refused' | null; verifiedAt?: string | null; source?: 'einvoice' | 'ewb' };
 type Movement = { fromPlace?: string; fromState?: string };
 export type ProviderIssue = { field: string; section: 'seller' | 'buyer' | 'invoice' | 'items' | 'transport'; message: string };
 export type Plan = { id: string; name: string; pricePaise: number; cadence: string; ewbLimit: number | null; gstins: number; users: number; features: string[] };
@@ -236,8 +237,11 @@ export const api = {
   saveEwbCredential: (gstin: string, username: string, password: string) =>
     request<{ credential: EwbCredential; checked: boolean; rateLimited?: boolean; message: string; welcomeCredits?: number; balance?: number }>('/ewb-credentials', { method: 'PUT', body: { gstin, username, password }, timeoutMs: 55_000 }),
   deleteEwbCredential: (gstin: string) => request<{ ok: true }>(`/ewb-credentials/${encodeURIComponent(gstin)}`, { method: 'DELETE' }),
-  /** E-invoice portal API logins (a separate API user from the e-way bill one). */
+  /** The login each GSTIN uses for e-invoices: its own e-invoice API login, else its working e-way bill API login (source 'ewb'). */
   einvoiceCredentials: () => request<EinvoiceLogins>('/einvoice-credentials', { timeoutMs: 15_000 }),
+  /** Asks the e-invoice portal once whether the GSTIN's e-way bill API login works for e-invoices too. */
+  checkEwbLoginForEinvoice: (gstin: string) =>
+    request<{ status: 'verified' | 'refused' | 'unchecked' | 'own'; message: string }>('/einvoice-credentials/check-ewb', { method: 'POST', body: { gstin }, timeoutMs: 40_000 }),
   saveEinvoiceCredential: (gstin: string, username: string, password: string) =>
     request<{ credential: EwbCredential; message: string; verified?: boolean }>('/einvoice-credentials', { method: 'PUT', body: { gstin, username, password }, timeoutMs: 40_000 }),
   deleteEinvoiceCredential: (gstin: string) => request<{ ok: true }>(`/einvoice-credentials/${encodeURIComponent(gstin)}`, { method: 'DELETE' }),

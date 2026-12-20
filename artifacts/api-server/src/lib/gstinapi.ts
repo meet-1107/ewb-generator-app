@@ -158,8 +158,8 @@ export function ewaybillCall<T = Record<string, unknown>>(path: string, credenti
 }
 
 /**
- * POST an e-invoice operation (IRN). `path` is relative to /v1/einvoice. The e-invoice portal has its
- * own API user (einv_username), separate from the e-way bill one, though both are made for the same GSP.
+ * POST an e-invoice operation (IRN). `path` is relative to /v1/einvoice. The login (einv_username) is
+ * the GSTIN's API user for our GSP: usually the e-way bill API login, else one made on the e-invoice portal.
  * Retried only when the caller says it is safe (a repeated generate returns the IRN already made).
  */
 export function einvoiceCall<T = Record<string, unknown>>(path: string, credentials: EwbCredentials, fields: Record<string, unknown>, options: { retries?: number; testMode?: boolean; timeoutMs?: number } = {}) {

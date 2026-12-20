@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Switch, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -62,6 +62,21 @@ export default function EinvoiceScreen() {
   }, [store.workspaceId]);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
+  // E-invoice on, using the e-way bill API login: the e-invoice portal is asked once whether it accepts it.
+  const checked = useRef(new Set<string>());
+  const shownLogin = shownGstin ? loginOf(shownGstin) : undefined;
+  const shownOn = Boolean(shownGstin && einvoiceOn(business, shownGstin));
+  useEffect(() => {
+    if (!shownOn || shownLogin?.source !== 'ewb' || shownLogin.status !== 'unchecked' || checked.current.has(shownGstin)) return;
+    checked.current.add(shownGstin);
+    api.checkEwbLoginForEinvoice(shownGstin).then(async (result) => {
+      if (result.status === 'verified') dialog.toast(result.message, 'success');
+      else if (result.status === 'refused') await dialog.alert({ title: 'E-invoice login needed', message: result.message, tone: 'warning' });
+      if (result.status !== 'unchecked') await load();
+    }, () => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownOn, shownGstin, shownLogin?.source, shownLogin?.status]);
+
   // From the login form: the steps for this GSTIN; "I have it" there comes back to this form.
   const showGuide = () => {
     const gstin = editing;
@@ -70,7 +85,8 @@ export default function EinvoiceScreen() {
   };
   const open = (gstin: string) => {
     setEditing(gstin);
-    setUsername(loginOf(gstin)?.username ?? '');
+    const login = loginOf(gstin);
+    setUsername(login && login.source !== 'ewb' ? login.username : '');
     setPassword('');
   };
   // Opened from an invoice whose GSTIN has no login yet: straight to that login.
@@ -163,7 +179,18 @@ export default function EinvoiceScreen() {
     if (einvoice?.cancelledAt) return <StatusPill label="Cancelled" tone="red" icon="x" />;
     return einvoice?.testMode ? <StatusPill label="Test IRN" tone="amber" icon="check" /> : <StatusPill label="IRN" tone="green" icon="check" />;
   };
-  const loginStatus = (login?: EwbCredential) => (!login ? { label: 'Add login', tone: 'amber' as const } : login.status === 'refused' ? { label: 'Fix login', tone: 'red' as const } : login.status === 'verified' ? { label: 'Verified', tone: 'green' as const } : { label: 'Saved', tone: 'neutral' as const });
+  const loginStatus = (login?: EwbCredential) => (!login ? { label: 'Add login', tone: 'amber' as const } : login.status === 'refused' ? (login.source === 'ewb' ? { label: 'Add login', tone: 'amber' as const } : { label: 'Fix login', tone: 'red' as const }) : login.status === 'verified' ? { label: 'Verified', tone: 'green' as const } : { label: login.source === 'ewb' ? 'Ready' : 'Saved', tone: 'neutral' as const });
+  const loginDetail = (login?: EwbCredential) => {
+    if (!login) return 'Needed to generate e-invoices for this GSTIN';
+    if (login.source === 'ewb') {
+      if (login.status === 'refused') return 'Your e-way bill API login was not accepted for e-invoices · tap to add an e-invoice login';
+      return `${login.username} · your e-way bill API login${login.status === 'verified' ? ', verified for e-invoices' : ', used for e-invoices too'}`;
+    }
+    return `${login.username}${login.status === 'refused' ? ' · refused by the portal, tap to fix' : login.status === 'verified' ? ' · verified with the portal' : ' · not checked yet'}`;
+  };
+  /** The e-way bill API login this GSTIN uses for e-invoices, when the e-invoice portal has not refused it. */
+  const sharedLogin = editing ? loginOf(editing) : undefined;
+  const sharedInUse = sharedLogin?.source === 'ewb' && sharedLogin.status !== 'refused' ? sharedLogin : undefined;
 
   return (
     <>
@@ -186,8 +213,13 @@ export default function EinvoiceScreen() {
               <View style={[styles.guideIcon, { backgroundColor: colors.accent }]}><Feather name="key" size={18} color={colors.primary} /></View>
               <TextBlock size={15} weight="semibold" style={{ flex: 1 }}>How to create the e-invoice API login</TextBlock>
             </View>
-            <TextBlock size={12} color={colors.mutedForeground}>{needLogin.length === 1 ? `Needed for ${needLogin[0]}.` : `Needed for ${needLogin.length} GSTINs.`} One time on the e-invoice portal, in 7 short steps. It is separate from your GST portal login and from your e-way bill API login.</TextBlock>
-            <Button title="See the steps" icon="book-open" onPress={() => router.push({ pathname: '/einvoice-guide', params: needLogin.length === 1 ? { gstin: needLogin[0] } : {} })} testID="einvoice-guide-open" />
+            {loginOf(needLogin[0])?.source === 'ewb' ? (
+              <TextBlock size={12} color={colors.mutedForeground}>{`The e-invoice portal did not accept your e-way bill API login for ${needLogin[0]}, so it needs its own e-invoice API login. One time on the e-invoice portal, in 10 short steps.`}</TextBlock>
+            ) : (
+              <TextBlock size={12} color={colors.mutedForeground}>{`Needed for ${needLogin[0]}. Already made an e-way bill API login for it through our GSP? Add that one: e-invoices use it too. Otherwise create an e-invoice API login on the e-invoice portal, in 10 short steps.`}</TextBlock>
+            )}
+            <Button title="See the steps" icon="book-open" onPress={() => router.push({ pathname: '/einvoice-guide', params: { gstin: needLogin[0] } })} testID="einvoice-guide-open" />
+            {!loginOf(needLogin[0]) ? <Button title="Add e-way bill API login" icon="truck" variant="outline" onPress={() => router.push({ pathname: '/ewb-login', params: { gstin: needLogin[0], from: 'ewb' } })} testID="einvoice-add-ewb-login" /> : null}
           </Card>
         ) : null}
 
@@ -221,7 +253,7 @@ export default function EinvoiceScreen() {
                     <ListRow
                       icon="key"
                       title="E-invoice API login"
-                      detail={login ? `${login.username}${login.status === 'refused' ? ' · refused by the portal, tap to fix' : login.status === 'verified' ? ' · verified with the portal' : ' · not checked yet'}` : 'Needed to generate e-invoices for this GSTIN'}
+                      detail={loginDetail(login)}
                       right={<StatusPill label={status.label} tone={status.tone} />}
                       onPress={() => open(gstin)}
                       testID={`einvoice-login-${gstin}`}
@@ -266,13 +298,14 @@ export default function EinvoiceScreen() {
         onClose={() => { if (!busy) setEditing(null); }}
         title={`E-invoice login for ${editing ?? ''}`}
         footer={<View style={{ flexDirection: 'row', gap: 10 }}>
-          {editing && loginOf(editing) ? <Button title="Remove" variant="danger" onPress={() => void remove(editing)} style={{ flex: 1 }} /> : null}
+          {editing && loginOf(editing) && loginOf(editing)!.source !== 'ewb' ? <Button title="Remove" variant="danger" onPress={() => void remove(editing)} style={{ flex: 1 }} /> : null}
           <Button title={busy ? 'Checking with the portal…' : 'Check and save'} onPress={() => void save()} loading={busy} style={{ flex: 2 }} testID="einvoice-login-save" />
         </View>}
       >
         <View style={{ paddingHorizontal: 18, gap: 12 }}>
           <View style={[styles.formHead, { backgroundColor: colors.muted }]}>
-            <TextBlock size={12} color={colors.mutedForeground} style={{ lineHeight: 17 }}>The API username and password you created on the e-invoice portal under API Registration → Create API User → Through GSP. Not your GST portal login or your e-way bill API login. It is checked with the portal when you save.</TextBlock>
+            {sharedInUse ? <TextBlock size={12} weight="semibold" style={{ lineHeight: 17 }}>{`E-invoices already use your e-way bill API login (${sharedInUse.username}). Save a login here only if you made a separate one for e-invoices.`}</TextBlock> : null}
+            <TextBlock size={12} color={colors.mutedForeground} style={{ lineHeight: 17 }}>An API login made for our GSP: on the e-invoice portal under API Registration → Create API User → Through GSP. Not your GST portal login. It is checked with the portal when you save.</TextBlock>
             <Pressable onPress={showGuide} accessibilityRole="link" hitSlop={8} testID="einvoice-login-how">
               <TextBlock size={13} weight="semibold" color={colors.primary}>Don’t have it yet? See how to create it →</TextBlock>
             </Pressable>

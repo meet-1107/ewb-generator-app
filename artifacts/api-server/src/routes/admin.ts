@@ -1,7 +1,7 @@
 import { Router, type IRouter, type Request, type Response } from "express";
 import { z } from "zod";
 import { adminAudit, ADMIN_ROLES, allow, bootstrapEmails, can, forgetRole, maskEmail, maskGstin, PERMISSIONS, recentSignIn, requireAdmin, ROLE_LABELS, type AdminIdentity } from "../lib/admin-auth";
-import { activity, rowFor, apiCalls, inRange, invalidateSnapshot, overview, paymentJourneys, paymentOutcome, providerQuota, reconcile, snapshot, summarizeApi, type EwbRow, type PaymentStepRow, type PurchaseRow, type Range, type UserRow } from "../lib/admin-data";
+import { activity, dailyDocuments, rowFor, apiCalls, inRange, invalidateSnapshot, overview, paymentJourneys, paymentOutcome, providerQuota, reconcile, snapshot, summarizeApi, type EwbRow, type PaymentStepRow, type PurchaseRow, type Range, type UserRow } from "../lib/admin-data";
 import { directory } from "../lib/admin-directory";
 import { accountsFor, daysOf, indexQueryOf, metricsReady, overviewFromCounters, setMetricsReady, usersPage } from "../lib/admin-counters";
 import { rebuildPage } from "../lib/metrics-rebuild";
@@ -244,6 +244,17 @@ router.get("/activity", allow("users"), async (req, res) => {
       };
       return pii ? user : { ...user, email: maskEmail(user.email), name: user.name ? `${user.name.slice(0, 1)}•••` : null, gstin: maskGstin(user.gstin) };
     }),
+  });
+});
+
+/* ---------- Documents made each day, and by whom ---------- */
+
+router.get("/daily-documents", allow("users"), async (req, res) => {
+  const data = dailyDocuments(rangeOf(req), await snapshot());
+  const pii = can(req.admin!, "pii");
+  res.json({
+    ...data,
+    users: pii ? data.users : data.users.map((row) => ({ ...row, email: maskEmail(row.email), name: row.name ? `${row.name.slice(0, 1)}•••` : null, gstin: maskGstin(row.gstin) })),
   });
 });
 

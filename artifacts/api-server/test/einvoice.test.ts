@@ -48,8 +48,10 @@ before(async () => {
   gstinServer = createServer(async (req, res) => {
     const body = await readBody(req);
     mock.calls.push({ url: req.url ?? "", body });
+    if (req.url === "/v1/ewaybill/credentials/test") return json(res, 200, { success: true, valid: true, kind: "e-way bill", message: "These credentials work." });
     if (req.url === "/v1/einvoice/credentials/test") {
-      return json(res, 200, body["einv_username"] === "WRONG_USER"
+      // SHOP_API_NOEINV: an e-way bill API login that the e-invoice portal does not accept.
+      return json(res, 200, body["einv_username"] === "WRONG_USER" || body["einv_username"] === "SHOP_API_NOEINV"
         ? { success: true, valid: false, kind: "e-invoice", message: "Invalid login credentials", error_code: "108" }
         : { success: true, valid: true, kind: "e-invoice", message: "These e-invoice API credentials work." });
     }
@@ -311,6 +313,73 @@ describe("e-invoice routes (gstinapi adapter, mocked provider)", () => {
     assert.equal(right.body["credential"].status, "verified");
     assert.equal(mock.calls.at(-1)!.url, "/v1/einvoice/credentials/test");
     assert.equal(mock.calls.at(-1)!.body["einv_username"], "SHOP_EINV_API");
+  });
+
+  describe("the e-way bill API login, used for e-invoices too", () => {
+    async function withEwbLogin(username: string) {
+      const ws = workspace();
+      const saved = await ws.call("PUT", "/ewb-credentials", { gstin: SELLER, username, password: "secret" });
+      assert.equal(saved.status, 200, JSON.stringify(saved.body));
+      return ws;
+    }
+    const einvoiceLogins = async (ws: ReturnType<typeof workspace>) => (await ws.call("GET", "/einvoice-credentials")).body["credentials"] as { gstin: string; username: string; status: string; source: string }[];
+
+    it("makes e-invoices with it, without asking for a second login", async () => {
+      const ws = await withEwbLogin("SHOP_API_EWB");
+      assert.deepEqual((await einvoiceLogins(ws)).map(({ gstin, username, status, source }) => ({ gstin, username, status, source })), [{ gstin: SELLER, username: "SHOP_API_EWB", status: "unchecked", source: "ewb" }]);
+      const check = await ws.call("POST", "/einvoice-credentials/check-ewb", { gstin: SELLER });
+      assert.equal(check.body["status"], "verified", JSON.stringify(check.body));
+      assert.equal(mock.calls.at(-1)!.url, "/v1/einvoice/credentials/test");
+      assert.equal(mock.calls.at(-1)!.body["einv_username"], "SHOP_API_EWB");
+      assert.equal((await einvoiceLogins(ws))[0]!.status, "verified");
+      const made = await ws.call("POST", "/einvoice/generate", { input: invoice("s1", "SHARE-1") });
+      assert.equal(made.status, 201, JSON.stringify(made.body));
+      assert.equal(mock.calls.at(-1)!.body["einv_username"], "SHOP_API_EWB");
+    });
+
+    it("tries it on the first e-invoice when it was never checked", async () => {
+      const ws = await withEwbLogin("SHOP_API_EWB");
+      const made = await ws.call("POST", "/einvoice/generate", { input: invoice("s2", "SHARE-2") });
+      assert.equal(made.status, 201, JSON.stringify(made.body));
+      assert.equal(mock.calls.at(-1)!.body["einv_username"], "SHOP_API_EWB");
+      assert.equal((await einvoiceLogins(ws))[0]!.status, "verified");
+    });
+
+    it("asks for an e-invoice login only once the e-invoice portal refused it", async () => {
+      const ws = await withEwbLogin("SHOP_API_NOEINV");
+      const check = await ws.call("POST", "/einvoice-credentials/check-ewb", { gstin: SELLER });
+      assert.equal(check.body["status"], "refused");
+      assert.match(check.body["message"], /did not accept your e-way bill API login/);
+      assert.equal((await einvoiceLogins(ws))[0]!.status, "refused");
+      const missing = await ws.call("POST", "/einvoice/generate", { input: invoice("s3", "SHARE-3") });
+      assert.equal(missing.status, 428);
+      assert.match(missing.body["message"], /did not accept your e-way bill API login/);
+      // The e-way bill login itself still works for e-way bills.
+      assert.equal((await ws.call("GET", "/ewb-credentials")).body["credentials"][0].status, "verified");
+      // Its own e-invoice login then takes over.
+      assert.equal((await ws.call("PUT", "/einvoice-credentials", { gstin: SELLER, username: "SHOP_EINV_API", password: "secret" })).status, 200);
+      assert.deepEqual((await einvoiceLogins(ws)).map(({ username, source }) => ({ username, source })), [{ username: "SHOP_EINV_API", source: "einvoice" }]);
+      const made = await ws.call("POST", "/einvoice/generate", { input: invoice("s3", "SHARE-3") });
+      assert.equal(made.status, 201, JSON.stringify(made.body));
+      assert.equal(mock.calls.at(-1)!.body["einv_username"], "SHOP_EINV_API");
+    });
+
+    it("stops using it when an e-invoice is refused for its login", async () => {
+      const ws = await withEwbLogin("SHOP_API_EWB");
+      mock.next = "login";
+      const refused = await ws.call("POST", "/einvoice/generate", { input: invoice("s4", "SHARE-4") });
+      assert.equal(refused.body["code"], "LOGIN_INVALID");
+      assert.match(refused.body["message"], /did not accept your e-way bill API login/);
+      assert.equal((await einvoiceLogins(ws))[0]!.status, "refused");
+      assert.equal((await ws.call("POST", "/einvoice/generate", { input: invoice("s4", "SHARE-4") })).status, 428);
+    });
+
+    it("is not used before it worked for e-way bills", async () => {
+      const ws = workspace();
+      const check = await ws.call("POST", "/einvoice-credentials/check-ewb", { gstin: SELLER });
+      assert.equal(check.status, 404);
+      assert.equal((await einvoiceLogins(ws)).length, 0);
+    });
   });
 
   it("cancels an IRN for 5 credits; its number cannot get another one", async () => {

@@ -248,6 +248,12 @@ export type EwbCredential = {
    */
   status?: "verified" | "unchecked" | "refused";
   verifiedAt?: string;
+  /**
+   * E-way bill logins only: what the e-invoice portal said about this same login. NIC lets an API
+   * user made for e-way bills through a GSP make e-invoices through the same GSP, so e-invoices try
+   * it first. Absent until tried; a new login saved for the GSTIN starts without it.
+   */
+  einvoice?: { status: "verified" | "refused"; at: string };
 };
 
 /** `updatedAt`: when the device made the change (newest wins). `receivedAt`: when the server stored it (what `since` compares). */
@@ -264,7 +270,10 @@ export type Workspace = {
   wallet: Wallet;
   cewbs: Record<string, CewbRecord>;
   ewbCredentials: Record<string, EwbCredential>;
-  /** E-invoice portal API logins per GSTIN (a separate API user from the e-way bill one). */
+  /**
+   * E-invoice API logins per GSTIN, saved by the user. A GSTIN without one uses its e-way bill API
+   * login (above) for e-invoices, unless the e-invoice portal refused that login.
+   */
   einvCredentials?: Record<string, EwbCredential>;
   /** E-invoices (IRN) by invoice id. */
   einvoices: Record<string, EinvoiceRecord>;
@@ -722,7 +731,7 @@ async function firestoreDoc<T, R>(collection: string, id: string, fn: (current: 
 
 /** What `peekWorkspace` loads besides the small fields. */
 /** syncNames: every record of these sync collections (e.g. "invoices" for the admin's invoice counts). */
-export type PeekSpec = { ewbs?: boolean; requests?: boolean; syncKeys?: string[]; syncNames?: string[] };
+export type PeekSpec = { ewbs?: boolean; requests?: boolean; einvoices?: boolean; syncKeys?: string[]; syncNames?: string[] };
 
 /** Every workspace that has been created, by id. */
 export async function listWorkspaceIds(): Promise<string[]> {
@@ -763,7 +772,7 @@ export async function peekWorkspace(id: string, spec: PeekSpec = {}): Promise<Wo
       if (record) (sync[name] ??= {})[recordId] = record;
     }
     for (const name of spec.syncNames ?? []) if (full.sync[name]) sync[name] = { ...sync[name], ...full.sync[name] };
-    return { ...full, ewbs: spec.ewbs ? full.ewbs : {}, requests: spec.requests ? full.requests : {}, gst: {}, cewbs: {}, einvoices: {}, sync };
+    return { ...full, ewbs: spec.ewbs ? full.ewbs : {}, requests: spec.requests ? full.requests : {}, gst: {}, cewbs: {}, einvoices: spec.einvoices ? full.einvoices : {}, sync };
   }
   const { db } = await firestore();
   const root = db.collection("workspaces").doc(id);
@@ -773,6 +782,7 @@ export async function peekWorkspace(id: string, spec: PeekSpec = {}): Promise<Wo
   const records = (docs: { data(): unknown }[]) => docs.map((doc) => doc.data() as RecordDoc);
   if (spec.ewbs) for (const doc of records((await root.collection("ewbs").get()).docs)) workspace.ewbs[doc.key] = JSON.parse(doc.json) as EwbRecord;
   if (spec.requests) for (const doc of records((await root.collection("requests").get()).docs)) workspace.requests[doc.key] = JSON.parse(doc.json) as EwbRequest;
+  if (spec.einvoices) for (const doc of records((await root.collection("einvoices").get()).docs)) workspace.einvoices[doc.key] = JSON.parse(doc.json) as EinvoiceRecord;
   if (spec.syncKeys?.length) {
     const snaps = await db.getAll(...spec.syncKeys.map((key) => root.collection("sync").doc(docId(key))));
     for (const item of snaps) {

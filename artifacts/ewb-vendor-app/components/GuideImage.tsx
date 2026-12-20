@@ -10,18 +10,26 @@ import { useColors } from '@/hooks/useColors';
 const MAX_ZOOM = 6;
 const DOUBLE_TAP_ZOOM = 2.5;
 
-/** A marked portal screenshot; a tap opens it full screen, where it can be pinched or double-tapped to zoom and dragged. */
-export function GuideImage({ source, label, height = 190 }: { source: ImageSourcePropType; label: string; height?: number }) {
+/**
+ * A marked portal screenshot; a tap opens it full screen, where it can be pinched or double-tapped to zoom and dragged.
+ * `fitWidth`: the picture fills the width at its own shape (no empty bands), with the zoom hint under it.
+ */
+export function GuideImage({ source, label, height = 190, fitWidth = false }: { source: ImageSourcePropType; label: string; height?: number; fitWidth?: boolean }) {
   const colors = useColors();
   const [open, setOpen] = useState(false);
+  const asset = fitWidth ? Image.resolveAssetSource(source) : null;
+  const ratio = asset?.width && asset?.height ? asset.width / asset.height : null;
+  const hint = (
+    <View style={[ratio ? styles.zoomBelow : styles.zoom, { backgroundColor: colors.primary }]}>
+      <Feather name="zoom-in" size={12} color={colors.primaryForeground} />
+      <TextBlock size={11} weight="bold" color={colors.primaryForeground}>Tap to zoom</TextBlock>
+    </View>
+  );
   return (
     <>
       <Pressable onPress={() => setOpen(true)} accessibilityRole="imagebutton" accessibilityLabel={`${label}. Tap to open and zoom`} style={({ pressed }) => [styles.frame, { borderColor: colors.border, backgroundColor: colors.card, opacity: pressed ? 0.85 : 1 }]}>
-        <Image source={source} style={{ width: '100%', height }} resizeMode="contain" />
-        <View style={[styles.zoom, { backgroundColor: colors.primary }]}>
-          <Feather name="zoom-in" size={12} color={colors.primaryForeground} />
-          <TextBlock size={11} weight="bold" color={colors.primaryForeground}>Tap to zoom</TextBlock>
-        </View>
+        <Image source={source} style={ratio ? { width: '100%', aspectRatio: ratio, borderRadius: 10 } : { width: '100%', height }} resizeMode="contain" />
+        {hint}
       </Pressable>
       <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)} statusBarTranslucent supportedOrientations={['portrait', 'landscape']}>
         {/* Gestures inside a Modal need their own root on Android. */}
@@ -118,6 +126,7 @@ function ZoomView({ source, onClose }: { source: ImageSourcePropType; onClose: (
 const styles = StyleSheet.create({
   frame: { borderWidth: 1, borderRadius: 14, overflow: 'hidden', padding: 4 },
   zoom: { position: 'absolute', right: 8, bottom: 8, flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 12, paddingHorizontal: 8, paddingVertical: 4 },
+  zoomBelow: { alignSelf: 'flex-end', flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 12, paddingHorizontal: 8, paddingVertical: 4, marginTop: 6, marginRight: 2, marginBottom: 2 },
   full: { flex: 1, backgroundColor: '#000', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   close: { position: 'absolute', right: 16, width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.18)', alignItems: 'center', justifyContent: 'center' },
   hint: { position: 'absolute', alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 16, paddingHorizontal: 12, paddingVertical: 6, marginHorizontal: 16 },

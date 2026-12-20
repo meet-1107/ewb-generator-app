@@ -307,9 +307,10 @@ export default function EinvoiceGenerateScreen() {
             {logins && !logins.available ? <Notice tone="warning" title="E-invoice is not switched on on the server yet" body="Generating works once the server is ready." /> : null}
             {testMode && !blockers.length ? <Notice tone="warning" title="Test mode" body="You get a sample IRN (TEST-…): not filed with the portal, no credits used. Use it to try the steps." /> : null}
             {logins && !login && !blockers.length ? (
-              <Notice tone="warning" title="Add the e-invoice login first" body={`The e-invoice API login for ${gstin} is not saved yet.`} action="Add login" onAction={() => router.push({ pathname: '/(tabs)/einvoice', params: { gstin } })} />
+              <Notice tone="warning" title="Add the API login first" body={`No API login is saved for ${gstin} yet. Your e-way bill API login works for e-invoices too, or add an e-invoice API login.`} action="Add login" onAction={() => router.push({ pathname: '/(tabs)/einvoice', params: { gstin } })} />
             ) : null}
-            {login?.status === 'refused' && !testMode ? <Notice tone="danger" title="Last e-invoice login was refused" body="Save the correct e-invoice API login in the E-invoice tab, then generate again." action="Fix login" onAction={() => router.push({ pathname: '/(tabs)/einvoice', params: { gstin } })} /> : null}
+            {login?.status === 'refused' && login.source === 'ewb' && !testMode ? <Notice tone="warning" title="E-invoice login needed" body="The e-invoice portal did not accept your e-way bill API login for this GSTIN. Add an e-invoice API login in the E-invoice tab, then generate." action="Add login" onAction={() => router.push({ pathname: '/(tabs)/einvoice', params: { gstin } })} /> : null}
+            {login?.status === 'refused' && login.source !== 'ewb' && !testMode ? <Notice tone="danger" title="Last e-invoice login was refused" body="Save the correct e-invoice API login in the E-invoice tab, then generate again." action="Fix login" onAction={() => router.push({ pathname: '/(tabs)/einvoice', params: { gstin } })} /> : null}
 
             {missingSac.length ? (
               <Card style={{ gap: 10 }}>

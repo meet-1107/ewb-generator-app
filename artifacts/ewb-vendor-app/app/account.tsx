@@ -27,6 +27,11 @@ function loginSummary(credentials: EwbCredential[] | undefined, gstins: string[]
   if (gstins.length <= 1) {
     const login = gstins[0] ? of(gstins[0]) : credentials[0];
     if (!login) return { line: 'Not added yet · tap for the steps', pill: { label: 'Add login', tone: 'amber' } };
+    // E-invoices using the e-way bill API login.
+    if (login.source === 'ewb') {
+      if (login.status === 'refused') return { line: 'E-way bill API login not accepted for e-invoices · tap for the steps', pill: { label: 'Add login', tone: 'amber' } };
+      return { line: `Uses your e-way bill API login ${login.username}`, pill: { label: login.status === 'verified' ? 'Verified' : 'Ready', tone: 'green' } };
+    }
     if (login.status === 'verified') return { line: `API username ${login.username}`, pill: { label: 'Verified', tone: 'green' } };
     if (login.status === 'refused') return { line: `API username ${login.username} · refused by the portal`, pill: { label: 'Fix login', tone: 'red' } };
     return { line: `API username ${login.username}`, pill: { label: testMode ? 'Saved · test mode' : 'Not verified', tone: 'amber' } };

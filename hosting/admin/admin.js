@@ -315,6 +315,7 @@
     { group: "Monitor" },
     { id: "overview", label: "Overview", permission: "overview" },
     { id: "activity", label: "Active users", permission: "users" },
+    { id: "daily", label: "Documents per day", permission: "users" },
     { id: "users", label: "Users & businesses", permission: "users" },
     { id: "support", label: "Support", permission: "support" },
     { id: "logins", label: "Portal login checks", permission: "users" },
@@ -553,6 +554,56 @@
           h("div", { class: "card" }, h("h2", {}, "Latest e-way bills"), table([{ label: "Bill", key: "ewbNumber", mono: true }, { label: "User", render: (r) => r.userEmail ?? "—" }, { label: "Generated", render: (r) => when(r.generatedAt) }, { label: "Status", render: (r) => badge(r.status) }], o.recent.ewbs, { onRow: (r) => go(`ewbs/${r.uid}/${r.id}`), empty: "No e-way bills yet." })),
           o.payments ? h("div", { class: "card" }, h("h2", {}, "Latest payments"), table([{ label: "User", render: (r) => r.userEmail ?? "—" }, { label: "Amount", num: true, render: (r) => inr(r.amountPaise) }, { label: "Credits", num: true, key: "credits" }, { label: "Paid", render: (r) => when(r.paidAt) }], o.recent.payments, { onRow: (r) => go(`payments/${r.uid}/${r.id}`), empty: "No payments yet." })) : null),
         o.recent.admin.length ? h("div", { class: "card section" }, h("h2", {}, "Recent admin activity"), auditTable(o.recent.admin)) : null,
+      );
+    },
+
+    async daily(view, params) {
+      view.append(head("Documents per day", "Sales invoices, e-way bills and e-invoices made each day (India time), and which accounts made them. Sales invoices: saved, not drafts or purchases. E-way bills: every bill generated, cancelled ones included. E-invoices: real IRNs only, cancelled ones included.", rangePicker(render)));
+      const body = h("div", {}, loading());
+      view.append(body);
+      const d = await api(`/daily-documents?${rangeQuery()}`);
+      const s = d.summary;
+      const days = [...d.days].reverse();
+      const busyDays = days.filter((r) => r.invoices || r.ewbs || r.einvoices);
+      let picked = params[0] && busyDays.some((r) => r.day === params[0]) ? params[0] : "";
+      const counts = (r) => `${num(r.invoices)} invoices · ${num(r.ewbs)} e-way bills · ${num(r.einvoices)} e-invoices`;
+      const userBox = h("div", {});
+      const dayName = (value) => day(`${value}T12:00:00+05:30`);
+      const showUsers = () => {
+        const rows = picked ? d.users.filter((r) => r.day === picked) : d.users;
+        const note = picked ? counts(days.find((r) => r.day === picked) || { invoices: 0, ewbs: 0, einvoices: 0 }) : "One row per account per day, newest day first. Tap a row to open the account.";
+        put(userBox, h("p", { class: "note" }, note), table([
+          { label: "Date", render: (r) => dayName(r.day) },
+          { label: "Name / email", wrap: true, render: (r) => h("div", {}, h("div", { style: "font-weight:600" }, r.name || r.businessName || "—"), h("div", { class: "note", style: "margin:0" }, r.email || r.uid)) },
+          { label: "Business", wrap: true, render: (r) => h("div", {}, r.businessName || "—", r.gstin ? h("div", { class: "note mono", style: "margin:0" }, r.gstin) : null) },
+          { label: "Sales invoices", num: true, render: (r) => num(r.invoices) },
+          { label: "E-way bills", num: true, render: (r) => num(r.ewbs) },
+          { label: "E-invoices", num: true, render: (r) => num(r.einvoices) },
+        ], rows, { onRow: (r) => go(`users/${r.uid}`), empty: picked ? "No documents on this day." : "No documents in this period." }));
+      };
+      const daySelect = h("select", { class: "input", "aria-label": "Show users for", onchange: (e) => { picked = e.target.value; showUsers(); } },
+        h("option", { value: "" }, "All days"), busyDays.map((r) => h("option", { value: r.day, selected: r.day === picked }, `${dayName(r.day)} (${num(r.users)} users)`)));
+      showUsers();
+      put(body,
+        h("div", { class: "note", style: "margin:-8px 0 12px" }, rangeText()),
+        h("div", { class: "grid kpis" },
+          tile("Sales invoices today", num(s.today.invoices), `${num(s.invoices)} in period`),
+          tile("E-way bills today", num(s.today.ewbs), `${num(s.ewbs)} in period`),
+          tile("E-invoices today", num(s.today.einvoices), `${num(s.einvoices)} in period`),
+          tile("Users making documents today", num(s.today.users), `${num(s.users)} different accounts in period`)),
+        h("div", { class: "grid three section" }, dayChart("Sales invoices per day", d.series.invoices), dayChart("E-way bills per day", d.series.ewbs), dayChart("E-invoices per day", d.series.einvoices)),
+        h("div", { class: "card section" }, h("h2", {}, "Day by day"),
+          h("p", { class: "note", style: "margin-top:0" }, "Tap a day to see who made the documents."),
+          table([
+            { label: "Date", render: (r) => dayName(r.day) },
+            { label: "Sales invoices", num: true, render: (r) => num(r.invoices) },
+            { label: "E-way bills", num: true, render: (r) => num(r.ewbs) },
+            { label: "E-invoices", num: true, render: (r) => num(r.einvoices) },
+            { label: "Users", num: true, render: (r) => num(r.users) },
+          ], days, { onRow: (r) => { if (!r.users) return; picked = r.day; daySelect.value = r.day; showUsers(); userBox.scrollIntoView({ behavior: "smooth", block: "start" }); }, empty: "No days in this period." })),
+        h("div", { class: "card section" },
+          h("div", { style: "display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap" }, h("h2", { style: "margin:0" }, "Which user made them"), daySelect),
+          userBox),
       );
     },
 

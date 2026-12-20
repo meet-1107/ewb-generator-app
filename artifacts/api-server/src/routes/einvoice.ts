@@ -3,7 +3,7 @@ import { Router, type IRouter } from "express";
 import { z } from "zod";
 import { ewbProvider } from "../providers/ewb-provider";
 import { placeOf, testCredentials, transactionTypeOf } from "../providers/gstinapi-ewb-provider";
-import { buildEinvoicePayload, cancelEinvoice, EINVOICE_CANCEL_REASONS, EINVOICE_LOGIN_INVALID, einvoiceDocType, einvoiceIssues, generateEinvoice, type EinvoiceCancelResult, type EinvoiceInput, type EinvoiceResult } from "../providers/gstinapi-einvoice";
+import { buildEinvoicePayload, cancelEinvoice, EINVOICE_CANCEL_REASONS, EINVOICE_LOGIN_INVALID, EWB_LOGIN_NOT_FOR_EINVOICE, einvoiceDocType, einvoiceIssues, generateEinvoice, type EinvoiceCancelResult, type EinvoiceInput, type EinvoiceResult } from "../providers/gstinapi-einvoice";
 import { einvoiceTestMode } from "../lib/gstinapi";
 import { currentContext } from "../lib/context";
 import { audit, withWorkspace, type EinvoiceRecord, type EwbRecord, type Workspace } from "../lib/store";
@@ -52,14 +52,50 @@ const available = () => ewbProvider?.id === "gstinapi";
 
 const recordKey = (gstin: string, number: string, docType: string) => `einv|${docKey(gstin, number)}|${docType}`;
 
-function einvoiceLogin(workspace: Workspace, gstin: string) {
+/** The login an e-invoice call uses, and where it is saved: the e-invoice login, or the e-way bill login it shares. */
+type EinvoiceLogin = { gstin: string; username: string; password: string; source: "einvoice" | "ewb" };
+
+/**
+ * The e-way bill API login of `gstin` that e-invoices may use: one that worked for e-way bills, unless
+ * the e-invoice portal refused it. NIC lets an API user made for e-way bills through a GSP make
+ * e-invoices through the same GSP, so most users need no second login.
+ */
+function sharedEwbLogin(workspace: Workspace, gstin: string) {
+  const ewb = workspace.ewbCredentials[gstin];
+  return ewb && ewb.status === "verified" && ewb.einvoice?.status !== "refused" ? ewb : null;
+}
+
+/** The login for e-invoices of `gstin`: its own e-invoice login when one is saved, else its working e-way bill login. */
+function einvoiceLogin(workspace: Workspace, gstin: string): EinvoiceLogin | null {
   const saved = workspace.einvCredentials?.[gstin];
-  if (!saved) return null;
+  const shared = saved ? null : sharedEwbLogin(workspace, gstin);
+  const login = saved ?? shared;
+  if (!login) return null;
   try {
-    return { gstin, username: saved.username, password: decryptSecret(saved.passwordEnc) };
+    return { gstin, username: login.username, password: decryptSecret(login.passwordEnc), source: saved ? "einvoice" : "ewb" };
   } catch {
     return null;
   }
+}
+
+/** Records what the e-invoice portal said about the login used: on the e-invoice login, or on the e-way bill login it shares. */
+function noteLogin(workspace: Workspace, login: EinvoiceLogin, verdict: "verified" | "refused") {
+  const now = new Date().toISOString();
+  if (login.source === "einvoice") {
+    const saved = workspace.einvCredentials?.[login.gstin];
+    if (saved) Object.assign(saved, verdict === "verified" ? { status: "verified", verifiedAt: now } : { status: "refused" });
+    return;
+  }
+  // Only the login that was tried: one saved meanwhile is tried afresh. Its e-way bill status is left as it is.
+  const ewb = workspace.ewbCredentials[login.gstin];
+  if (ewb && ewb.username === login.username) ewb.einvoice = { status: verdict, at: now };
+}
+
+/** Why a GSTIN has no e-invoice login, for the 428 answer. */
+function missingLoginMessage(workspace: Workspace, gstin: string) {
+  const ewb = workspace.ewbCredentials[gstin];
+  if (ewb?.status === "verified" && ewb.einvoice?.status === "refused") return EWB_LOGIN_NOT_FOR_EINVOICE(gstin);
+  return `Add the API login for ${gstin} first: your e-way bill API login (Account → API E-way bill login) works for e-invoices too, or an e-invoice API login (E-invoice tab).`;
 }
 
 /** The record as the app gets it. */
@@ -70,10 +106,18 @@ const view = (record: EinvoiceRecord) => {
 
 /* ---------- E-invoice portal API login (per GSTIN) ---------- */
 
+/**
+ * The login of each GSTIN for e-invoices: its own e-invoice login (`source: "einvoice"`), else its working
+ * e-way bill login (`source: "ewb"`: "unchecked" until the e-invoice portal has seen it, "refused" when that
+ * portal did not accept it, so the GSTIN needs its own e-invoice login).
+ */
 router.get("/einvoice-credentials", async (req, res) => {
-  const credentials = await withWorkspace(req.workspaceId, (workspace) =>
-    Object.values(workspace.einvCredentials ?? {}).map(({ gstin, username, updatedAt, status, verifiedAt }) => ({ gstin, username, updatedAt, status: status ?? null, verifiedAt: verifiedAt ?? null })),
-  );
+  const credentials = await withWorkspace(req.workspaceId, (workspace) => [
+    ...Object.values(workspace.einvCredentials ?? {}).map(({ gstin, username, updatedAt, status, verifiedAt }) => ({ gstin, username, updatedAt, status: status ?? null, verifiedAt: verifiedAt ?? null, source: "einvoice" as const })),
+    ...Object.values(workspace.ewbCredentials ?? {})
+      .filter((ewb) => ewb.status === "verified" && !workspace.einvCredentials?.[ewb.gstin])
+      .map(({ gstin, username, updatedAt, einvoice }) => ({ gstin, username, updatedAt, status: einvoice?.status ?? ("unchecked" as const), verifiedAt: einvoice?.status === "verified" ? einvoice.at : null, source: "ewb" as const })),
+  ]);
   res.json({ credentials, available: available(), canStore: secretsConfigured, provider: available() ? (ewbProvider!.sandbox ? "test" : "live") : "none", testMode: available() && einvoiceTestMode(), costs: { einvoice: creditCosts.einvoice, ewb: creditCosts.generate, cancel: creditCosts.einvoice_cancel } });
 });
 
@@ -119,6 +163,42 @@ router.put("/einvoice-credentials", async (req, res) => {
         ? "Saved. The portal allows only 3 login checks per GSTIN every 15 minutes, so it is checked on your first e-invoice."
         : "Saved. The login could not be checked right now; it is checked on your first e-invoice.";
   return res.json({ credential: saved, message, verified: check.valid === true });
+});
+
+/**
+ * Asks the e-invoice portal whether the GSTIN's e-way bill API login works for e-invoices too (free; it
+ * counts toward the portal's 3 login checks per GSTIN every 15 minutes). The answer is kept on the login.
+ */
+router.post("/einvoice-credentials/check-ewb", async (req, res) => {
+  const gstin = String(req.body?.gstin ?? "").trim().toUpperCase();
+  const problem = gstinProblem(gstin);
+  if (problem) return res.status(400).json({ error: "bad_request", message: problem });
+  const found = await withWorkspace(req.workspaceId, (workspace) => {
+    if (workspace.einvCredentials?.[gstin]) return { kind: "own" as const };
+    const ewb = workspace.ewbCredentials[gstin];
+    if (!ewb || ewb.status !== "verified") return { kind: "none" as const };
+    try {
+      return { kind: "ewb" as const, login: { gstin, username: ewb.username, password: decryptSecret(ewb.passwordEnc), source: "ewb" as const } };
+    } catch {
+      return { kind: "none" as const };
+    }
+  });
+  if (found.kind === "own") return res.json({ status: "own", message: "This GSTIN has its own e-invoice API login saved." });
+  if (found.kind === "none") return res.status(404).json({ error: "no_ewb_login", message: `No working e-way bill API login is saved for ${gstin}.` });
+  let check: Awaited<ReturnType<typeof testCredentials>>;
+  try {
+    check = await testCredentials(found.login, "einvoice");
+  } catch {
+    check = { valid: null, message: "" };
+  }
+  if (check.valid !== null) await withWorkspace(req.workspaceId, (workspace) => noteLogin(workspace, found.login, check.valid ? "verified" : "refused"));
+  await withWorkspace(req.workspaceId, (workspace) => audit(workspace, req.actor, "einvoice.credentials.check_ewb", gstin, check.valid === true ? "verified" : check.valid === false ? "refused" : "unchecked"));
+  if (check.valid === true) return res.json({ status: "verified", message: "Your e-way bill API login works for e-invoices too. Nothing more to set up." });
+  if (check.valid === false) {
+    const portal = (check.detail ?? "").slice(0, 200);
+    return res.json({ status: "refused", portal, message: `${portal ? `Portal said: "${portal}". ` : ""}${EWB_LOGIN_NOT_FOR_EINVOICE(gstin)}` });
+  }
+  return res.json({ status: "unchecked", message: check.rateLimited ? "The portal allows only 3 login checks every 15 minutes. Your e-way bill API login is tried on your first e-invoice." : "Could not check with the portal right now. Your e-way bill API login is tried on your first e-invoice." });
 });
 
 router.delete("/einvoice-credentials/:gstin", async (req, res) => {
@@ -176,7 +256,7 @@ router.post("/einvoice/generate", async (req, res) => {
     // Only an attempt whose outcome is unknown may have made the IRN at the portal.
     const retry = existing?.state === "unknown" || existing?.state === "pending";
     const login = einvoiceLogin(workspace, gstin);
-    if (!login) return { kind: "credentials" as const };
+    if (!login) return { kind: "credentials" as const, message: missingLoginMessage(workspace, gstin) };
     // The e-way bill is made with the IRN only when this invoice has none yet.
     let withEwb = askedEwb;
     if (withEwb) {
@@ -234,9 +314,7 @@ router.post("/einvoice/generate", async (req, res) => {
   if (claim.kind === "ewb_number") {
     return res.status(409).json({ error: "duplicate_number", message: `Invoice number ${input.invoiceNumber} already has e-way bill ${claim.ewbNumber} (for ${claim.buyerName}). Generate the e-invoice without the e-way bill, or give this invoice its own number.` });
   }
-  if (claim.kind === "credentials") {
-    return res.status(428).json({ error: "credentials_missing", gstin, message: `Add the e-invoice portal API login for ${gstin} first (E-invoice tab).` });
-  }
+  if (claim.kind === "credentials") return res.status(428).json({ error: "credentials_missing", gstin, message: claim.message });
   if (claim.kind === "credits") return insufficient(res, claim.cost, claim.balance, askedEwb ? "The e-invoice with its e-way bill" : "An e-invoice");
 
   // Phase 2: ask the portal, outside the workspace lock.
@@ -252,10 +330,9 @@ router.post("/einvoice/generate", async (req, res) => {
     const record = workspace.einvoices[key]!;
     const now = new Date().toISOString();
     record.completedAt = now;
-    const login = workspace.einvCredentials?.[gstin];
     // A test IRN proves nothing about the login.
-    if (login && result.ok && !result.testMode) Object.assign(login, { status: "verified", verifiedAt: now });
-    if (login && !result.ok && result.code === "LOGIN_INVALID") login.status = "refused";
+    if (result.ok && !result.testMode) noteLogin(workspace, claim.login, "verified");
+    if (!result.ok && result.code === "LOGIN_INVALID") noteLogin(workspace, claim.login, "refused");
     const refundAll = (note: string) => {
       refundCredits(workspace, claim.holdId, note);
       refundCredits(workspace, claim.ewbHoldId, note);
@@ -268,7 +345,8 @@ router.post("/einvoice/generate", async (req, res) => {
       // Not charged while unknown: the retry that recovers the IRN pays for it, once.
       refundAll(unknown ? `Outcome unknown: ${result.code}` : `Rejected: ${result.code}`);
       audit(workspace, req.actor, "einvoice.generate", input.invoiceId, `${unknown ? "unknown" : "rejected"}:${result.code}`);
-      return { ok: false as const, unknown, code: result.code, message: result.message };
+      const message = result.code === "LOGIN_INVALID" && claim.login.source === "ewb" ? EWB_LOGIN_NOT_FOR_EINVOICE(gstin) : result.message;
+      return { ok: false as const, unknown, code: result.code, message };
     }
     // An IRN that already existed, not after a lost attempt of ours: the number was used on the portal
     // (or in other software). That IRN is not this invoice's: not charged; the invoice needs a new number.
@@ -373,7 +451,7 @@ router.post("/einvoice/cancel", async (req, res) => {
     if (ewb && refreshStatus(ewb).status !== "cancelled") return { kind: "ewb_active" as const, ewbId: ewb.id, ewbNumber: ewb.ewbNumber };
     const login = einvoiceLogin(workspace, gstin);
     // A test IRN without a saved login is only marked cancelled here: nothing was filed.
-    if (!login && !test) return { kind: "credentials" as const };
+    if (!login && !test) return { kind: "credentials" as const, message: missingLoginMessage(workspace, gstin) };
     let holdId: string | null = null;
     if (!test) {
       const hold = holdCredits(workspace, "einvoice_cancel", record.invoiceId);
@@ -391,7 +469,7 @@ router.post("/einvoice/cancel", async (req, res) => {
   if (claim.kind === "ewb_active") {
     return res.status(409).json({ error: "ewb_active", ewbId: claim.ewbId, ewbNumber: claim.ewbNumber, message: `E-way bill ${claim.ewbNumber} was made with this IRN. Cancel the e-way bill first; then the e-invoice can be cancelled.` });
   }
-  if (claim.kind === "credentials") return res.status(428).json({ error: "credentials_missing", gstin, message: `Add the e-invoice portal API login for ${gstin} first (E-invoice tab).` });
+  if (claim.kind === "credentials") return res.status(428).json({ error: "credentials_missing", gstin, message: claim.message });
   if (claim.kind === "credits") return insufficient(res, claim.cost, claim.balance, "Cancelling an e-invoice");
 
   // Phase 2: ask the portal, outside the workspace lock.
@@ -411,10 +489,10 @@ router.post("/einvoice/cancel", async (req, res) => {
     delete record.cancelClaimedAt;
     if (!result.ok) {
       refundCredits(workspace, claim.holdId, `Cancel refused: ${result.code}`);
-      const login = workspace.einvCredentials?.[gstin];
-      if (login && !claim.test && result.code === "LOGIN_INVALID") login.status = "refused";
+      const refusedLogin = claim.login && !claim.test && result.code === "LOGIN_INVALID";
+      if (refusedLogin) noteLogin(workspace, claim.login!, "refused");
       audit(workspace, req.actor, "einvoice.cancel", record.invoiceId, `refused:${result.code}`);
-      return { ok: false as const, code: result.code, message: result.message };
+      return { ok: false as const, code: result.code, message: refusedLogin && claim.login!.source === "ewb" ? EWB_LOGIN_NOT_FOR_EINVOICE(gstin) : result.message };
     }
     Object.assign(record, { state: "cancelled", cancelledAt: new Date().toISOString(), cancelReason: reason, cancelRemark: remark, ...(result.cancelDate ? { cancelDate: result.cancelDate } : {}) });
     settleCredits(workspace, claim.holdId, { targetId: record.invoiceId, note: `IRN cancelled: ${record.invoiceNumber}` });
