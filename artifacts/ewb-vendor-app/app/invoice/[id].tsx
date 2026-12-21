@@ -68,7 +68,7 @@ import {
   type Section,
   withInvoiceStyle,
 } from '@/lib/domain';
-import { invoiceHtml, invoicePdfLabel, printHtml, shareHtmlAsPdf } from '@/lib/documents';
+import { invoiceBrand, invoiceHtml, invoicePdfLabel, printHtml, shareHtmlAsPdf } from '@/lib/documents';
 import { currentEinvoice, einvoiceApplies, einvoiceLocks, hasEinvoice } from '@/lib/einvoice';
 import { useAppStore } from '@/state/app-store';
 
@@ -636,8 +636,8 @@ export default function InvoiceEditorScreen() {
     const result = await dialog.prompt({ title: purchase ? 'Purchase actions' : 'Invoice actions', choices, confirmLabel: 'Continue' });
     if (!result) return;
     try {
-      if (result.choice === 'Print invoice') await printHtml(invoiceHtml(withInvoiceStyle(invoice, store.business), signature));
-      if (result.choice === 'Share as PDF') await shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), signature), invoicePdfLabel(invoice));
+      if (result.choice === 'Print invoice') await printHtml(invoiceHtml(withInvoiceStyle(invoice, store.business), purchase ? {} : invoiceBrand(store.business)));
+      if (result.choice === 'Share as PDF') await shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), purchase ? {} : invoiceBrand(store.business)), invoicePdfLabel(invoice));
     } catch (error) {
       dialog.toast((error as Error).message || 'Could not open the document', 'danger');
     }
@@ -708,7 +708,7 @@ export default function InvoiceEditorScreen() {
             <Notice tone="warning" title="E-invoice not generated yet" body="Generate the IRN and QR code for this B2B invoice." action="Generate e-invoice" onAction={() => router.push({ pathname: '/einvoice/[invoiceId]', params: { invoiceId: invoice.id } })} />
           ) : null}
           <InvoicePreview invoice={withInvoiceStyle(invoice, store.business)} signature={store.business?.signature} />
-          <Button title="Share invoice PDF" icon="share" onPress={() => void shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), store.business?.signature), invoicePdfLabel(invoice)).catch((error: Error) => dialog.toast(error.message, 'danger'))} />
+          <Button title="Share invoice PDF" icon="share" onPress={() => void shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), invoiceBrand(store.business)), invoicePdfLabel(invoice)).catch((error: Error) => dialog.toast(error.message, 'danger'))} />
         </KeyboardAwareScrollViewCompat>
       </View>
     );

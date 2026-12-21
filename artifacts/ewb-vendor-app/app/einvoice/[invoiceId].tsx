@@ -22,7 +22,7 @@ import {
   formatAckDate,
   toEinvoiceInput,
 } from '@/lib/einvoice';
-import { invoiceHtml, invoicePdfLabel, shareHtmlAsPdf } from '@/lib/documents';
+import { invoiceBrand, invoiceHtml, invoicePdfLabel, shareHtmlAsPdf } from '@/lib/documents';
 import { useAppStore } from '@/state/app-store';
 
 /** An ISO time as IST, e.g. "18 Dec 2026, 10:30 am". */
@@ -231,7 +231,7 @@ export default function EinvoiceGenerateScreen() {
     }
   };
 
-  const share = () => shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), store.business?.signature), invoicePdfLabel(invoice)).catch((error: Error) => dialog.toast(error.message, 'danger'));
+  const share = () => shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), invoiceBrand(store.business)), invoicePdfLabel(invoice)).catch((error: Error) => dialog.toast(error.message, 'danger'));
   const problemNotice = problem ? <Notice tone="danger" title={problem.title} body={[problem.body, ...(problem.lines ?? []).map((line) => `• ${line}`)].join('\n')} /> : null;
   const reasonLabel = (code?: string) => EINVOICE_CANCEL_REASONS.find((item) => item.value === code)?.label ?? '';
 

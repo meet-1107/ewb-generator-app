@@ -12,9 +12,10 @@ function releaseFocus() {
   Keyboard.dismiss();
 }
 import { Feather } from '@expo/vector-icons';
-import { Button, Card, Checkbox, Field, MoneyField, Notice, Segmented, SelectField, SelectSheet, Sheet, TextBlock } from '@/components/AppUI';
+import { Button, Card, Checkbox, Field, MoneyField, Notice, Segmented, SelectField, Sheet, TextBlock } from '@/components/AppUI';
+import { ProductPicker } from '@/components/ProductPicker';
 import { useColors } from '@/hooks/useColors';
-import { formatInr, GST_RATES, lineTax, lineTaxable, uid, UNIT_OPTIONS, toUqc, type InvoiceLine, type Product } from '@/lib/domain';
+import { formatInr, GST_RATES, lineTax, lineTaxable, rateWithoutTax, uid, UNIT_OPTIONS, toUqc, type InvoiceLine, type Product, type ProductVariant } from '@/lib/domain';
 
 /** Lines with nothing in them (the blank line a new invoice starts with). */
 const isBlank = (line: InvoiceLine) => !line.description.trim() && !line.taxablePaise;
@@ -30,7 +31,11 @@ type Draft = {
   taxRate: number;
   quantity: string;
   ratePaise: number;
+  /** The rate is with GST included: the taxable value is worked out from quantity × rate less the discount. */
+  inclusive: boolean;
   discountMode: 'amount' | 'percent';
+  /** A saved product's "₹ off each unit": the discount amount follows the quantity. */
+  discountPerUnit?: number;
   discountPaise: number;
   discountPercent: string;
   /** A line read from a PDF without a rate keeps its taxable value until the rate is changed. */
@@ -40,8 +45,16 @@ type Draft = {
 };
 
 function amounts(draft: Draft) {
-  const gross = Math.round((Number(draft.quantity) || 0) * draft.ratePaise);
-  const discount = draft.discountMode === 'percent' ? Math.round((gross * (Number(draft.discountPercent) || 0)) / 100) : draft.discountPaise;
+  const quantity = Number(draft.quantity) || 0;
+  const gross = Math.round(quantity * draft.ratePaise);
+  const discount = draft.discountMode === 'percent' ? Math.round((gross * (Number(draft.discountPercent) || 0)) / 100)
+    : draft.discountPerUnit !== undefined ? Math.round(quantity * draft.discountPerUnit) : draft.discountPaise;
+  if (draft.inclusive && draft.keepTaxable === undefined) {
+    // GST is inside the rate: take it out of what the buyer pays, so the line total stays quantity × rate less the discount.
+    const paid = Math.max(0, gross - Math.min(discount, gross));
+    const taxable = Math.round((paid * 100) / (100 + draft.taxRate));
+    return { gross, discount: Math.min(discount, gross), taxable, tax: Math.round((taxable * draft.taxRate) / 100) };
+  }
   const computed = lineTaxable(draft.quantity, draft.ratePaise, discount);
   // A rounded rate (3 × 33.33 = 99.99) should not change the PDF's printed 100.00: keep it within ₹1.
   const printed = draft.printedTaxable && computed > 0 && Math.abs(computed - draft.printedTaxable) <= 100 ? draft.printedTaxable : undefined;
@@ -74,19 +87,28 @@ export function InvoiceProducts({ lines, products, error, lineError, onChange, o
     setTimeout(() => setDraft(next), 250);
   };
 
-  const fromProduct = (product: Product) => open({
-    details: false, saveToList: false, description: product.name, hsn: product.hsn, unit: product.unit, taxRate: product.taxRate,
-    quantity: '1', ratePaise: product.unitPricePaise, discountMode: 'amount', discountPaise: 0, discountPercent: '',
+  // A product (or one of its variants) brings its rate, with or without GST, and its usual discount.
+  const fromProduct = (product: Product, variant?: ProductVariant) => open({
+    details: false, saveToList: false, description: variant ? `${product.name} - ${variant.name}` : product.name, hsn: product.hsn, unit: product.unit, taxRate: product.taxRate,
+    quantity: '1', ratePaise: variant?.unitPricePaise ?? product.unitPricePaise, inclusive: Boolean(product.rateIncludesTax),
+    discountMode: product.discount?.mode === 'percent' ? 'percent' : 'amount', discountPaise: 0,
+    discountPercent: product.discount?.mode === 'percent' ? String(product.discount.value) : '',
+    discountPerUnit: product.discount?.mode === 'unit' ? product.discount.value : undefined,
   });
   const newProduct = () => open({
     details: true, saveToList: true, description: '', hsn: '', unit: 'NOS', taxRate: 18,
-    quantity: '1', ratePaise: 0, discountMode: 'amount', discountPaise: 0, discountPercent: '',
+    quantity: '1', ratePaise: 0, inclusive: false, discountMode: 'amount', discountPaise: 0, discountPercent: '',
   });
   const editLine = (line: InvoiceLine) => {
     setErrors({});
+    const inclusive = Boolean(line.rateWithTaxPaise);
+    // A with-GST line's discount was saved without GST: shown again as the amount off what the buyer pays.
+    const gross = Math.round((Number(line.quantity) || 0) * (line.rateWithTaxPaise ?? 0));
+    const paid = line.taxablePaise + lineTax(line);
     setDraft({
       lineId: line.id, details: true, saveToList: false, description: line.description, hsn: line.hsn, unit: line.unit, taxRate: line.taxRate,
-      quantity: line.quantity, ratePaise: line.unitPricePaise ?? 0, discountMode: 'amount', discountPaise: line.discountPaise ?? 0, discountPercent: '',
+      quantity: line.quantity, ratePaise: line.rateWithTaxPaise ?? line.unitPricePaise ?? 0, inclusive,
+      discountMode: 'amount', discountPaise: inclusive ? (line.discountPaise ? Math.max(0, gross - paid) : 0) : line.discountPaise ?? 0, discountPercent: '',
       keepTaxable: line.unitPricePaise ? undefined : line.taxablePaise,
       printedTaxable: line.printedTaxablePaise,
     });
@@ -103,20 +125,26 @@ export function InvoiceProducts({ lines, products, error, lineError, onChange, o
     if (draft.keepTaxable === undefined && discount >= gross && gross > 0) next.discount = 'Discount must be less than the amount.';
     setErrors(next);
     if (Object.keys(next).length) return;
+    // With GST in the rate, the line keeps the rate without GST (printed on the invoice) and a discount that makes
+    // quantity × rate − discount come to the taxable value.
+    const withTax = draft.inclusive && draft.keepTaxable === undefined && draft.ratePaise > 0;
+    const plainRate = withTax ? rateWithoutTax(draft.ratePaise, draft.taxRate, true) : draft.ratePaise;
+    const plainDiscount = withTax ? (discount ? Math.max(0, Math.round((Number(draft.quantity) || 0) * plainRate) - taxable) : 0) : discount;
     const line: InvoiceLine = {
       id: draft.lineId ?? uid('l'),
       description: draft.description.trim(),
       hsn: draft.hsn.trim(),
       quantity: draft.quantity,
       unit: draft.unit,
-      unitPricePaise: draft.ratePaise || undefined,
-      discountPaise: discount || undefined,
+      unitPricePaise: plainRate || undefined,
+      discountPaise: plainDiscount || undefined,
       taxablePaise: taxable,
+      ...(withTax ? { rateWithTaxPaise: draft.ratePaise } : {}),
       ...(draft.printedTaxable ? { printedTaxablePaise: draft.printedTaxable } : {}),
       taxRate: draft.taxRate,
     };
     onChange(draft.lineId ? lines.map((item) => (item.id === draft.lineId ? line : item)) : [...lines.filter((item) => !isBlank(item)), line]);
-    if (draft.saveToList) onSaveProduct({ name: line.description, hsn: line.hsn, unit: line.unit, taxRate: line.taxRate, unitPricePaise: draft.ratePaise });
+    if (draft.saveToList) onSaveProduct({ name: line.description, hsn: line.hsn, unit: line.unit, taxRate: line.taxRate, unitPricePaise: draft.ratePaise, ...(withTax ? { rateIncludesTax: true } : {}) });
     setDraft(null);
   };
 
@@ -161,16 +189,13 @@ export function InvoiceProducts({ lines, products, error, lineError, onChange, o
       ) : null}
       <Button title={filled.length ? 'Add another product' : 'Add product'} icon="plus" variant={filled.length ? 'outline' : 'primary'} onPress={() => { releaseFocus(); if (products.length) setPicking(true); else newProduct(); }} testID="add-product" />
 
-      <SelectSheet
+      <ProductPicker
         visible={picking}
         onClose={() => setPicking(false)}
-        title="Choose a product"
-        emptyText="No products saved yet."
-        options={products.map((product) => ({ value: product.id, label: product.name, detail: `HSN ${product.hsn} · ${product.unit} · ${product.taxRate}%${product.unitPricePaise ? ` · ${formatInr(product.unitPricePaise)}` : ''}` }))}
-        onSelect={(id) => {
-          const product = products.find((item) => item.id === id);
+        products={products}
+        onPick={(product, variant) => {
           setPicking(false);
-          if (product) fromProduct(product);
+          fromProduct(product, variant);
         }}
         footer={<Button title="New product" icon="plus" variant="outline" onPress={() => { setPicking(false); newProduct(); }} testID="new-product" />}
       />
@@ -201,19 +226,22 @@ export function InvoiceProducts({ lines, products, error, lineError, onChange, o
             ) : null}
             <View style={styles.row}>
               <View style={{ flex: 1 }}><Field label={`Quantity (${draft.unit})`} required value={draft.quantity} onChangeText={(quantity) => setDraft({ ...draft, quantity: quantity.replace(/[^0-9.]/g, ''), keepTaxable: undefined })} error={errors.quantity} keyboardType="decimal-pad" testID="line-qty" /></View>
-              <View style={{ flex: 1 }}><MoneyField label="Rate per unit" required paise={draft.ratePaise} onChange={(ratePaise) => setDraft({ ...draft, ratePaise, keepTaxable: undefined })} error={errors.rate} hint={draft.keepTaxable !== undefined ? 'Add a rate to recalculate' : undefined} /></View>
+              <View style={{ flex: 1 }}><MoneyField label={draft.inclusive ? 'Rate with GST' : 'Rate per unit'} required paise={draft.ratePaise} onChange={(ratePaise) => setDraft({ ...draft, ratePaise, keepTaxable: undefined })} error={errors.rate} hint={draft.keepTaxable !== undefined ? 'Add a rate to recalculate' : undefined} /></View>
             </View>
+            <Segmented options={[{ label: 'Without GST', value: 'without' }, { label: 'With GST', value: 'with' }]} value={draft.inclusive ? 'with' : 'without'} onChange={(value) => setDraft({ ...draft, inclusive: value === 'with', keepTaxable: undefined })} />
             <View style={{ gap: 7 }}>
               <TextBlock size={13} weight="semibold">Discount</TextBlock>
               <Segmented options={[{ label: '₹ Amount', value: 'amount' }, { label: '% Percent', value: 'percent' }]} value={draft.discountMode} onChange={(discountMode) => setDraft({ ...draft, discountMode })} />
               {/* Quantity and discount edits recalculate too: a kept PDF taxable value would otherwise ignore them. */}
               {draft.discountMode === 'amount'
-                ? <MoneyField label="Discount amount" paise={draft.discountPaise} onChange={(discountPaise) => setDraft({ ...draft, discountPaise, keepTaxable: undefined })} error={errors.discount} hint="Leave 0 for no discount" />
+                ? draft.discountPerUnit !== undefined
+                  ? <MoneyField label="Discount on each unit" paise={draft.discountPerUnit} onChange={(discountPerUnit) => setDraft({ ...draft, discountPerUnit, keepTaxable: undefined })} error={errors.discount} hint={`− ${formatInr(preview.discount)} for ${draft.quantity || 0} ${draft.unit}`} />
+                  : <MoneyField label="Discount amount" paise={draft.discountPaise} onChange={(discountPaise) => setDraft({ ...draft, discountPaise, keepTaxable: undefined })} error={errors.discount} hint="Leave 0 for no discount" />
                 : <Field label="Discount %" value={draft.discountPercent} onChangeText={(discountPercent) => setDraft({ ...draft, discountPercent: discountPercent.replace(/[^0-9.]/g, '').slice(0, 5), keepTaxable: undefined })} error={errors.discount} keyboardType="decimal-pad" placeholder="0" />}
             </View>
             {draft.details && !draft.lineId ? <Checkbox checked={draft.saveToList} onToggle={() => setDraft({ ...draft, saveToList: !draft.saveToList })} label="Save to my product list" /> : null}
             <View style={[styles.summary, { backgroundColor: colors.muted }]}>
-              {draft.keepTaxable === undefined ? <Row label={`${draft.quantity || 0} × ${formatInr(draft.ratePaise)}`} value={formatInr(preview.gross)} /> : null}
+              {draft.keepTaxable === undefined ? <Row label={`${draft.quantity || 0} × ${formatInr(draft.ratePaise)}${draft.inclusive ? ' (with GST)' : ''}`} value={formatInr(preview.gross)} /> : null}
               {preview.discount ? <Row label="Discount" value={`− ${formatInr(preview.discount)}`} /> : null}
               <Row label="Taxable value" value={formatInr(preview.taxable)} />
               <Row label={`GST ${draft.taxRate}%`} value={formatInr(preview.tax)} />

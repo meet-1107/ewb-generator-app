@@ -5,9 +5,9 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useLoadMore } from '@/hooks/useLoadMore';
 import { useDeleteInvoice } from '@/hooks/useDeleteInvoice';
-import { ewbNotNeeded, formatRupees, invoiceTotals, isProforma, withInvoiceStyle, type Invoice } from '@/lib/domain';
+import { DEFAULT_LAYOUT, ewbNotNeeded, formatRupees, invoiceTotals, isProforma, withInvoiceStyle, type Invoice } from '@/lib/domain';
 import { ledgerSign } from '@/lib/ledger';
-import { invoiceHtml, invoicePdfLabel, printHtml, shareHtmlAsPdf } from '@/lib/documents';
+import { invoiceBrand, invoiceHtml, invoicePdfLabel, printHtml, shareHtmlAsPdf } from '@/lib/documents';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
 import { useFinancialYear } from '@/state/financial-year';
 import { Button, Card, Chip, ChipRow, EmptyState, Field, Heading, IconButton, LoadMore, Notice, Page, SearchBar, SectionTitle, SelectSheet, Sheet, TextBlock, TotalBanner } from '@/components/AppUI';
@@ -122,8 +122,8 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
     if (choice.choice === 'Open') openInvoice(invoice);
     if (choice.choice === 'Edit invoice') router.push(`/invoice/${invoice.id}`);
     try {
-      if (choice.choice === 'Share as PDF') await shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), store.business?.signature), invoicePdfLabel(invoice));
-      if (choice.choice === 'Print invoice') await printHtml(invoiceHtml(withInvoiceStyle(invoice, store.business), store.business?.signature));
+      if (choice.choice === 'Share as PDF') await shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), invoiceBrand(store.business)), invoicePdfLabel(invoice));
+      if (choice.choice === 'Print invoice') await printHtml(invoiceHtml(withInvoiceStyle(invoice, store.business), invoiceBrand(store.business)));
     } catch (error) {
       dialog.toast((error as Error).message || 'Could not open the document', 'danger');
     }
@@ -188,7 +188,7 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
       ) : null}
 
       <View style={styles.quickActions}>
-        <Button title="New invoice" icon="plus" onPress={() => router.push({ pathname: '/invoice/new', params: { templateId: store.business?.defaultTemplateId ?? 'classic' } })} style={{ flex: 1 }} testID="invoices-new" />
+        <Button title="New invoice" icon="plus" onPress={() => router.push({ pathname: '/invoice/new', params: { templateId: store.business?.defaultTemplateId ?? DEFAULT_LAYOUT } })} style={{ flex: 1 }} testID="invoices-new" />
         <Button title="Import PDF" icon="upload" variant="outline" onPress={() => router.push('/invoice/import')} style={{ flex: 1 }} />
       </View>
 
@@ -220,7 +220,7 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
             body={search || dateFiltered || party ? 'Try a different search or clear the filters.' : 'Create your first invoice, or import a PDF to start without typing.'}
             action={search || dateFiltered || party
               ? <Button title="Clear filters" variant="outline" onPress={() => { setSearch(''); setDateFrom(''); setDateTo(''); setParty(''); }} />
-              : <Button title="Create invoice" icon="plus" onPress={() => router.push({ pathname: '/invoice/new', params: { templateId: store.business?.defaultTemplateId ?? 'classic' } })} />}
+              : <Button title="Create invoice" icon="plus" onPress={() => router.push({ pathname: '/invoice/new', params: { templateId: store.business?.defaultTemplateId ?? DEFAULT_LAYOUT } })} />}
           />
         </Card>
       )}

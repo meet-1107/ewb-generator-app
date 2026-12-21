@@ -13,6 +13,7 @@ import React, {
 import { AppState, Platform } from 'react-native';
 import Constants from 'expo-constants';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { clearPhotos, deletePhoto, photosToSend, receivePhotos, writePhoto } from '@/lib/product-photos';
 import {
   isPurchase,
   migrateInvoice,
@@ -56,9 +57,11 @@ type Persisted = {
   /** Device time when the last pushed snapshot was taken: records saved after it go up next sync. */
   lastPushAt?: string | null;
   tombstones: Record<string, Record<string, string>>;
+  /** Product photos changed on this phone and not yet sent: product id → when (lib/product-photos). */
+  photoQueue?: Record<string, string>;
 };
 
-type StoreValue = Omit<Persisted, 'tombstones'> & {
+type StoreValue = Omit<Persisted, 'tombstones' | 'photoQueue'> & {
   isHydrated: boolean;
   /**
    * The account's own details are known: a business on this device, or one sync with
@@ -81,6 +84,13 @@ type StoreValue = Omit<Persisted, 'tombstones'> & {
   removeParty: (id: string) => Promise<void>;
   saveProduct: (product: Omit<Product, 'id' | 'updatedAt'> & { id?: string }) => Promise<Product>;
   removeProduct: (id: string) => Promise<void>;
+  /** Where this account's product photos are on the device (lib/product-photos usePhoto). */
+  photoScope: string | null;
+  /**
+   * Saves a product's photo (a small JPEG data URI) or, with null, removes it; returns the product's new
+   * photoAt. Throws when the device cannot store it.
+   */
+  saveProductPhoto: (productId: string, uri: string | null) => Promise<string | undefined>;
   saveTransporter: (transporter: Omit<Transporter, 'id' | 'updatedAt'> & { id?: string }) => Promise<Transporter>;
   removeTransporter: (id: string) => Promise<void>;
   saveEntry: (entry: Omit<Entry, 'id' | 'createdAt' | 'updatedAt'> & { id?: string; createdAt?: string }) => Promise<Entry>;
@@ -138,6 +148,7 @@ const EMPTY: Persisted = {
   gstCache: {},
   lastSyncAt: null,
   tombstones: {},
+  photoQueue: {},
 };
 
 async function deviceWorkspaceId() {
@@ -190,6 +201,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [wallet, setWallet] = useState<WalletSummary | null>(null);
   const dataRef = useRef(data);
   dataRef.current = data;
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
   const syncing = useRef(false);
   /** The saved data could not be read: nothing is written back, so it is not wiped. */
   const persistBlocked = useRef(false);
@@ -314,6 +327,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       for (const [name, ids] of Object.entries(current.tombstones)) {
         for (const [id, at] of Object.entries(ids)) (collections[name] ??= []).push({ id, updatedAt: at, deleted: true });
       }
+      // Product photos go in their own collection, a few MB per sync at most (the rest next time).
+      const photoScope = scopeRef.current;
+      const sentPhotos = photoScope ? await photosToSend(photoScope, current.photoQueue ?? {}) : { records: [], missing: [] };
+      if (sentPhotos.records.length) (collections.photos ??= []).push(...sentPhotos.records);
       const result = await api.sync(since, collections);
       setOnline(true);
       // Signed out or switched account meanwhile: this answer belongs to the old state.
@@ -326,7 +343,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             if (current.tombstones[name]?.[id] !== at) pending[name] = { ...pending[name], [id]: at };
           }
         }
-        let next: Persisted = { ...state, lastSyncAt: result.serverTime, lastPushAt: snapshotAt, tombstones: pending };
+        // Photos sent leave the queue, unless changed again meanwhile; so do queued photos no longer stored.
+        const photoQueue = { ...state.photoQueue };
+        for (const record of sentPhotos.records) if (photoQueue[record.id] === record.updatedAt) delete photoQueue[record.id];
+        for (const id of sentPhotos.missing) if (photoQueue[id] === current.photoQueue?.[id]) delete photoQueue[id];
+        let next: Persisted = { ...state, lastSyncAt: result.serverTime, lastPushAt: snapshotAt, tombstones: pending, photoQueue };
         const merge = <T extends { id: string; updatedAt: string }>(key: Collections, map: (raw: unknown) => T) => {
           const incoming = result.changes[key] ?? [];
           if (!incoming.length) return;
@@ -361,6 +382,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         }
         return next;
       });
+      const photos = result.changes.photos ?? [];
+      if (photoScope && photos.length && startedIn === generation.current) await receivePhotos(photoScope, photos, dataRef.current.photoQueue ?? {});
       setSyncState('idle');
       return true;
     } catch (error) {
@@ -531,7 +554,37 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const removeParty = useCallback(removeFactory('parties'), [update]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const removeProduct = useCallback(removeFactory('products'), [update]);
+  const removeProductRecord = useCallback(removeFactory('products'), [update]);
+  // The product's photo goes with it, here and on the account.
+  const removeProduct = useCallback(async (id: string) => {
+    const hadPhoto = Boolean(dataRef.current.products.find((item) => item.id === id)?.photoAt);
+    await removeProductRecord(id);
+    if (!hadPhoto) return;
+    if (scope) await deletePhoto(scope, id);
+    update((state) => {
+      const { [id]: _sent, ...photoQueue } = state.photoQueue ?? {};
+      return { ...state, photoQueue, tombstones: tombstone(state, 'photos', id) };
+    });
+  }, [removeProductRecord, scope, update]);
+  const saveProductPhoto = useCallback(async (productId: string, uri: string | null) => {
+    if (!scope) return undefined;
+    if (!uri) {
+      await deletePhoto(scope, productId);
+      update((state) => {
+        const { [productId]: _sent, ...photoQueue } = state.photoQueue ?? {};
+        return { ...state, photoQueue, tombstones: tombstone(state, 'photos', productId) };
+      });
+      return undefined;
+    }
+    const at = new Date().toISOString();
+    await writePhoto(scope, productId, { at, uri });
+    update((state) => {
+      // A removal of an earlier photo, not yet sent, is replaced by this one.
+      const { [productId]: _removed, ...photoTombstones } = state.tombstones.photos ?? {};
+      return { ...state, photoQueue: { ...state.photoQueue, [productId]: at }, tombstones: { ...state.tombstones, photos: photoTombstones } };
+    });
+    return at;
+  }, [scope, update]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const removeTransporter = useCallback(removeFactory('transporters'), [update]);
 
@@ -563,12 +616,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const clearLocalData = useCallback(async () => {
     generation.current += 1;
     pendingScope.current = null;
-    if (scope) await AsyncStorage.removeItem(`${STORE_PREFIX}${scope}`);
+    if (scope) {
+      await AsyncStorage.removeItem(`${STORE_PREFIX}${scope}`);
+      await clearPhotos(scope).catch(() => undefined);
+    }
     setData(EMPTY);
   }, [scope]);
 
   const exportData = useCallback(() => {
-    const { tombstones: _t, gstCache: _g, ...rest } = dataRef.current;
+    const { tombstones: _t, gstCache: _g, photoQueue: _p, ...rest } = dataRef.current;
     return JSON.stringify({ exportedAt: new Date().toISOString(), schema: 'ewb-vendor-export/1', ...rest }, null, 2);
   }, []);
 
@@ -601,6 +657,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     removeParty,
     saveProduct,
     removeProduct,
+    photoScope: scope,
+    saveProductPhoto,
     saveTransporter,
     removeTransporter,
     saveEntry,
@@ -616,7 +674,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     syncNow,
     clearLocalData,
     exportData,
-  }), [data, scope, hydratedScope, previewMode, storageError, workspaceId, online, syncState, config, subscription, wallet, saveBusiness, setActiveGstin, saveInvoice, removeInvoice, saveParty, removeParty, saveProduct, removeProduct, saveTransporter, removeTransporter, saveEntry, removeEntry, upsertEwb, refreshEwbs, setGstCache, refreshServices, refreshSubscription, refreshWallet, setWalletBalance, syncNow, clearLocalData, exportData]);
+  }), [data, scope, hydratedScope, previewMode, storageError, workspaceId, online, syncState, config, subscription, wallet, saveBusiness, setActiveGstin, saveInvoice, removeInvoice, saveParty, removeParty, saveProduct, removeProduct, saveProductPhoto, saveTransporter, removeTransporter, saveEntry, removeEntry, upsertEwb, refreshEwbs, setGstCache, refreshServices, refreshSubscription, refreshWallet, setWalletBalance, syncNow, clearLocalData, exportData]);
 
   const [holder] = useState(() => createHolder(value));
   // Screens drawn in this same pass read the new value; the others are told after it is on screen.

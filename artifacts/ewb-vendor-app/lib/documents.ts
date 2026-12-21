@@ -1,197 +1,54 @@
-import { Platform } from 'react-native';
+import { PixelRatio, Platform } from 'react-native';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import * as LegacyFS from 'expo-file-system/legacy';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {
-  amountInWords,
-  formatDate,
-  formatInr,
-  hasDispatch,
-  hasShipTo,
-  invoiceAccent,
-  invoiceCharges,
-  invoiceTotals,
-  isPurchase,
-  lineTax,
-  noteAgainstText,
-  signatureHtml,
-  type Signature,
-  templates,
-  taxedItems,
-  type EwbRecord,
-  type Invoice,
-} from '@/lib/domain';
+import { formatInr, isPurchase, type Business, type EwbRecord, type Invoice, type Product } from '@/lib/domain';
+import { renderCatalogue, type CatalogueOptions } from '@/lib/catalogue-pdf';
+import type { InvoiceBrand } from '@/lib/invoice-pdf/kit';
+import { LANDSCAPE_MARK, renderInvoice } from '@/lib/invoice-pdf/layouts';
 import { code128Svg } from '@/lib/code128';
 import { ewbSheet, nicDate, nicDateTime, qrPath } from '@/lib/ewb-sheet';
-import { currentEinvoice, einvoiceQrUri, formatAckDate } from '@/lib/einvoice';
 import type { CewbRecord } from '@/lib/api';
 
 const esc = (value: string | number | undefined) =>
   String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 
-const baseCss = (accent: string, compact: boolean) => `
-  * { box-sizing: border-box; }
-  body { font-family: -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #17231c; margin: 0; padding: 28px; font-size: ${compact ? 10 : 12}px; }
-  h1 { font-size: ${compact ? 18 : 22}px; margin: 0; letter-spacing: -0.3px; }
-  .muted { color: #5f6a63; }
-  .accent { color: ${accent}; }
-  .row { display: flex; gap: 16px; }
-  .col { flex: 1; }
-  .box { border: 1px solid #dfe2d9; border-radius: 10px; padding: 12px; }
-  .label { font-size: 9px; letter-spacing: 1px; text-transform: uppercase; color: #5f6a63; margin-bottom: 4px; font-weight: 600; }
-  table { width: 100%; border-collapse: collapse; margin-top: 14px; }
-  th { background: ${accent}; color: #fff; text-align: left; padding: ${compact ? '5px 6px' : '8px'}; font-size: ${compact ? 9 : 10}px; text-transform: uppercase; letter-spacing: .5px; }
-  td { padding: ${compact ? '5px 6px' : '8px'}; border-bottom: 1px solid #ecede6; vertical-align: top; }
-  .num { text-align: right; white-space: nowrap; }
-  .totals td { border: none; padding: 4px 8px; }
-  .grand td { font-size: ${compact ? 13 : 15}px; font-weight: 700; border-top: 2px solid ${accent}; padding-top: 8px; }
-  .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; border-bottom: 3px solid ${accent}; padding-bottom: 14px; margin-bottom: 16px; }
-  .badge { display: inline-block; padding: 3px 8px; border-radius: 99px; background: ${accent}1a; color: ${accent}; font-weight: 700; font-size: 10px; letter-spacing: .6px; }
-  .foot { margin-top: 26px; display: flex; justify-content: space-between; align-items: flex-end; }
-  .watermark { position: fixed; top: 40%; left: 0; right: 0; text-align: center; font-size: 46px; font-weight: 800; color: rgba(184,63,50,.12); transform: rotate(-24deg); pointer-events: none; }
-`;
+/**
+ * Android's WebView enlarges text by the phone's font size setting (Settings → Display → Font size), the
+ * printed PDF included. The page is set not to (text-size-adjust), and the page split still counts with the
+ * larger text, so a phone set to large text never pushes a page onto two sheets.
+ */
+const textScale = () => Math.min(2, Math.max(1, PixelRatio.getFontScale?.() ?? 1));
 
-/** Label printed before the number, so the PDF reads back with its number (and stays clear to people). */
-function numberLabel(invoice: Invoice) {
-  const type = (invoice.documentType || '').toLowerCase();
-  return type.includes('challan') ? 'Challan No.' : type.includes('note') ? 'Note No.' : isPurchase(invoice) ? 'Bill No.' : 'Invoice No.';
+/** What a business adds to its own sales invoices: its saved signature and logo. */
+export function invoiceBrand(business?: Pick<Business, 'signature' | 'logo'> | null): InvoiceBrand {
+  return { signature: business?.signature, logo: business?.logo?.dataUri };
 }
 
-/** Credit / debit note: the invoice (purchase: the bill) it is issued against, under the note's own number. */
-function noteAgainst(invoice: Invoice) {
-  const text = noteAgainstText(invoice);
-  // Its own line under the header, so a long reference never squeezes the seller's name.
-  return text ? `<div style="margin:-6px 0 12px;padding:6px 10px;border-radius:6px;background:#f1f2ec;font-size:11px;font-weight:600">${esc(text)}</div>` : '';
+/** The invoice in its layout (lib/invoice-pdf/layouts.ts), split into pages. `brand`: see invoiceBrand. */
+export function invoiceHtml(invoice: Invoice, brand: InvoiceBrand = {}) {
+  return renderInvoice(invoice, brand, textScale());
 }
 
-/** The e-invoice: IRN, Ack No. and date beside its signed QR code, under the header of every copy. */
-function einvoiceBlock(invoice: Invoice) {
-  const einvoice = currentEinvoice(invoice);
-  // A cancelled IRN is not printed: the invoice no longer stands on it.
-  if (!einvoice?.irn || einvoice.cancelledAt) return '';
-  const uri = einvoiceQrUri(einvoice.qrImage);
-  // About 3 cm: the signed QR holds a long text, so it needs the room to scan from paper.
-  let qr = uri ? `<img src="${esc(uri)}" alt="E-invoice QR" style="width:116px;height:116px;display:block" />` : '';
-  if (!qr && einvoice.signedQr) {
-    try {
-      const path = qrPath(einvoice.signedQr, 'L');
-      qr = `<svg width="116" height="116" viewBox="-2 -2 ${path.size + 4} ${path.size + 4}" shape-rendering="crispEdges"><rect x="-2" y="-2" width="${path.size + 4}" height="${path.size + 4}" fill="#fff"/><path d="${path.d}" fill="#000"/></svg>`;
-    } catch {
-      qr = '';
-    }
-  }
-  return `<div style="display:flex;gap:12px;align-items:center;margin:-4px 0 12px;padding:8px 10px;border:1px solid #d9ddd5;border-radius:6px;font-size:10px">
-    ${qr ? `<div style="flex-shrink:0">${qr}</div>` : ''}
-    <div style="flex:1;min-width:0">
-      <div style="font-weight:700;font-size:11px;margin-bottom:3px">E-INVOICE${einvoice.testMode ? ' (TEST, NOT FILED)' : ''}</div>
-      <div><span class="muted">IRN:</span> <span style="word-break:break-all;font-family:monospace">${esc(einvoice.irn)}</span></div>
-      <div><span class="muted">Ack No.:</span> <strong>${esc(einvoice.ackNo)}</strong> · <span class="muted">Ack date:</span> ${esc(formatAckDate(einvoice.ackDate))}</div>
-      ${einvoice.ewbNumber ? `<div><span class="muted">E-way bill:</span> <strong>${esc(einvoice.ewbNumber)}</strong></div>` : ''}
-    </div></div>`;
+/** The product catalogue (lib/catalogue-pdf.ts), split into pages at the phone's text size. */
+export function catalogueHtml(products: Product[], options: Omit<CatalogueOptions, 'scale'>) {
+  return renderCatalogue(products, { ...options, scale: textScale() });
 }
 
-/** `signature`: the business's saved signature, printed above "Authorised signatory". */
-export function invoiceHtml(invoice: Invoice, signature?: Signature) {
-  const template = templates.find((item) => item.id === invoice.templateId) ?? templates[0];
-  const minimal = template.id === 'minimal';
-  const compact = template.id === 'compact';
-  const service = template.id === 'service';
-  const accent = invoiceAccent(invoice);
-  const totals = invoiceTotals(invoice);
-  const billPaise = totals.total;
-  const roundOff = totals.roundOff;
-  const lines = invoice.lines.filter((line) => line.description.trim() || line.taxablePaise);
-  const discounted = lines.some((line) => line.discountPaise);
-  const charges = invoiceCharges(invoice);
-  const party = (title: string, name: string, gstin: string, address: string, state: string, pin: string) => `
-    <div class="col box"><div class="label">${title}</div><strong>${esc(name) || '—'}</strong>
-    <div class="muted">${esc(address)}</div><div class="muted">${esc(state)} ${esc(pin)}</div>
-    <div style="margin-top:4px">GSTIN: <strong>${esc(gstin || 'Unregistered')}</strong></div></div>`;
-  const transport = `
-    <div class="box" style="margin-top:12px"><div class="label">Transport</div>
-    <div class="row"><div class="col">Mode: <strong>${esc(invoice.transportMode)}</strong></div>
-    <div class="col">Vehicle: <strong>${esc(invoice.vehicleNumber || '—')}</strong></div>
-    <div class="col">Distance: <strong>${esc(invoice.distanceKm || '—')} km</strong></div>
-    <div class="col">Transporter: <strong>${esc(invoice.transporterName || '—')}</strong></div></div>
-    ${invoice.ewbNumber ? `<div style="margin-top:6px">E-way bill: <strong>${esc(invoice.ewbNumber)}</strong></div>` : ''}</div>`;
-  const hsnSummary = (() => {
-    const groups = new Map<string, { label: string; taxable: number; tax: number; rate: number }>();
-    // Values after the cash discount, so the columns add up to the totals. Additional charges have no HSN:
-    // each shows under its own name.
-    for (const item of taxedItems(invoice).items) {
-      if (item.kind === 'line' && !lines.includes(item.line)) continue;
-      const label = item.kind === 'line' ? item.line.hsn || '—' : item.charge.name || 'Charges';
-      const key = `${item.kind}:${label}@${item.rate}`;
-      const group = groups.get(key) ?? { label, taxable: 0, tax: 0, rate: item.rate };
-      group.taxable += item.taxable;
-      group.tax += item.tax;
-      groups.set(key, group);
-    }
-    // The totals box halves the whole tax once; halving each group would drift by a paisa.
-    // The last group takes the rounding remainder so the CGST column adds up to totals.cgst.
-    const entries = [...groups.entries()];
-    let cgstSoFar = 0;
-    const cgstOf = entries.map(([, group], index) => {
-      const cgst = index === entries.length - 1 ? totals.cgst - cgstSoFar : Math.round(group.tax / 2);
-      cgstSoFar += cgst;
-      return cgst;
-    });
-    return `<table><tr><th>HSN/SAC</th><th class="num">Taxable</th><th class="num">Rate</th>${invoice.supplyType === 'intra' ? '<th class="num">CGST</th><th class="num">SGST</th>' : '<th class="num">IGST</th>'}<th class="num">Total tax</th></tr>
-      ${entries.map(([, group], index) => `<tr><td>${esc(group.label)}</td><td class="num">${formatInr(group.taxable)}</td><td class="num">${group.rate}%</td>${invoice.supplyType === 'intra' ? `<td class="num">${formatInr(cgstOf[index]!)}</td><td class="num">${formatInr(group.tax - cgstOf[index]!)}</td>` : `<td class="num">${formatInr(group.tax)}</td>`}<td class="num">${formatInr(group.tax)}</td></tr>`).join('')}</table>`;
-  })();
+/** Landscape layouts print on a turned sheet. */
+const landscape = (html: string) => html.includes(LANDSCAPE_MARK);
+const fileOptions = (html: string) => (landscape(html) ? { html, width: 792, height: 612 } : { html });
 
-  const bank = invoice.bank ? `<div class="label" style="margin-top:10px">Bank details</div>
-    <div><strong>${esc(invoice.bank.accountName)}</strong></div>
-    <div>${esc(invoice.bank.bankName)}${invoice.bank.branch ? `, ${esc(invoice.bank.branch)}` : ''}</div>
-    <div>A/c no: <strong>${esc(invoice.bank.accountNumber)}</strong> · ${esc(invoice.bank.accountType)}</div>
-    <div>IFSC: <strong>${esc(invoice.bank.ifsc)}</strong></div>
-    ${invoice.bank.upiId ? `<div>UPI: <strong>${esc(invoice.bank.upiId)}</strong></div>` : ''}` : '';
-
-  // One copy of the invoice, marked for the recipient at the top.
-  const copy = (label: string) => `<div class="copy">
-  <div class="head"><div><h1 class="${minimal ? '' : 'accent'}">${esc(invoice.sellerName)}</h1>
-    <div class="muted">${esc(invoice.sellerAddress)}</div><div class="muted">${esc(invoice.sellerState)} ${esc(invoice.sellerPincode)}${invoice.sellerGstin.trim() ? ` · GSTIN ${esc(invoice.sellerGstin)}` : ''}</div>
-    ${hasDispatch(invoice) ? `<div class="muted">Dispatch from: ${esc(invoice.dispatchFrom || invoice.sellerAddress)}, ${esc(invoice.dispatchState)} ${esc(invoice.dispatchPincode)}</div>` : ''}</div>
-    <div style="text-align:right;flex-shrink:0"><div class="copy-label">${label}</div><span class="badge">${esc(invoice.documentType.toUpperCase())}</span>
-    <div style="margin-top:8px;font-size:14px"><span class="muted" style="font-size:10px">${numberLabel(invoice)} </span><strong>${esc(invoice.invoiceNumber || 'Draft')}</strong></div>
-    <div class="muted">${formatDate(invoice.invoiceDate)}</div></div></div>
-  ${noteAgainst(invoice)}
-  ${einvoiceBlock(invoice)}
-  ${template.id === 'dispatch' ? transport : ''}
-  <div class="row" style="margin-top:${template.id === 'dispatch' ? 12 : 0}px">
-    ${party(service ? 'Client' : 'Bill to', invoice.buyerName, invoice.buyerGstin, invoice.buyerAddress, invoice.buyerState, invoice.buyerPincode)}
-    ${minimal ? '' : hasShipTo(invoice)
-      // The consignee may be someone else than the buyer; blank falls back to the buyer.
-      ? party('Ship to', invoice.shipToName?.trim() || invoice.buyerName, invoice.shipToGstin?.trim() || invoice.buyerGstin, invoice.shipTo || invoice.buyerAddress, invoice.shipToState, invoice.shipToPincode)
-      : party('Ship to', invoice.buyerName, invoice.buyerGstin, invoice.buyerAddress, invoice.buyerState, invoice.buyerPincode)}
-  </div>
-  <div class="muted" style="margin-top:8px">Place of supply: <strong>${esc(invoice.placeOfSupply || invoice.buyerState)}</strong> · ${invoice.supplyType === 'intra' ? 'Intra-state (CGST + SGST)' : 'Inter-state (IGST)'}</div>
-  <table><tr><th>#</th><th>${service ? 'Product name' : 'Description'}</th><th>${service ? 'SAC' : 'HSN'}</th><th class="num">${service ? 'Hrs/Qty' : 'Qty'}</th>${minimal ? '' : '<th class="num">Rate</th>'}${discounted ? '<th class="num">Disc.</th>' : ''}<th class="num">Taxable</th><th class="num">GST</th><th class="num">Amount</th></tr>
-  ${lines.map((line, index) => `<tr><td>${index + 1}</td><td>${esc(line.description)}</td><td>${esc(line.hsn)}</td><td class="num">${esc(line.quantity)} ${esc(line.unit)}</td>${minimal ? '' : `<td class="num">${line.unitPricePaise ? formatInr(line.unitPricePaise) : '—'}</td>`}${discounted ? `<td class="num">${line.discountPaise ? formatInr(line.discountPaise) : '—'}</td>` : ''}<td class="num">${formatInr(line.taxablePaise)}</td><td class="num">${line.taxRate}%</td><td class="num">${formatInr(line.taxablePaise + lineTax(line))}</td></tr>`).join('')}
-  </table>
-  ${template.id === 'tax-summary' ? hsnSummary : ''}
-  <div class="row" style="margin-top:12px"><div class="col"><div class="label">Amount in words</div><div>${esc(amountInWords(billPaise))}</div>
-    ${bank}
-    ${invoice.notes ? `<div class="label" style="margin-top:10px">Notes</div><div class="muted">${esc(invoice.notes)}</div>` : ''}</div>
-    <div class="col"><table class="totals">
-      ${charges.length ? `<tr><td class="muted">Goods value</td><td class="num">${formatInr(totals.goodsTaxable)}</td></tr>${charges.map((charge) => `<tr><td class="muted">${esc(charge.name || 'Charges')} (${charge.taxRate}% GST)</td><td class="num">${formatInr(charge.amountPaise)}</td></tr>`).join('')}` : ''}
-      ${totals.cashDiscount ? `<tr><td class="muted">Subtotal</td><td class="num">${formatInr(totals.subtotal)}</td></tr><tr><td class="muted">Cash discount${Number(invoice.cashDiscountPercent) > 0 ? ` (${Number(invoice.cashDiscountPercent)}%)` : ''}</td><td class="num">−${formatInr(totals.cashDiscount)}</td></tr>` : ''}
-      <tr><td class="muted">Taxable value</td><td class="num">${formatInr(totals.taxable)}</td></tr>
-      ${invoice.supplyType === 'intra' ? `<tr><td class="muted">CGST</td><td class="num">${formatInr(totals.cgst)}</td></tr><tr><td class="muted">SGST</td><td class="num">${formatInr(totals.sgst)}</td></tr>` : `<tr><td class="muted">IGST</td><td class="num">${formatInr(totals.igst)}</td></tr>`}
-      ${roundOff ? `<tr><td class="muted">Round off</td><td class="num">${roundOff > 0 ? '+' : '−'}${formatInr(Math.abs(roundOff))}</td></tr>` : ''}
-      <tr class="grand"><td>Total</td><td class="num">${formatInr(billPaise)}</td></tr></table></div></div>
-  ${template.id !== 'dispatch' && !minimal && (invoice.vehicleNumber || invoice.ewbNumber) ? transport : ''}
-  <div class="foot"><div class="muted" style="font-size:9px">Computer-generated document. Layout: ${esc(template.name)}.</div>
-    <div style="text-align:center;min-width:150px"><div style="height:52px;display:flex;align-items:flex-end;justify-content:center">${signatureHtml(signature)}</div><div style="border-top:1px solid #999;padding-top:4px;font-size:10px">For ${esc(invoice.sellerName)}<br/>Authorised signatory</div></div></div>
-  </div>`;
-
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(invoice.invoiceNumber || 'Invoice')}</title><style>${baseCss(accent, compact)}
-  .copy + .copy { break-before: page; page-break-before: always; }
-  .copy-label { font-size: 10px; font-weight: 700; letter-spacing: 1px; color: #5f6a63; margin-bottom: 6px; white-space: nowrap; }
-  </style></head><body>
-  ${copy('ORIGINAL FOR RECIPIENT')}
-  </body></html>`;
+/**
+ * Invoice HTML for an on-screen preview (components/HtmlPreview): each sheet a white page on grey, and the
+ * sheet's width (plus a margin) as the viewport, so a whole page fits the screen's width.
+ */
+export function previewHtml(html: string) {
+  const sheet = landscape(html) ? 1056 : 816;
+  return html
+    .replace('<meta charset="utf-8">', `<meta charset="utf-8"><meta name="viewport" content="width=${sheet + 24}">`)
+    .replace('</style>', `  body { background: #dfe3dc; padding: 12px 0; } .page { width: ${sheet}px; margin: 0 auto 12px; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .18); }\n  </style>`);
 }
 
 /** The e-way bill in the NIC portal's print layout (EWB-01), from the same model as the in-app preview. */
@@ -309,7 +166,7 @@ export function cewbHtml(cewb: CewbRecord, bills: EwbRecord[], sandbox: boolean,
 }
 
 export async function printHtml(html: string) {
-  await Print.printAsync({ html });
+  await Print.printAsync(landscape(html) ? { html, orientation: Print.Orientation.landscape } : { html });
 }
 
 /** Name for an invoice's PDF: its document type and number, e.g. "Tax Invoice-INV-05", "Bill of Supply-12". */
@@ -337,10 +194,10 @@ async function namedPdf(uri: string, fileLabel: string) {
 /** Renders a PDF and opens the OS share sheet (web falls back to the print dialog). */
 export async function shareHtmlAsPdf(html: string, fileLabel: string) {
   if (Platform.OS === 'web') {
-    await Print.printAsync({ html });
+    await printHtml(html);
     return 'printed';
   }
-  const { uri } = await Print.printToFileAsync({ html });
+  const { uri } = await Print.printToFileAsync(fileOptions(html));
   await sharePdfFile(uri, fileLabel);
   return 'shared';
 }
@@ -357,7 +214,7 @@ export type SavedPdf = { status: 'saved'; fileName: string; uri: string } | { st
  */
 export async function downloadHtmlAsPdf(html: string, fileLabel: string): Promise<SavedPdf> {
   if (Platform.OS !== 'android') return { status: await shareHtmlAsPdf(html, fileLabel) as 'printed' | 'shared' };
-  const { uri } = await Print.printToFileAsync({ html });
+  const { uri } = await Print.printToFileAsync(fileOptions(html));
   const fileName = pdfFileName(fileLabel);
   const data = await LegacyFS.readAsStringAsync(uri, { encoding: LegacyFS.EncodingType.Base64 });
   const SAF = LegacyFS.StorageAccessFramework;

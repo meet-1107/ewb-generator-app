@@ -2,7 +2,7 @@ import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { TextBlock } from '@/components/AppUI';
 import { useColors } from '@/hooks/useColors';
-import { amountInWords, formatDate, formatInr, formatRoundOff, hasDispatch, hasShipTo, invoiceAccent, invoiceCharges, invoiceTotals, lineTax, noteAgainstText, type Invoice, type Signature } from '@/lib/domain';
+import { amountInWords, formatDate, formatInr, formatRoundOff, hasDispatch, hasShipTo, invoiceCharges, invoiceTotals, lineTax, noteAgainstText, type Invoice, type Signature } from '@/lib/domain';
 import { SignatureView } from '@/components/SignatureView';
 import { EinvoiceQr } from '@/components/EinvoiceQr';
 import { currentEinvoice, formatAckDate } from '@/lib/einvoice';
@@ -38,9 +38,10 @@ export function InvoicePreview({ invoice, signature }: { invoice: Invoice; signa
 
   return (
     <View style={[styles.paper, { backgroundColor: colors.card, borderColor: colors.border }]}>
-      <View style={[styles.head, { borderBottomColor: invoiceAccent(invoice) }]}>
+      {/* The app's own colour, not the invoice colour: the colour chosen in Invoice layout is for the PDF; the preview keeps one look. */}
+      <View style={[styles.head, { borderBottomColor: colors.primary }]}>
         <View style={{ flex: 1, gap: 2 }}>
-          <TextBlock size={16} weight="bold" color={invoiceAccent(invoice)}>{invoice.sellerName || 'Your business'}</TextBlock>
+          <TextBlock size={16} weight="bold" color={colors.primary}>{invoice.sellerName || 'Your business'}</TextBlock>
           {invoice.sellerAddress ? <TextBlock size={11} color={muted}>{invoice.sellerAddress}</TextBlock> : null}
           <TextBlock size={11} color={muted}>{invoice.sellerState} {invoice.sellerPincode}{invoice.sellerGstin.trim() ? ` · GSTIN ${invoice.sellerGstin}` : ''}</TextBlock>
           {hasDispatch(invoice) ? <TextBlock size={11} color={muted}>Dispatch from: {invoice.dispatchFrom || invoice.sellerAddress}, {invoice.dispatchState} {invoice.dispatchPincode}</TextBlock> : null}

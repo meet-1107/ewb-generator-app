@@ -94,6 +94,10 @@ function RootLayoutNav() {
         <Stack.Screen name="ledger/index" />
         <Stack.Screen name="ledger/[key]" />
         <Stack.Screen name="signature" />
+        <Stack.Screen name="logo" />
+        <Stack.Screen name="layout-preview" />
+        <Stack.Screen name="product" />
+        <Stack.Screen name="catalogue" />
         <Stack.Screen name="reports" />
         <Stack.Screen name="wallet" />
         <Stack.Screen name="billing" />

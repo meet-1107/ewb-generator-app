@@ -7,9 +7,9 @@ import { useColors } from '@/hooks/useColors';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
 import { useAuth } from '@/state/auth';
 import { useFinancialYear } from '@/state/financial-year';
-import { defaultBank, formatRupees, INVOICE_COLORS, invoiceAccent, templates } from '@/lib/domain';
+import { businessAccent, defaultBank, formatRupees, INVOICE_COLORS, layoutOf, templates } from '@/lib/domain';
 import { accountBook, accountLabel, CASH, inPeriod, partySummaries, periodRange, scopedEntries } from '@/lib/ledger';
-import { Button, Card, ColorField, Divider, Heading, ListRow, Notice, Page, SectionTitle, Sheet, StatusPill, TextBlock } from '@/components/AppUI';
+import { Button, Card, Divider, Heading, ListRow, Notice, Page, SectionTitle, Sheet, StatusPill, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { LANGUAGES, setLanguage, tr, useLanguage } from '@/lib/i18n';
 import { BrandBar } from '@/components/Brand';
@@ -126,18 +126,16 @@ export default function AccountScreen() {
     };
   }, [store.entries, store.activeGstin, business, records.invoices, records.purchases, fy.range, fy.isCurrent]);
 
-  // Invoice layout and its colour are chosen together in one sheet; both apply to every sales invoice.
+  // The sheet lists the layouts; tapping one opens its preview (app/layout-preview.tsx), where the colour is
+  // picked and both are saved together. Nothing changes until Save there.
   const [styleSheet, setStyleSheet] = useState(false);
-  const layoutId = business?.defaultTemplateId ?? 'classic';
-  const layoutName = templates.find((item) => item.id === layoutId)?.name ?? 'Classic';
-  const colourName = INVOICE_COLORS.find((item) => item.hex === business?.defaultAccentColor)?.name ?? 'Layout colour';
-  const chooseLayout = async (templateId: string) => {
-    if (!business || templateId === layoutId) return;
-    await store.saveBusiness({ ...business, defaultTemplateId: templateId });
-  };
-  const chooseColor = async (hex: string) => {
-    if (!business || hex === (business.defaultAccentColor ?? '')) return;
-    await store.saveBusiness({ ...business, defaultAccentColor: hex });
+  // A layout no longer offered shows as the one it now prints in.
+  const layoutId = layoutOf(business?.defaultTemplateId).id;
+  const layoutName = layoutOf(layoutId).name;
+  const colourName = INVOICE_COLORS.find((item) => item.hex === businessAccent(business))?.name ?? 'Layout colour';
+  const previewLayout = (templateId: string) => {
+    setStyleSheet(false);
+    router.push({ pathname: '/layout-preview', params: { id: templateId } });
   };
 
   const chooseLanguage = async () => {
@@ -258,14 +256,15 @@ export default function AccountScreen() {
         <Divider inset={64} />
         <ListRow icon="edit-3" title="Signature" detail={business?.signature ? 'Saved · printed on every invoice' : 'Not added · add it once'} onPress={() => router.push('/signature')} testID="saved-signature" />
         <Divider inset={64} />
+        <ListRow icon="image" title="Business logo" detail={business?.logo ? 'Saved · printed on every invoice' : 'Not added · add it once'} onPress={() => router.push('/logo')} testID="saved-logo" />
+        <Divider inset={64} />
         <ListRow icon="bar-chart-2" title="Reports" detail="Sales & e-way bill reports as PDF for your CA" onPress={() => router.push('/reports')} testID="saved-reports" />
         <Divider inset={64} />
         <ListRow icon="layout" title="Invoice layout" detail={`${tr(layoutName, language)} · ${tr(colourName, language)}`} onPress={() => setStyleSheet(true)} testID="invoice-layout" />
       </Card>
 
-      <Sheet visible={styleSheet} onClose={() => setStyleSheet(false)} title="Invoice layout" subtitle="Applies to all your invoices, including ones you already made." tall footer={<Button title="Done" icon="check" onPress={() => setStyleSheet(false)} testID="invoice-layout-done" />}>
+      <Sheet visible={styleSheet} onClose={() => setStyleSheet(false)} title="Invoice layout" subtitle="Tap a layout to see your invoice in it. Save there to use it for all your invoices." tall>
         <View style={{ gap: 16 }}>
-          <ColorField label="Invoice colour" value={business?.defaultAccentColor ?? ''} layoutColor={invoiceAccent({ templateId: layoutId })} options={INVOICE_COLORS} onSelect={(hex) => void chooseColor(hex)} testID="invoice-colour" />
           <Card>
             {templates.map((item, index) => (
               <React.Fragment key={item.id}>
@@ -274,8 +273,8 @@ export default function AccountScreen() {
                   icon={item.icon}
                   title={item.name}
                   detail={item.note}
-                  onPress={() => void chooseLayout(item.id)}
-                  right={<Feather name={item.id === layoutId ? 'check-circle' : 'circle'} size={20} color={item.id === layoutId ? colors.primary : colors.mutedForeground} />}
+                  onPress={() => previewLayout(item.id)}
+                  right={<Feather name={item.id === layoutId ? 'check-circle' : 'chevron-right'} size={20} color={item.id === layoutId ? colors.primary : colors.mutedForeground} />}
                   testID={`layout-${item.id}`}
                 />
               </React.Fragment>

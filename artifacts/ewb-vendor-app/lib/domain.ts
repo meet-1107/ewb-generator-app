@@ -20,6 +20,11 @@ export type InvoiceLine = {
   taxablePaise: number;
   /** Taxable value printed on the PDF this line was read from (kept over quantity × rate when within ₹1). */
   printedTaxablePaise?: number;
+  /**
+   * The rate with GST included, as entered: the taxable value is worked out from it, so quantity × this rate
+   * (less the discount) is the line's total. `unitPricePaise` then holds the rate without GST, to the paisa.
+   */
+  rateWithTaxPaise?: number;
   taxRate: number;
 };
 
@@ -178,6 +183,11 @@ export type Signature =
 /** Largest uploaded signature image (base64 data URI), so the profile stays small to sync. */
 export const MAX_SIGNATURE_BYTES = 250_000;
 
+/** The business's logo (PNG or JPG data URI), printed at the top of its sales invoices. */
+export type BusinessLogo = { dataUri: string; updatedAt: string };
+/** Largest logo image, so the profile stays small to sync. */
+export const MAX_LOGO_BYTES = 200_000;
+
 /** The signature as HTML for the PDF (inline SVG or image), sized to fit the signatory box. */
 export function signatureHtml(signature: Signature | undefined, color = '#1b2420') {
   if (!signature) return '';
@@ -208,6 +218,7 @@ export type Business = {
   defaultBankId?: string;
   /** Printed above "Authorised signatory" on every invoice. */
   signature?: Signature;
+  logo?: BusinessLogo;
   /** GSTINs that make e-invoices (turnover above ₹5 crore): only their B2B invoices offer one. */
   einvoiceGstins?: string[];
   updatedAt?: string;
@@ -270,7 +281,65 @@ export type GstinVerification = { legalName: string; tradeName: string; status: 
 /** `role`: what the party was added as; its sales and purchases also count (see partyRoles). */
 export type Party = { id: string; name: string; gstin: string; address: string; state: string; pincode: string; phone: string; updatedAt: string; verified?: GstinVerification; role?: 'customer' | 'supplier' };
 /** `kind`: goods or a service, when the user chose it (see isServiceProduct). */
-export type Product = { id: string; name: string; hsn: string; unit: string; taxRate: number; unitPricePaise: number; updatedAt: string; kind?: 'goods' | 'service' };
+/** A size, colour or pack of a product: its own name, and its own item code and rate when they differ. */
+export type ProductVariant = { id: string; name: string; itemCode?: string; unitPricePaise?: number };
+/** A detail shown with the product (catalogue): Brand, Material, Size… */
+export type ProductAttribute = { name: string; value: string };
+/** What a product's variants were made from (Size: 1/2 inch, 3/4 inch…), so more choices can be added later. */
+export type VariantOption = { name: string; values: string[] };
+/** Discount on the product's rate, filled in when it is added to an invoice: a percent, or rupees off each unit (paise). */
+export type ProductDiscount = { mode: 'percent' | 'unit'; value: number };
+
+export type Product = {
+  id: string;
+  name: string;
+  hsn: string;
+  unit: string;
+  taxRate: number;
+  /** Sale rate per unit; with GST included when `rateIncludesTax`. */
+  unitPricePaise: number;
+  updatedAt: string;
+  kind?: 'goods' | 'service';
+  itemCode?: string;
+  category?: string;
+  subCategory?: string;
+  rateIncludesTax?: boolean;
+  discount?: ProductDiscount;
+  description?: string;
+  attributes?: ProductAttribute[];
+  variants?: ProductVariant[];
+  variantOptions?: VariantOption[];
+  /**
+   * When the photo last changed; absent: no photo. The photo itself is stored and synced apart from the
+   * product (lib/product-photos), so a list of products stays small.
+   */
+  photoAt?: string;
+  /** Left out of the catalogue: ticked off in app/catalogue (Choose products). */
+  hideInCatalogue?: boolean;
+};
+
+/** A category or sub category as compared: trimmed, in any case. */
+export const groupKey = (value?: string) => (value ?? '').trim().toLowerCase();
+
+/** Products by category, then sub category (those without one after the rest), then name. */
+export function byGroup(a: Pick<Product, 'name' | 'category' | 'subCategory'>, b: Pick<Product, 'name' | 'category' | 'subCategory'>) {
+  for (const field of ['category', 'subCategory'] as const) {
+    const x = groupKey(a[field]);
+    const y = groupKey(b[field]);
+    if (x !== y) return !x ? 1 : !y ? -1 : x.localeCompare(y);
+  }
+  return a.name.localeCompare(b.name);
+}
+
+/** A rate without GST: a rate saved with GST included has the GST taken out (to the paisa). */
+export function rateWithoutTax(paise: number, taxRate: number, includesTax?: boolean) {
+  return includesTax ? Math.round((paise * 100) / (100 + taxRate)) : paise;
+}
+
+/** A rate with GST added (to the paisa). */
+export function rateWithTax(paise: number, taxRate: number) {
+  return Math.round((paise * (100 + taxRate)) / 100);
+}
 
 /** Owner's (legal) name from GST verification, when it differs from the business name shown. */
 export function partyOwnerName(party: Pick<Party, 'name' | 'verified'>) {
@@ -392,18 +461,37 @@ export type GstSnapshot = {
   source: string;
 };
 
+/** Invoice PDF layouts (lib/invoice-pdf/layouts.ts draws them). */
 export const templates = [
-  { id: 'classic', name: 'Classic', note: 'Balanced, familiar layout', icon: 'file-text', accent: '#175b42' },
-  { id: 'compact', name: 'Compact', note: 'More room for line items', icon: 'list', accent: '#2d5f8a' },
-  { id: 'tax-summary', name: 'Tax summary', note: 'HSN-wise tax breakdown', icon: 'percent', accent: '#7a4d12' },
-  { id: 'service', name: 'Services', note: 'SAC codes, hours & fees', icon: 'briefcase', accent: '#5b3f8c' },
-  { id: 'dispatch', name: 'Dispatch', note: 'Transport details up front', icon: 'truck', accent: '#8a3b2e' },
-  { id: 'minimal', name: 'Minimal', note: 'Focused on essentials', icon: 'minus-square', accent: '#3c4a43' },
+  { id: 'classic', name: 'Classic', note: 'Logo, details on the right, coloured table', icon: 'file-text', accent: '#1e3a8a' },
+  { id: 'modern', name: 'Modern', note: 'Colour band, soft boxes, bold total', icon: 'star', accent: '#0f766e' },
+  { id: 'elegant', name: 'Elegant', note: 'Centred letterhead, fine lines', icon: 'feather', accent: '#111827' },
+  { id: 'boxed', name: 'Ruled boxes', note: 'Traditional invoice, every part in a box', icon: 'grid', accent: '#5b3f8c' },
+  { id: 'boxed-hsn', name: 'Ruled with HSN tax', note: 'Ruled boxes and an HSN-wise CGST/SGST table', icon: 'percent', accent: '#175b42' },
+  { id: 'four-address', name: 'Four addresses', note: 'Bill from, bill to, ship from, ship to', icon: 'map-pin', accent: '#c2410c' },
+  { id: 'transport', name: 'Transport', note: 'Vehicle, e-way bill and e-invoice QR up top', icon: 'truck', accent: '#8a3b2e' },
+  { id: 'compact', name: 'Compact', note: 'Small text, most products on a page', icon: 'list', accent: '#3c4a43' },
+  { id: 'service', name: 'Services', note: 'SAC codes; quantity only when needed', icon: 'briefcase', accent: '#be185d' },
+  { id: 'service-simple', name: 'Simple services', note: 'Description and amount only', icon: 'edit-3', accent: '#2d5f8a' },
+  { id: 'landscape', name: 'Landscape', note: 'Wide page, CGST and SGST for every item', icon: 'monitor', accent: '#7a4d12' },
 ] as const;
 export type TemplateId = (typeof templates)[number]['id'];
 
+/** Layouts no longer offered, and the one each now prints in. */
+const RETIRED_LAYOUTS: Record<string, TemplateId> = { 'tax-summary': 'boxed-hsn', dispatch: 'transport', minimal: 'elegant' };
+
+/** The layout a business prints in until it picks one: the traditional ruled invoice with its HSN-wise tax table. */
+export const DEFAULT_LAYOUT: TemplateId = 'boxed-hsn';
+
+/** The layout an id prints in: its own, a retired layout's successor, else the default layout. */
+export function layoutOf(id?: string) {
+  const known = RETIRED_LAYOUTS[id ?? ''] ?? id;
+  return templates.find((item) => item.id === known) ?? templates.find((item) => item.id === DEFAULT_LAYOUT)!;
+}
+
 /** Colours an invoice can print in. An empty pick keeps the layout's own colour. */
 export const INVOICE_COLORS: { hex: string; name: string }[] = [
+  { hex: '#fff', name: 'Black & white' },
   { hex: '#175b42', name: 'Green' },
   { hex: '#0f766e', name: 'Teal' },
   { hex: '#2d5f8a', name: 'Blue' },
@@ -418,10 +506,27 @@ export const INVOICE_COLORS: { hex: string; name: string }[] = [
   { hex: '#111827', name: 'Black' },
 ];
 
-/** The colour an invoice prints in: its own pick, else its layout's colour. Only a 6-digit hex is used, because it goes into the printed HTML. */
+/**
+ * Black & white: no colour anywhere, black text and lines on white, for a plain look or a black-and-white
+ * printer. Saved as a 3-digit hex on purpose: an older app version accepts only 6 digits, so on an old
+ * phone signed in to the same business the invoice falls back to its layout's colour instead of printing
+ * white headings on white.
+ */
+export const PLAIN_INVOICE = '#fff';
+
+/**
+ * The business's invoice colour: its own pick, else Black & white (the default). An empty pick is
+ * "Layout colour", chosen on purpose.
+ */
+export function businessAccent(business?: Pick<Business, 'defaultAccentColor'> | null) {
+  return business?.defaultAccentColor ?? PLAIN_INVOICE;
+}
+
+/** The colour an invoice prints in: its own pick, else its layout's colour. Only a 6-digit hex (or PLAIN_INVOICE) is used, because it goes into the printed HTML. */
 export function invoiceAccent(invoice: { templateId: string; accentColor?: string }) {
-  const template = templates.find((item) => item.id === invoice.templateId) ?? templates[0];
-  return invoice.accentColor && /^#[0-9a-f]{6}$/i.test(invoice.accentColor) ? invoice.accentColor : template.accent;
+  const template = layoutOf(invoice.templateId);
+  const own = invoice.accentColor;
+  return own && (own === PLAIN_INVOICE || /^#[0-9a-f]{6}$/i.test(own)) ? own : template.accent;
 }
 
 /**
@@ -431,7 +536,8 @@ export function invoiceAccent(invoice: { templateId: string; accentColor?: strin
  */
 export function withInvoiceStyle<T extends Invoice>(invoice: T, business?: Pick<Business, 'defaultTemplateId' | 'defaultAccentColor'> | null): T {
   if (!business || isPurchase(invoice)) return invoice;
-  return { ...invoice, templateId: business.defaultTemplateId || invoice.templateId, accentColor: business.defaultAccentColor };
+  // A business that never picked a layout prints in the default one (Account shows that one as its layout).
+  return { ...invoice, templateId: business.defaultTemplateId || DEFAULT_LAYOUT, accentColor: businessAccent(business) || undefined };
 }
 
 export const STATES: { code: string; name: string }[] = [
@@ -533,11 +639,11 @@ export function today() {
   return now.toISOString().slice(0, 10);
 }
 
-export function newLine(templateId = 'classic'): InvoiceLine {
-  return { id: uid('l'), description: '', hsn: '', quantity: '1', unit: templateId === 'service' ? 'OTH' : 'NOS', taxablePaise: 0, taxRate: 18 };
+export function newLine(templateId: string = DEFAULT_LAYOUT): InvoiceLine {
+  return { id: uid('l'), description: '', hsn: '', quantity: '1', unit: layoutOf(templateId).id.startsWith('service') ? 'OTH' : 'NOS', taxablePaise: 0, taxRate: 18 };
 }
 
-export function newInvoice(templateId = 'classic'): Invoice {
+export function newInvoice(templateId: string = DEFAULT_LAYOUT): Invoice {
   const now = new Date().toISOString();
   return {
     id: uid('inv_'),
@@ -1158,13 +1264,13 @@ export const GST_STATUS_META: Record<GstSnapshot['providerStatus'], { label: str
 
 /** New draft prefilled with seller details for the selected GST registration. */
 export function draftForBusiness(business: Business, activeGstin: string, invoices: Invoice[], templateId?: string, ewbs: EwbRecord[] = [], invoiceDate = today()): Invoice {
-  const template = templates.some((item) => item.id === templateId) ? templateId! : business.defaultTemplateId ?? 'classic';
+  const template = layoutOf(templates.some((item) => item.id === templateId) ? templateId : business.defaultTemplateId).id;
   const gstin = activeGstin || business.gstin;
   // The selected GSTIN's own firm is the seller (another GSTIN can be another firm).
   const firm = firmFor(business, gstin);
   return {
     ...newInvoice(template),
-    ...(business.defaultAccentColor ? { accentColor: business.defaultAccentColor } : {}),
+    ...(businessAccent(business) ? { accentColor: businessAccent(business) } : {}),
     // A past financial year open in the app: the invoice is dated in it and numbered in its series.
     invoiceDate,
     invoiceNumber: nextNumberForSeller(invoices, gstin, ewbs, 'Tax invoice', invoiceDate),

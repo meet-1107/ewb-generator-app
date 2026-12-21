@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Animated,
   FlatList,
+  Image,
   Modal,
   Platform,
   Pressable,
@@ -484,12 +485,14 @@ export function KeyValue({ label, value, strong = false, mono = false }: { label
   );
 }
 
-export function ListRow({ icon, title, detail, lines, onPress, right, tone, testID }: { icon: IconName; title: string; detail?: string; lines?: string[]; onPress?: () => void; right?: ReactNode; tone?: 'danger'; testID?: string }) {
+export function ListRow({ icon, title, detail, lines, onPress, right, tone, testID, image }: { icon: IconName; title: string; detail?: string; lines?: string[]; onPress?: () => void; right?: ReactNode; tone?: 'danger'; testID?: string; image?: string | null }) {
   const colors = useColors();
   const fg = tone === 'danger' ? colors.dangerForeground : colors.primary;
   return (
     <Pressable onPress={onPress} disabled={!onPress} testID={testID} accessibilityRole={onPress ? 'button' : undefined} style={({ pressed }) => [styles.listRow, pressed && { backgroundColor: colors.muted }]}>
-      <View style={[styles.listIcon, { backgroundColor: tone === 'danger' ? colors.dangerBackground : colors.accent }]}><Feather name={icon} size={16} color={fg} /></View>
+      {image
+        ? <Image source={{ uri: image }} style={[styles.listPhoto, { backgroundColor: colors.muted }]} resizeMode="cover" />
+        : <View style={[styles.listIcon, { backgroundColor: tone === 'danger' ? colors.dangerBackground : colors.accent }]}><Feather name={icon} size={16} color={fg} /></View>}
       <View style={{ flex: 1, gap: 3 }}>
         <TextBlock size={14} weight="semibold" color={tone === 'danger' ? colors.dangerForeground : undefined}>{title}</TextBlock>
         {detail ? <TextBlock size={12} color={colors.mutedForeground} numberOfLines={2}>{detail}</TextBlock> : null}
@@ -556,7 +559,7 @@ export function Skeleton({ height = 16, width = '100%', radius = 8 }: { height?:
 }
 
 /** Bottom sheet built on Modal so it works on iOS, Android and web. */
-export function Sheet({ visible, onClose, title, subtitle, children, footer, scroll = true, tall = false }: { visible: boolean; onClose: () => void; title: string; subtitle?: string; children: ReactNode; footer?: ReactNode; scroll?: boolean; tall?: boolean }) {
+export function Sheet({ visible, onClose, title, subtitle, children, footer, scroll = true, tall = false, image }: { visible: boolean; onClose: () => void; title: string; subtitle?: string; children: ReactNode; footer?: ReactNode; scroll?: boolean; tall?: boolean; image?: string | null }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   return (
@@ -566,6 +569,8 @@ export function Sheet({ visible, onClose, title, subtitle, children, footer, scr
         <View style={[styles.sheet, tall && styles.sheetTall, { backgroundColor: colors.elevated, borderColor: colors.border, paddingBottom: insets.bottom + 14 }]} accessibilityViewIsModal>
           <View style={[styles.grabber, { backgroundColor: colors.input }]} />
           <View style={styles.sheetHeader}>
+            {/* A product's photo, beside its name. */}
+            {image ? <Image source={{ uri: image }} style={[styles.sheetImage, { backgroundColor: colors.muted }]} resizeMode="cover" accessibilityLabel={`Photo of ${title}`} /> : null}
             <View style={{ flex: 1, gap: 3 }}>
               <TextBlock size={18} weight="bold">{title}</TextBlock>
               {subtitle ? <TextBlock size={12} color={colors.mutedForeground}>{subtitle}</TextBlock> : null}
@@ -588,8 +593,12 @@ export function SelectSheet({ visible, onClose, title, options, value, onSelect,
   const language = useLanguage();
   const [query, setQuery] = useState('');
   const filtered = useMemo(() => {
-    const clean = query.trim().toLowerCase();
-    return clean ? options.filter((option) => `${option.label} ${option.detail ?? ''} ${option.value}`.toLowerCase().includes(clean)) : options;
+    // Every word typed must appear, in any order: "pipe 6 mtr" finds "PVC Pipe - 1/2 inch, 6 mtr".
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return words.length ? options.filter((option) => {
+      const text = `${option.label} ${option.detail ?? ''} ${option.value}`.toLowerCase();
+      return words.every((word) => text.includes(word));
+    }) : options;
   }, [options, query]);
   useEffect(() => { if (!visible) setQuery(''); }, [visible]);
   return (
@@ -654,9 +663,11 @@ export function ColorField({ label, value, layoutColor, options, onSelect, testI
       <View style={styles.swatchRow} testID={testID} accessibilityRole="radiogroup">
         {choices.map((choice) => {
           const active = choice === selected;
+          // Black & white is a white swatch: a thin outline and a dark tick keep it visible on a light card.
+          const white = /^#f{3}(f{3})?$/i.test(choice.hex);
           return (
-            <Pressable key={choice.name} onPress={() => onSelect(choice.hex)} accessibilityRole="radio" accessibilityState={{ selected: active }} accessibilityLabel={choice.name} hitSlop={4} style={[styles.swatch, { backgroundColor: choice.hex || layoutColor, borderColor: active ? colors.foreground : colors.card }]}>
-              {active ? <Feather name="check" size={16} color="#fff" /> : !choice.hex ? <Feather name="layout" size={14} color="#fff" /> : null}
+            <Pressable key={choice.name} onPress={() => onSelect(choice.hex)} accessibilityRole="radio" accessibilityState={{ selected: active }} accessibilityLabel={choice.name} hitSlop={4} style={[styles.swatch, { backgroundColor: choice.hex || layoutColor, borderColor: active ? colors.foreground : white ? colors.border : colors.card }]}>
+              {active ? <Feather name="check" size={16} color={white ? '#111' : '#fff'} /> : !choice.hex ? <Feather name="layout" size={14} color="#fff" /> : null}
             </Pressable>
           );
         })}
@@ -723,6 +734,8 @@ const styles = StyleSheet.create({
   keyValue: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, minHeight: 22 },
   listRow: { minHeight: 64, paddingHorizontal: 16, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 12 },
   listIcon: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  /** A saved product's photo in its row: larger than the icon, so the product can be recognised. */
+  listPhoto: { width: 60, height: 60, borderRadius: 14 },
   progress: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'center', paddingVertical: 4 },
   progressStep: { alignItems: 'center', gap: 5, width: 78 },
   progressDot: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center', borderWidth: 3 },
@@ -734,6 +747,7 @@ const styles = StyleSheet.create({
   sheet: { maxHeight: '88%', borderTopLeftRadius: 26, borderTopRightRadius: 26, borderWidth: 1, borderBottomWidth: 0, paddingTop: 8 },
   grabber: { width: 40, height: 5, borderRadius: 3, alignSelf: 'center', marginBottom: 6 },
   sheetHeader: { flexDirection: 'row', alignItems: 'center', paddingLeft: 20, paddingRight: 8, paddingBottom: 10 },
+  sheetImage: { width: 72, height: 72, borderRadius: 14, marginRight: 14 },
   sheetSearch: { marginHorizontal: 18, marginBottom: 8, height: 46, borderWidth: 1, borderRadius: 13, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
   sheetSearchInput: { flex: 1, fontSize: 15, fontFamily: 'Inter_400Regular', paddingVertical: 8 },
   option: { minHeight: 52, borderRadius: 13, paddingHorizontal: 12, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 10 },

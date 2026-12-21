@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
+import { router } from 'expo-router';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -9,7 +10,8 @@ import { useColors } from '@/hooks/useColors';
 import { useGstinVerify } from '@/hooks/useGstinVerify';
 import { useTransporterLookup } from '@/hooks/useTransporterLookup';
 import { nearEnd, useLoadMore } from '@/hooks/useLoadMore';
-import { businessNameOf, formatInr, isServiceProduct, partyRoles, partyGstinLine, partyOwnerName, GST_RATES, gstinProblem, STATES, stateForGstin, transporterIdProblem, UNIT_OPTIONS, toUqc, VEHICLE_PATTERN, type Party, type Product, type Transporter } from '@/lib/domain';
+import { businessNameOf, byGroup, formatInr, groupKey, isServiceProduct, rateWithoutTax, rateWithTax, partyRoles, partyGstinLine, partyOwnerName, GST_RATES, gstinProblem, STATES, stateForGstin, transporterIdProblem, UNIT_OPTIONS, toUqc, VEHICLE_PATTERN, type Party, type Product, type Transporter } from '@/lib/domain';
+import { usePhoto } from '@/lib/product-photos';
 import { useAppStore } from '@/state/app-store';
 import { AccountButton } from '@/components/Brand';
 
@@ -50,6 +52,8 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
   const singular = tabs?.[side]?.singular ?? meta.singular;
   const icon = kind === 'products' && side ? 'briefcase' : meta.icon;
   const [draft, setDraft] = useState<Draft | null>(null);
+  /** The product whose variant rates are shown (a product with variants opens these first). */
+  const [viewing, setViewing] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const { verify, verifying } = useGstinVerify();
   const transporterLookup = useTransporterLookup();
@@ -88,6 +92,7 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
   }, [draftGstin, canVerify]);
 
   const items = (kind === 'parties' ? store.parties : kind === 'products' ? store.products : store.transporters) as (Party | Product | Transporter)[];
+  const viewed = kind === 'products' && viewing ? (items.find((item) => item.id === viewing) as Product | undefined) : undefined;
   // Customers are on your sales and suppliers on your purchases (a party on both is in both); services have a SAC code.
   const inSide = useMemo(() => {
     const roleOf = kind === 'parties' ? partyRoles(store.invoices) : null;
@@ -96,9 +101,17 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
   }, [kind, store.invoices]);
   const counts = useMemo(() => (tabs ?? []).map((_, which) => items.filter((item) => inSide(item, which)).length), [tabs, items, inSide]);
   const filtered = useMemo(() => {
-    const clean = query.trim().toLowerCase();
-    return [...items].sort((a, b) => a.name.localeCompare(b.name)).filter((item) => inSide(item, side) && (!clean || JSON.stringify(item).toLowerCase().includes(clean)));
-  }, [items, query, inSide, side]);
+    // Every word typed must appear, in any order: "pipe 6 mtr" finds a pipe with a 6 mtr variant.
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return [...items].sort((a, b) => (kind === 'products' ? byGroup(a as Product, b as Product) : a.name.localeCompare(b.name))).filter((item) => {
+      if (!inSide(item, side)) return false;
+      const text = JSON.stringify(item).toLowerCase();
+      return words.every((word) => text.includes(word));
+    });
+  }, [items, query, inSide, side, kind]);
+  // Saved products sit under their category and sub category, once any of them has one.
+  const grouped = kind === 'products' && filtered.some((item) => groupKey((item as Product).category));
+  const openProduct = (product: Product) => (product.variants?.length ? setViewing(product.id) : router.push({ pathname: '/product', params: { id: product.id } }));
 
   const blank = (): Draft => (kind === 'parties'
     ? { name: '', gstin: '', address: '', state: '', pincode: '', phone: '', role: side ? 'supplier' : 'customer' }
@@ -145,6 +158,17 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
     dialog.toast('Deleted');
   };
 
+  // Products and services have their own screen (photo, variants, details…); parties and transporters open the sheet.
+  const add = () => {
+    if (kind === 'products') {
+      router.push({ pathname: '/product', params: { kind: side ? 'service' : 'goods' } });
+      return;
+    }
+    autoVerified.current = '';
+    setErrors({});
+    setDraft(blank());
+  };
+
   const field = (key: string) => ({ value: String(draft?.[key] ?? ''), error: errors[key], onChangeText: (value: string) => { setDraft((current) => (current ? { ...current, [key]: value } : current)); setErrors((current) => ({ ...current, [key]: '' })); } });
 
   return (
@@ -152,30 +176,39 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
       <ScreenHeader back={!tab} title={meta.title} subtitle={`${items.length} saved · synced to your account`} right={tab ? <AccountButton /> : undefined} />
       <KeyboardAwareScrollViewCompat contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + (tab ? 180 : 100) }]} keyboardShouldPersistTaps="handled" onScroll={(event) => { if (nearEnd(event.nativeEvent)) list.more(filtered.length); }} scrollEventThrottle={120}>
         {tabs ? <Segmented options={tabs.map((tab, which) => ({ value: String(which), label: `${tab.label} · ${counts[which]}` }))} value={String(side)} onChange={(value) => { setSide(Number(value)); setQuery(''); list.reset(); }} /> : null}
+        {kind === 'products' && counts[side] ? (
+          <Card style={{ padding: 0, gap: 0 }}>
+            <ListRow icon="book-open" title={side ? 'Services catalogue' : 'Catalogue'} detail="A PDF with your logo, photos and rates, to share on WhatsApp" onPress={() => router.push({ pathname: '/catalogue', params: { kind: side ? 'service' : 'goods' } })} testID="open-catalogue" />
+          </Card>
+        ) : null}
         {items.length > 5 ? <SearchBar value={query} onChangeText={(value) => { setQuery(value); list.reset(); }} placeholder={`Search ${label.toLowerCase()}`} /> : null}
-        {filtered.length ? (
+        {filtered.length && grouped ? (
+          <ProductGroups all={filtered as Product[]} shown={list.limit} render={(product) => <ProductRow product={product} icon={icon} scope={store.photoScope} grouped onPress={() => openProduct(product)} />} />
+        ) : filtered.length ? (
           <Card style={{ padding: 0, gap: 0 }}>
             {filtered.slice(0, list.limit).map((item, index) => (
               <React.Fragment key={item.id}>
                 {index ? <Divider inset={64} /> : null}
-                <ListRow
+                {kind === 'products' ? (
+                  <ProductRow product={item as Product} icon={icon} scope={store.photoScope} onPress={() => openProduct(item as Product)} />
+                ) : <ListRow
                   icon={icon}
                   title={item.name}
                   lines={'gstin' in item ? [partyOwnerName(item as Party), partyGstinLine(item as Party)] : undefined}
                   detail={'gstin' in item ? undefined : 'hsn' in item ? `${isServiceProduct(item as Product) ? 'SAC' : 'HSN'} ${item.hsn} · ${item.taxRate}% · ${item.unitPricePaise ? `${formatInr(item.unitPricePaise)}/${item.unit}` : item.unit}` : [item.transporterId, (item as Transporter).phone, item.vehicleNumber].filter(Boolean).join(' · ') || 'No ID saved'}
                   onPress={() => { setErrors({}); setDraft({ ...(item as unknown as Draft) }); }}
-                />
+                />}
               </React.Fragment>
             ))}
           </Card>
         ) : null}
         {filtered.length ? <LoadMore remaining={filtered.length - list.limit} loading={list.loading} onPress={() => list.more(filtered.length)} noun={`more ${label.toLowerCase()}`} /> : (
-          <Card><EmptyState icon={icon} title={query ? 'No matches' : `No ${label.toLowerCase()} yet`} body={query ? 'Try another search.' : tabs?.[side]?.empty ?? meta.empty} action={!query ? <Button title={`Add ${singular}`} icon="plus" onPress={() => setDraft(blank())} /> : undefined} /></Card>
+          <Card><EmptyState icon={icon} title={query ? 'No matches' : `No ${label.toLowerCase()} yet`} body={query ? 'Try another search.' : tabs?.[side]?.empty ?? meta.empty} action={!query ? <Button title={`Add ${singular}`} icon="plus" onPress={add} /> : undefined} /></Card>
         )}
       </KeyboardAwareScrollViewCompat>
 
       <Pressable
-        onPress={() => { autoVerified.current = ''; setErrors({}); setDraft(blank()); }}
+        onPress={add}
         accessibilityRole="button"
         accessibilityLabel={`Add ${singular}`}
         testID={`add-${meta.singular}`}
@@ -184,6 +217,17 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
         <Feather name="plus" size={20} color={colors.primaryForeground} />
         <TextBlock size={15} weight="bold" color={colors.primaryForeground}>{`Add ${singular}`}</TextBlock>
       </Pressable>
+
+      <VariantRates
+        product={viewed}
+        scope={store.photoScope}
+        onClose={() => setViewing(null)}
+        onEdit={() => {
+          const id = viewing;
+          setViewing(null);
+          if (id) router.push({ pathname: '/product', params: { id } });
+        }}
+      />
 
       <Sheet visible={Boolean(draft)} onClose={() => setDraft(null)} title={draft?.id ? `Edit ${draftWord}` : `New ${draftWord}`}
         footer={<View style={{ flexDirection: 'row', gap: 10 }}>
@@ -248,4 +292,138 @@ const styles = StyleSheet.create({
   fab: { position: 'absolute', right: 18, height: 52, borderRadius: 26, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center', gap: 8, shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 },
   body: { padding: 16, gap: 14, maxWidth: 720, width: '100%', alignSelf: 'center' },
   owner: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9 },
+  rates: { borderWidth: 1, borderRadius: 12, overflow: 'hidden' },
+  groupHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4 },
+  subHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 9 },
+  rateRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11 },
 });
+
+/** Saved products under a heading per category, then per sub category, each with how many it holds. */
+function ProductGroups({ all, shown, render }: { all: Product[]; shown: number; render: (product: Product) => React.ReactNode }) {
+  const colors = useColors();
+  const count = (category: string, sub?: string) => all.filter((item) => groupKey(item.category) === category && (sub === undefined || groupKey(item.subCategory) === sub)).length;
+  type Sub = { key: string; name: string; items: Product[] };
+  const groups: { key: string; name: string; subs: Sub[] }[] = [];
+  for (const product of all.slice(0, shown)) {
+    const key = groupKey(product.category);
+    const subKey = groupKey(product.subCategory);
+    let group = groups[groups.length - 1];
+    if (!group || group.key !== key) groups.push((group = { key, name: product.category?.trim() ?? '', subs: [] }));
+    let sub = group.subs[group.subs.length - 1];
+    if (!sub || sub.key !== subKey) group.subs.push((sub = { key: subKey, name: product.subCategory?.trim() ?? '', items: [] }));
+    sub.items.push(product);
+  }
+  return (
+    <View style={{ gap: 16 }}>
+      {groups.map((group) => (
+        <View key={group.key || '-'} style={{ gap: 8 }}>
+          <View style={styles.groupHead}>
+            <Feather name="folder" size={14} color={colors.mutedForeground} />
+            <TextBlock size={13} weight="bold" color={colors.mutedForeground} numberOfLines={1} style={{ flex: 1, textTransform: 'uppercase', letterSpacing: 0.5 }}>{group.name || 'No category'}</TextBlock>
+            <TextBlock size={12} weight="semibold" color={colors.mutedForeground}>{String(count(group.key))}</TextBlock>
+          </View>
+          <Card style={{ padding: 0, gap: 0, overflow: 'hidden' }}>
+            {group.subs.map((sub, at) => (
+              <React.Fragment key={sub.key || '-'}>
+                {sub.key || group.subs.length > 1 ? (
+                  <View style={[styles.subHead, { backgroundColor: colors.muted }, at ? { borderTopWidth: 1, borderColor: colors.border } : null]}>
+                    <TextBlock size={13} weight="semibold" numberOfLines={1} style={{ flex: 1 }}>{sub.name || 'No sub category'}</TextBlock>
+                    <TextBlock size={12} color={colors.mutedForeground}>{String(count(group.key, sub.key))}</TextBlock>
+                  </View>
+                ) : null}
+                {sub.items.map((product, index) => (
+                  <React.Fragment key={product.id}>
+                    {index ? <Divider inset={64} /> : null}
+                    {render(product)}
+                  </React.Fragment>
+                ))}
+              </React.Fragment>
+            ))}
+          </Card>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+/** Each variant of a product with its own rate (and that rate with or without GST), opened from the list. */
+function VariantRates({ product, scope, onClose, onEdit }: { product: Product | undefined; scope: string | null; onClose: () => void; onEdit: () => void }) {
+  const colors = useColors();
+  const photo = usePhoto(scope, product?.id, product?.photoAt);
+  const service = product ? isServiceProduct(product) : false;
+  const variants = product?.variants ?? [];
+  const count = variants.length;
+  const group = [product?.category, product?.subCategory].filter(Boolean).join(' › ');
+  const discount = !product?.discount ? '' : product.discount.mode === 'percent' ? `Usual discount: ${product.discount.value}% off` : `Usual discount: ${formatInr(product.discount.value)} off each`;
+  return (
+    <Sheet
+      visible={Boolean(product)}
+      onClose={onClose}
+      title={product?.name ?? ''}
+      subtitle={product ? [`${service ? 'SAC' : 'HSN'} ${product.hsn}`, `GST ${product.taxRate}%`, group].filter(Boolean).join(' · ') : undefined}
+      tall={count > 5}
+      image={photo}
+      footer={<Button title={service ? 'Edit service' : 'Edit product'} icon="edit-2" variant="outline" onPress={onEdit} testID="variant-rates-edit" />}
+    >
+      {product ? (
+        <View style={{ paddingHorizontal: 18, gap: 10 }}>
+          <TextBlock size={12} weight="semibold" color={colors.mutedForeground}>
+            {`${count} ${count === 1 ? 'variant' : 'variants'} · rate per ${product.unit}, ${product.rateIncludesTax ? 'with GST' : 'without GST'}`}
+          </TextBlock>
+          <View style={[styles.rates, { borderColor: colors.border }]}>
+            {variants.map((variant, index) => {
+              const paise = variant.unitPricePaise ?? product.unitPricePaise;
+              return (
+                <View key={variant.id} style={[styles.rateRow, index ? { borderTopWidth: 1, borderColor: colors.border } : null]}>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <TextBlock size={14} weight="semibold">{variant.name}</TextBlock>
+                    {variant.itemCode ? <TextBlock size={12} color={colors.mutedForeground}>{variant.itemCode}</TextBlock> : null}
+                  </View>
+                  <View style={{ alignItems: 'flex-end', gap: 2 }}>
+                    <TextBlock size={15} weight="bold" color={paise ? undefined : colors.mutedForeground}>{paise ? formatInr(paise) : 'No rate'}</TextBlock>
+                    {paise ? (
+                      <TextBlock size={12} color={colors.mutedForeground}>
+                        {product.rateIncludesTax ? `${formatInr(rateWithoutTax(paise, product.taxRate, true))} + GST ${product.taxRate}%` : `${formatInr(rateWithTax(paise, product.taxRate))} with GST ${product.taxRate}%`}
+                      </TextBlock>
+                    ) : null}
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+          {discount ? <TextBlock size={13} color={colors.mutedForeground}>{discount}</TextBlock> : null}
+        </View>
+      ) : null}
+    </Sheet>
+  );
+}
+
+/** A saved product: its photo when it has one, item code, HSN, GST and rate, then its category and variants. */
+function ProductRow({ product, icon, scope, grouped, onPress }: { product: Product; icon: 'package' | 'briefcase' | 'users' | 'truck'; scope: string | null; grouped?: boolean; onPress: () => void }) {
+  const photo = usePhoto(scope, product.id, product.photoAt);
+  const service = isServiceProduct(product);
+  // With variants, the lowest to the highest variant rate (a variant saved without one used the product's rate).
+  const rates = product.variants?.length
+    ? product.variants.map((item) => item.unitPricePaise ?? product.unitPricePaise).filter((paise) => paise > 0)
+    : [product.unitPricePaise].filter((paise) => paise > 0);
+  const low = Math.min(...rates);
+  const high = Math.max(...rates);
+  const price = !rates.length ? '' : low === high ? formatInr(low) : `${formatInr(low)}–${formatInr(high)}`;
+  const rate = price ? `${price}/${product.unit}${product.rateIncludesTax ? ' incl. GST' : ''}` : product.unit;
+  const group = [product.category, product.subCategory].filter(Boolean).join(' › ');
+  const variants = product.variants?.length ? `${product.variants.length} variant${product.variants.length === 1 ? '' : 's'}` : '';
+  return (
+    <ListRow
+      icon={icon}
+      image={photo}
+      title={product.name}
+      lines={[
+        [product.itemCode, `${service ? 'SAC' : 'HSN'} ${product.hsn}`, `${product.taxRate}%`, rate].filter(Boolean).join(' · '),
+        // Under a category heading the row needs only its variants.
+        [grouped ? '' : group, variants].filter(Boolean).join(' · '),
+      ]}
+      onPress={onPress}
+      testID={`product-row-${product.id}`}
+    />
+  );
+}
