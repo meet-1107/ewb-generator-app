@@ -51,7 +51,7 @@ export default function LayoutPreviewScreen() {
   }, [records.invoices, business, store.activeGstin, layout.id]);
 
   const html = useMemo(
-    () => (shown ? previewHtml(invoiceHtml({ ...shown.invoice, templateId: layout.id, accentColor: color }, invoiceBrand(business))) : ''),
+    () => (shown ? previewHtml(invoiceHtml({ ...shown.invoice, templateId: layout.id, accentColor: color }, invoiceBrand(business, shown.invoice.sellerGstin))) : ''),
     [shown, layout.id, color, business],
   );
 

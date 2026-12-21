@@ -152,6 +152,8 @@ export type GstRegistration = {
   name?: string;
   address?: string;
   pincode?: string;
+  /** This firm's own logo, printed on its sales invoices and catalogue in place of the business logo. */
+  logo?: BusinessLogo;
 };
 
 /** The business profile as the firm of `gstin` (its name, address, state and PIN), for headers and reports. */
@@ -187,6 +189,53 @@ export const MAX_SIGNATURE_BYTES = 250_000;
 export type BusinessLogo = { dataUri: string; updatedAt: string };
 /** Largest logo image, so the profile stays small to sync. */
 export const MAX_LOGO_BYTES = 200_000;
+/**
+ * The business profile syncs as one record (1 MB at most), and the logos are most of it: past this size
+ * a new firm logo is refused.
+ */
+export const MAX_PROFILE_CHARS = 850_000;
+
+const firmKey = (gstin: string | undefined) => (gstin ?? '').trim().toUpperCase();
+
+/** The firms (GSTINs) a product is in: its own list, else the main firm (products from before products per firm). */
+export function productFirms(product: Pick<Product, 'firms'>, business: Pick<Business, 'gstin'> | null | undefined): string[] {
+  const own = (product.firms ?? []).map(firmKey).filter(Boolean);
+  return own.length ? [...new Set(own)] : [firmKey(business?.gstin)];
+}
+
+/** The firm a GSTIN names, with the main firm for an empty one. */
+export function firmOrMain(gstin: string, business: Pick<Business, 'gstin'> | null | undefined): string {
+  return firmKey(gstin) || firmKey(business?.gstin);
+}
+
+/** Whether a product is in the firm `gstin` (empty: the main firm). */
+export function inFirm(product: Pick<Product, 'firms'>, business: Pick<Business, 'gstin'> | null | undefined, gstin: string): boolean {
+  return productFirms(product, business).includes(firmOrMain(gstin, business));
+}
+
+/** The products of the firm `gstin` (empty: the main firm). */
+export function productsOfFirm(products: Product[], business: Pick<Business, 'gstin'> | null | undefined, gstin: string): Product[] {
+  return products.filter((product) => inFirm(product, business, gstin));
+}
+
+/** The product with the firm `gstin` added (one saved product, shown in one more firm). */
+export function withFirm<T extends Pick<Product, 'firms'>>(product: T, business: Pick<Business, 'gstin'> | null | undefined, gstin: string): T {
+  return { ...product, firms: [...new Set([...productFirms(product, business), firmOrMain(gstin, business)])].filter(Boolean) };
+}
+
+/** The product with the firm `gstin` taken out; null when it was its only firm. */
+export function withoutFirm<T extends Pick<Product, 'firms'>>(product: T, business: Pick<Business, 'gstin'> | null | undefined, gstin: string): T | null {
+  const key = firmOrMain(gstin, business);
+  const left = productFirms(product, business).filter((item) => item !== key);
+  return left.length ? { ...product, firms: left } : null;
+}
+
+/** The logo printed for `gstin`: that firm's own logo, else the business logo. */
+export function logoFor(business: Pick<Business, 'logo' | 'gstRegistrations'> | null | undefined, gstin: string): BusinessLogo | undefined {
+  const key = gstin.trim().toUpperCase();
+  const own = key ? business?.gstRegistrations?.find((item) => item.gstin.trim().toUpperCase() === key)?.logo : undefined;
+  return own ?? business?.logo;
+}
 
 /** The signature as HTML for the PDF (inline SVG or image), sized to fit the signatory box. */
 export function signatureHtml(signature: Signature | undefined, color = '#1b2420') {
@@ -282,7 +331,9 @@ export type GstinVerification = { legalName: string; tradeName: string; status: 
 export type Party = { id: string; name: string; gstin: string; address: string; state: string; pincode: string; phone: string; updatedAt: string; verified?: GstinVerification; role?: 'customer' | 'supplier' };
 /** `kind`: goods or a service, when the user chose it (see isServiceProduct). */
 /** A size, colour or pack of a product: its own name, and its own item code and rate when they differ. */
-export type ProductVariant = { id: string; name: string; itemCode?: string; unitPricePaise?: number };
+export type ProductVariant = { id: string; name: string; itemCode?: string; unitPricePaise?: number; packs?: ProductPack[] };
+/** A pack a product comes in, and how many of its unit it holds: Pack of 100, Box Pack of 500. */
+export type ProductPack = { name: string; quantity: number };
 /** A detail shown with the product (catalogue): Brand, Material, Size… */
 export type ProductAttribute = { name: string; value: string };
 /** What a product's variants were made from (Size: 1/2 inch, 3/4 inch…), so more choices can be added later. */
@@ -309,6 +360,10 @@ export type Product = {
   attributes?: ProductAttribute[];
   variants?: ProductVariant[];
   variantOptions?: VariantOption[];
+  /** The packs it comes in (Pack, Box Pack…), in order. Each variant has its own quantities (`ProductVariant.packs`). */
+  packNames?: string[];
+  /** A one-rate product: how many come in each pack. */
+  packs?: ProductPack[];
   /**
    * When the photo last changed; absent: no photo. The photo itself is stored and synced apart from the
    * product (lib/product-photos), so a list of products stays small.
@@ -316,6 +371,12 @@ export type Product = {
   photoAt?: string;
   /** Left out of the catalogue: ticked off in app/catalogue (Choose products). */
   hideInCatalogue?: boolean;
+  /**
+   * The firms (GSTINs) the product is in: it shows only while one of them is chosen. A product in several
+   * firms is saved once, so a change to it shows in all of them. Products saved before products per firm
+   * have none and are in the main firm only (the business's own GSTIN).
+   */
+  firms?: string[];
 };
 
 /** A category or sub category as compared: trimmed, in any case. */
@@ -612,6 +673,20 @@ export function stateForGstin(gstin: string) {
 }
 
 const GSTIN_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+/** How many come in the pack named `name` (in any case); 0 when there is none. */
+export function packQuantity(packs: ProductPack[] | undefined, name: string) {
+  const key = name.trim().toLowerCase();
+  return packs?.find((pack) => pack.name.trim().toLowerCase() === key)?.quantity ?? 0;
+}
+
+/** 100 → "100", 2.5 → "2.5". */
+export const formatQuantity = (quantity: number) => String(Math.round(quantity * 1000) / 1000);
+
+/** "Pack of 100 · Box Pack of 500"; with the unit, "Pack of 100 NOS". */
+export function packingText(packs: ProductPack[] | undefined, unit?: string) {
+  return (packs ?? []).filter((pack) => pack.quantity > 0).map((pack) => `${pack.name} of ${formatQuantity(pack.quantity)}${unit ? ` ${unit}` : ''}`).join(' · ');
+}
 
 /** An Indian mobile number: 10 digits starting with 6, 7, 8 or 9 (a +91 or 0 in front is fine). */
 export function validMobile(phone?: string | null) {

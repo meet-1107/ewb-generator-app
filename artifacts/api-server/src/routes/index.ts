@@ -12,6 +12,7 @@ import notificationsRouter from "./notifications";
 import supportRouter from "./support";
 import adminPanelRouter from "./admin";
 import emailLinksRouter from "./email-links";
+import { catalogueRouter, publicCatalogueRouter } from "./catalogue";
 import { adminRouter, walletRouter } from "./wallet";
 import { requireWorkspace } from "../lib/auth";
 
@@ -22,6 +23,8 @@ router.use(adminRouter);
 router.use(authRouter);
 // Open pixel, click and unsubscribe links in the onboarding emails: public, each carries a signed token.
 router.use(emailLinksRouter);
+// A shared catalogue: anyone with its link sees it and can order (no sign-in; the link's token is the key).
+router.use(publicCatalogueRouter);
 // The admin panel has its own sign-in check (admins only).
 router.use("/admin", adminPanelRouter);
 router.use(requireWorkspace);
@@ -35,5 +38,6 @@ router.use(distanceRouter);
 router.use(walletRouter);
 router.use(notificationsRouter);
 router.use(supportRouter);
+router.use(catalogueRouter);
 
 export default router;

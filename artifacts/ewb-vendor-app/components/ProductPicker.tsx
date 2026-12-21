@@ -3,7 +3,7 @@ import { FlatList, Image, Pressable, ScrollView, StyleSheet, TextInput, View } f
 import { Feather } from '@expo/vector-icons';
 import { Chip, Sheet, TextBlock } from '@/components/AppUI';
 import { useColors } from '@/hooks/useColors';
-import { byGroup, formatInr, groupKey, isServiceProduct, type Product, type ProductVariant } from '@/lib/domain';
+import { byGroup, formatInr, groupKey, isServiceProduct, packingText, type Product, type ProductVariant } from '@/lib/domain';
 import { tr, useLanguage } from '@/lib/i18n';
 import { usePhoto } from '@/lib/product-photos';
 import { useAppSelector } from '@/state/app-store';
@@ -177,6 +177,7 @@ export function ProductPicker({ visible, onClose, products, onPick, footer }: {
                 <View style={{ flex: 1, gap: 1 }}>
                   <TextBlock size={14} weight="semibold">{item.variant.name}</TextBlock>
                   {item.variant.itemCode ? <TextBlock size={12} color={colors.mutedForeground}>{item.variant.itemCode}</TextBlock> : null}
+                  {item.variant.packs?.length ? <TextBlock size={12} color={colors.mutedForeground}>{packingText(item.variant.packs, item.product.unit)}</TextBlock> : null}
                 </View>
                 <TextBlock size={14} weight="semibold" color={rate ? undefined : colors.mutedForeground}>{rate || 'No rate'}</TextBlock>
                 <Feather name="plus-circle" size={18} color={colors.primary} />
@@ -185,7 +186,7 @@ export function ProductPicker({ visible, onClose, products, onPick, footer }: {
           }
           const { product, variants, open } = item;
           const all = product.variants?.length ?? 0;
-          const detail = [product.itemCode, `${isServiceProduct(product) ? 'SAC' : 'HSN'} ${product.hsn}`, `${product.taxRate}%`, priceOf(product), all ? `${all} ${all === 1 ? 'variant' : 'variants'}` : ''].filter(Boolean).join(' · ');
+          const detail = [product.itemCode, `${isServiceProduct(product) ? 'SAC' : 'HSN'} ${product.hsn}`, `${product.taxRate}%`, priceOf(product), all ? `${all} ${all === 1 ? 'variant' : 'variants'}` : packingText(product.packs, product.unit)].filter(Boolean).join(' · ');
           return (
             <Pressable
               onPress={() => (variants.length ? setOpened(open && opened === product.id ? null : product.id) : pick(product))}
@@ -209,7 +210,7 @@ export function ProductPicker({ visible, onClose, products, onPick, footer }: {
 }
 
 /** The product's photo beside its name (larger while its variants are open), else a package (or briefcase) icon. */
-function Thumb({ scope, product, large }: { scope: string | null; product: Product; large?: boolean }) {
+export function Thumb({ scope, product, large }: { scope: string | null; product: Product; large?: boolean }) {
   const colors = useColors();
   const photo = usePhoto(scope, product.id, product.photoAt);
   if (photo) return <Image source={{ uri: photo }} style={[styles.icon, large && styles.iconLarge, { backgroundColor: colors.muted }]} resizeMode="cover" accessibilityLabel={`Photo of ${product.name}`} />;

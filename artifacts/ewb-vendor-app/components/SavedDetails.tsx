@@ -10,10 +10,11 @@ import { useColors } from '@/hooks/useColors';
 import { useGstinVerify } from '@/hooks/useGstinVerify';
 import { useTransporterLookup } from '@/hooks/useTransporterLookup';
 import { nearEnd, useLoadMore } from '@/hooks/useLoadMore';
-import { businessNameOf, byGroup, formatInr, groupKey, isServiceProduct, rateWithoutTax, rateWithTax, partyRoles, partyGstinLine, partyOwnerName, GST_RATES, gstinProblem, STATES, stateForGstin, transporterIdProblem, UNIT_OPTIONS, toUqc, VEHICLE_PATTERN, type Party, type Product, type Transporter } from '@/lib/domain';
+import { businessNameOf, byGroup, firmFor, firmOrMain, productsOfFirm, formatInr, groupKey, isServiceProduct, packingText, rateWithoutTax, rateWithTax, partyRoles, partyGstinLine, partyOwnerName, GST_RATES, gstinProblem, STATES, stateForGstin, transporterIdProblem, UNIT_OPTIONS, toUqc, VEHICLE_PATTERN, type Party, type Product, type Transporter } from '@/lib/domain';
 import { usePhoto } from '@/lib/product-photos';
 import { useAppStore } from '@/state/app-store';
 import { AccountButton } from '@/components/Brand';
+import { FirmProductPicker, fromOtherFirms } from '@/components/FirmProductPicker';
 
 export type SavedKind = 'parties' | 'products' | 'transporters';
 type Kind = SavedKind;
@@ -55,6 +56,13 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
   /** The product whose variant rates are shown (a product with variants opens these first). */
   const [viewing, setViewing] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  // Products are kept per firm: the list is the firm chosen now. Adding one first offers the other firms' products.
+  const business = store.business;
+  const firmGstin = firmOrMain(store.activeGstin, business);
+  const manyFirms = (business?.gstRegistrations?.length ?? 0) > 1;
+  const firmName = business && firmGstin ? firmFor(business, firmGstin).name : '';
+  const [addChoice, setAddChoice] = useState(false);
+  const [fromFirms, setFromFirms] = useState(false);
   const { verify, verifying } = useGstinVerify();
   const transporterLookup = useTransporterLookup();
   /** A transporter's ID is typed first: its name (and phone) fill in when known or found. */
@@ -91,7 +99,9 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftGstin, canVerify]);
 
-  const items = (kind === 'parties' ? store.parties : kind === 'products' ? store.products : store.transporters) as (Party | Product | Transporter)[];
+  const firmProducts = useMemo(() => (kind === 'products' ? productsOfFirm(store.products, business, firmGstin) : []), [kind, store.products, business, firmGstin]);
+  const otherFirmCount = kind === 'products' && manyFirms ? fromOtherFirms(store.products, business, firmGstin, side === 1).length : 0;
+  const items = (kind === 'parties' ? store.parties : kind === 'products' ? firmProducts : store.transporters) as (Party | Product | Transporter)[];
   const viewed = kind === 'products' && viewing ? (items.find((item) => item.id === viewing) as Product | undefined) : undefined;
   // Customers are on your sales and suppliers on your purchases (a party on both is in both); services have a SAC code.
   const inSide = useMemo(() => {
@@ -161,7 +171,8 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
   // Products and services have their own screen (photo, variants, details…); parties and transporters open the sheet.
   const add = () => {
     if (kind === 'products') {
-      router.push({ pathname: '/product', params: { kind: side ? 'service' : 'goods' } });
+      if (otherFirmCount) setAddChoice(true);
+      else router.push({ pathname: '/product', params: { kind: side ? 'service' : 'goods' } });
       return;
     }
     autoVerified.current = '';
@@ -173,7 +184,7 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
-      <ScreenHeader back={!tab} title={meta.title} subtitle={`${items.length} saved · synced to your account`} right={tab ? <AccountButton /> : undefined} />
+      <ScreenHeader back={!tab} title={meta.title} subtitle={kind === 'products' && manyFirms && firmName ? `${firmName} · ${items.length} saved` : `${items.length} saved · synced to your account`} right={tab ? <AccountButton /> : undefined} />
       <KeyboardAwareScrollViewCompat contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + (tab ? 180 : 100) }]} keyboardShouldPersistTaps="handled" onScroll={(event) => { if (nearEnd(event.nativeEvent)) list.more(filtered.length); }} scrollEventThrottle={120}>
         {tabs ? <Segmented options={tabs.map((tab, which) => ({ value: String(which), label: `${tab.label} · ${counts[which]}` }))} value={String(side)} onChange={(value) => { setSide(Number(value)); setQuery(''); list.reset(); }} /> : null}
         {kind === 'products' && counts[side] ? (
@@ -217,6 +228,18 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
         <Feather name="plus" size={20} color={colors.primaryForeground} />
         <TextBlock size={15} weight="bold" color={colors.primaryForeground}>{`Add ${singular}`}</TextBlock>
       </Pressable>
+
+      <Sheet visible={addChoice} onClose={() => setAddChoice(false)} title={`Add ${singular} to ${firmName}`}>
+        <View style={{ paddingHorizontal: 18, paddingBottom: 8, gap: 10 }}>
+          <Card style={{ padding: 0, gap: 0 }}>
+            <ListRow icon="copy" title="From your other firms" detail={`${otherFirmCount} saved there. Tick the ones this firm sells: no typing.`} onPress={() => { setAddChoice(false); setFromFirms(true); }} testID="add-from-firms" />
+            <Divider inset={64} />
+            <ListRow icon="plus" title={side ? 'New service' : 'New product'} detail="Type its details" onPress={() => { setAddChoice(false); router.push({ pathname: '/product', params: { kind: side ? 'service' : 'goods' } }); }} testID="add-new-product" />
+          </Card>
+        </View>
+      </Sheet>
+
+      {kind === 'products' ? <FirmProductPicker visible={fromFirms} onClose={() => setFromFirms(false)} gstin={firmGstin} service={side === 1} /> : null}
 
       <VariantRates
         product={viewed}
@@ -378,6 +401,7 @@ function VariantRates({ product, scope, onClose, onEdit }: { product: Product | 
                   <View style={{ flex: 1, gap: 2 }}>
                     <TextBlock size={14} weight="semibold">{variant.name}</TextBlock>
                     {variant.itemCode ? <TextBlock size={12} color={colors.mutedForeground}>{variant.itemCode}</TextBlock> : null}
+                    {variant.packs?.length ? <TextBlock size={12} color={colors.mutedForeground}>{packingText(variant.packs, product.unit)}</TextBlock> : null}
                   </View>
                   <View style={{ alignItems: 'flex-end', gap: 2 }}>
                     <TextBlock size={15} weight="bold" color={paise ? undefined : colors.mutedForeground}>{paise ? formatInr(paise) : 'No rate'}</TextBlock>

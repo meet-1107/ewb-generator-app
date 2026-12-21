@@ -122,8 +122,8 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
     if (choice.choice === 'Open') openInvoice(invoice);
     if (choice.choice === 'Edit invoice') router.push(`/invoice/${invoice.id}`);
     try {
-      if (choice.choice === 'Share as PDF') await shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), invoiceBrand(store.business)), invoicePdfLabel(invoice));
-      if (choice.choice === 'Print invoice') await printHtml(invoiceHtml(withInvoiceStyle(invoice, store.business), invoiceBrand(store.business)));
+      if (choice.choice === 'Share as PDF') await shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), invoiceBrand(store.business, invoice.sellerGstin)), invoicePdfLabel(invoice));
+      if (choice.choice === 'Print invoice') await printHtml(invoiceHtml(withInvoiceStyle(invoice, store.business), invoiceBrand(store.business, invoice.sellerGstin)));
     } catch (error) {
       dialog.toast((error as Error).message || 'Could not open the document', 'danger');
     }

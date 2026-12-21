@@ -7,7 +7,7 @@ import { useColors } from '@/hooks/useColors';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
 import { useAuth } from '@/state/auth';
 import { useFinancialYear } from '@/state/financial-year';
-import { businessAccent, defaultBank, formatRupees, INVOICE_COLORS, layoutOf, templates } from '@/lib/domain';
+import { businessAccent, defaultBank, formatRupees, INVOICE_COLORS, layoutOf, productsOfFirm, templates } from '@/lib/domain';
 import { accountBook, accountLabel, CASH, inPeriod, partySummaries, periodRange, scopedEntries } from '@/lib/ledger';
 import { Button, Card, Divider, Heading, ListRow, Notice, Page, SectionTitle, Sheet, StatusPill, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
@@ -248,7 +248,7 @@ export default function AccountScreen() {
       <Card style={{ padding: 0, gap: 0 }}>
         <ListRow icon="users" title="Parties" detail={`${store.parties.length} saved`} onPress={() => router.push('/saved/parties')} testID="saved-parties" />
         <Divider inset={64} />
-        <ListRow icon="package" title="Products" detail={`${store.products.length} saved`} onPress={() => router.push('/saved/products')} testID="saved-products" />
+        <ListRow icon="package" title="Products" detail={`${productsOfFirm(store.products, store.business, store.activeGstin).length} saved`} onPress={() => router.push('/saved/products')} testID="saved-products" />
         <Divider inset={64} />
         <ListRow icon="credit-card" title="Bank details" detail={business?.bankAccounts?.length ? `${business.bankAccounts.length} saved · ${defaultBank(business)?.bankName ?? ''} on new invoices` : 'Not added'} onPress={() => router.push('/bank-details')} testID="saved-banks" />
         <Divider inset={64} />

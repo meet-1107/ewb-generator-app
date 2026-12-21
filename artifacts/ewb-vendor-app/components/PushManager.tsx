@@ -18,6 +18,10 @@ export default function PushManager() {
     workspaceId: useAppSelector((s) => s.workspaceId),
     refreshWallet: useAppSelector((s) => s.refreshWallet),
   };
+  const syncNow = useAppSelector((s) => s.syncNow);
+  // The listener below is set up once; this keeps it calling the current sync.
+  const syncRef = useRef(syncNow);
+  syncRef.current = syncNow;
   const dialog = useDialog();
   const active = Boolean(auth.signedIn && !auth.previewMode && store.workspaceId);
   const [pending, setPending] = useState<PushData | null>(null);
@@ -55,9 +59,11 @@ export default function PushManager() {
       });
     }
     const stopRefresh = pushClient?.onTokenRefresh();
-    const stopForeground = pushClient?.onForeground((title) => {
+    const stopForeground = pushClient?.onForeground((title, _body, data) => {
       void refreshNotices();
       if (title) dialog.toast(title, 'success');
+      // A new order from the catalogue link: fetched now, so Customer orders shows it without a pull.
+      if (data?.route === 'order') void syncRef.current();
       if (title.startsWith('Payment') || title.includes('credit')) void store.refreshWallet();
     });
     const appState = AppState.addEventListener('change', (next) => {

@@ -11,7 +11,7 @@ import { useAuth } from '@/state/auth';
 import { useAppSelector } from '@/state/app-store';
 import { useColors } from '@/hooks/useColors';
 import { tr, useLanguage } from '@/lib/i18n';
-import { ListRow } from '@/components/AppUI';
+import { ListRow, StatusPill } from '@/components/AppUI';
 import { EinvoiceIcon } from '@/components/EinvoiceIcon';
 
 type FeatherName = keyof typeof Feather.glyphMap;
@@ -29,6 +29,7 @@ const tabs: readonly TabDef[] = [
 const moreScreens = [
   { name: 'buyers', path: '/buyers', title: 'Parties', icon: 'users', detail: 'Customers and suppliers' },
   { name: 'products', path: '/products', title: 'Products', icon: 'package', detail: 'Products and services' },
+  { name: 'orders', path: '/orders', title: 'Customer orders', icon: 'shopping-bag', detail: 'Orders from your catalogue link' },
 ] as const;
 
 function NativeTabLayout() {
@@ -53,10 +54,11 @@ function TabIcon({ tab, color, focused }: { tab: TabDef; color: ColorValue; focu
   return <Feather name={tab.icon} size={21} color={color} />;
 }
 
-/** Parties and Products, in a sheet that rises above the tab bar and leaves the bar in view. */
+/** Parties, Products and Customer orders, in a sheet that rises above the tab bar and leaves the bar in view. */
 function MoreSheet({ open, barHeight, onClose }: { open: boolean; barHeight: number; onClose: () => void }) {
   const colors = useColors();
   const language = useLanguage();
+  const newOrders = useAppSelector((store) => store.orders.filter((order) => order.status === 'new').length);
   const slide = useRef(new Animated.Value(0)).current;
   const [shown, setShown] = useState(open);
 
@@ -89,6 +91,7 @@ function MoreSheet({ open, barHeight, onClose }: { open: boolean; barHeight: num
         <View style={[styles.grabber, { backgroundColor: colors.input }]} />
         {moreScreens.map((screen) => (
           <ListRow key={screen.name} icon={screen.icon} title={screen.title} detail={screen.detail} testID={`more-${screen.name}`}
+            right={screen.name === 'orders' && newOrders ? <StatusPill label={`New · ${newOrders}`} tone="blue" /> : undefined}
             onPress={() => {
               onClose();
               router.navigate(screen.path);

@@ -92,5 +92,6 @@ export function openNotice(target: PushData | Notice) {
   else if (target.route === 'home') router.push('/');
   else if (target.route === 'setup') router.push('/ewb-login');
   else if (target.route === 'invoice') router.push('/invoice/new');
+  else if (target.route === 'order') router.push(target.targetId ? { pathname: '/order/[id]', params: { id: target.targetId } } : '/my-orders');
   else router.push('/wallet');
 }

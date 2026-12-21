@@ -4,10 +4,10 @@ import { router, useLocalSearchParams, useNavigation } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
-import { Button, Card, Chip, EmptyState, Field, IconButton, MoneyField, ScreenHeader, Segmented, SelectField, Sheet, TextBlock } from '@/components/AppUI';
+import { Button, Card, Chip, EmptyState, Field, IconButton, MoneyField, Notice, ScreenHeader, Segmented, SelectField, Sheet, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { useColors } from '@/hooks/useColors';
-import { formatInr, GST_RATES, rateWithoutTax, rateWithTax, toUqc, uid, UNIT_OPTIONS, type Product, type VariantOption } from '@/lib/domain';
+import { firmFor, firmOrMain, formatInr, formatQuantity, GST_RATES, productFirms, withoutFirm, packQuantity, rateWithoutTax, rateWithTax, toUqc, uid, UNIT_OPTIONS, type Product, type ProductPack, type VariantOption } from '@/lib/domain';
 import { tr, useLanguage } from '@/lib/i18n';
 import { pickProductPhoto } from '@/lib/pick-photo';
 import { usePhoto } from '@/lib/product-photos';
@@ -16,7 +16,10 @@ import { useAppStore } from '@/state/app-store';
 type DiscountMode = 'none' | 'percent' | 'unit';
 /** One rate for the product, or a rate for each variant (size, colour, pack). */
 type Pricing = 'single' | 'variants';
-type VariantDraft = { id: string; name: string; itemCode: string; ratePaise: number };
+/** `packs`: pack key → how many come in it, as typed. */
+type VariantDraft = { id: string; name: string; itemCode: string; ratePaise: number; packs: Record<string, string> };
+/** A pack the product comes in (Pack, Box Pack…); `quantity`: a one-rate product's, as typed. */
+type PackDraft = { key: string; name: string; quantity: string };
 type AttributeDraft = { key: string; name: string; value: string };
 type Draft = {
   kind: 'goods' | 'service';
@@ -38,15 +41,27 @@ type Draft = {
   variants: VariantDraft[];
   /** What "Make variants from options" made them from, shown again when more choices are added. */
   options: VariantOption[];
+  packs: PackDraft[];
 };
 type OptionRow = { key: string; name: string; values: string };
 
 const MAX_VARIANTS = 50;
 const MAX_ATTRIBUTES = 12;
 const MAX_OPTIONS = 3;
+const MAX_PACKS = 3;
+const PACK_NAMES = ['Pack', 'Box Pack', 'Bag', 'Carton', 'Bundle', 'Roll'];
+
+/** How many come in a pack, as the form shows it: blank when none. */
+const quantityText = (packs: ProductPack[] | undefined, name: string) => {
+  const quantity = packQuantity(packs, name);
+  return quantity > 0 ? formatQuantity(quantity) : '';
+};
+/** Digits and one decimal point. */
+const quantityInput = (value: string) => value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1').slice(0, 9);
 
 function toDraft(product: Product | undefined, service: boolean): Draft {
   const kind = product?.kind ?? (product ? (/^99/.test(product.hsn) ? 'service' : 'goods') : service ? 'service' : 'goods');
+  const packs = (product?.packNames ?? []).map((name) => ({ key: uid('k'), name, quantity: quantityText(product?.packs, name) }));
   return {
     kind,
     name: product?.name ?? '',
@@ -64,12 +79,16 @@ function toDraft(product: Product | undefined, service: boolean): Draft {
     discountUnitPaise: product?.discount?.mode === 'unit' ? product.discount.value : 0,
     description: product?.description ?? '',
     attributes: (product?.attributes ?? []).map((item) => ({ key: uid('a'), name: item.name, value: item.value })),
-    variants: (product?.variants ?? []).map((item) => ({ id: item.id, name: item.name, itemCode: item.itemCode ?? '', ratePaise: item.unitPricePaise ?? product?.unitPricePaise ?? 0 })),
+    variants: (product?.variants ?? []).map((item) => ({
+      id: item.id, name: item.name, itemCode: item.itemCode ?? '', ratePaise: item.unitPricePaise ?? product?.unitPricePaise ?? 0,
+      packs: Object.fromEntries(packs.map((pack) => [pack.key, quantityText(item.packs, pack.name)])),
+    })),
     options: product?.variantOptions ?? [],
+    packs,
   };
 }
 
-const blankVariant = (): VariantDraft => ({ id: uid('v'), name: '', itemCode: '', ratePaise: 0 });
+const blankVariant = (): VariantDraft => ({ id: uid('v'), name: '', itemCode: '', ratePaise: 0, packs: {} });
 const isFilled = (item: VariantDraft) => Boolean(item.name.trim() || item.itemCode.trim() || item.ratePaise);
 
 /** "1/2 inch, 3/4 inch" → ["1/2 inch", "3/4 inch"], without blanks or repeats. */
@@ -99,6 +118,7 @@ export default function ProductScreen() {
   const insets = useSafeAreaInsets();
   const store = useAppStore();
   const dialog = useDialog();
+  const language = useLanguage();
   const existing = id ? store.products.find((item) => item.id === id) : undefined;
   const [productId] = useState(() => existing?.id ?? uid('pr_'));
   const [draft, setDraft] = useState<Draft>(() => toDraft(existing, kind === 'service'));
@@ -114,6 +134,11 @@ export default function ProductScreen() {
   const shownPhoto = photo === undefined ? savedPhoto : photo;
   const service = draft.kind === 'service';
   const Word = service ? 'Service' : 'Product';
+  // The firm chosen now: a new product goes in it. A product in several firms is saved once, for all of them.
+  const business = store.business;
+  const activeFirm = firmOrMain(store.activeGstin, business);
+  const firmName = (gstin: string) => (business ? firmFor(business, gstin).name : '') || gstin;
+  const sharedFirms = existing ? productFirms(existing, business) : [];
 
   const categories = useMemo(() => unique(store.products.map((item) => item.category)), [store.products]);
   const subCategories = useMemo(() => {
@@ -133,7 +158,20 @@ export default function ProductScreen() {
     setDraft((current) => ({ ...current, attributes: current.attributes.map((item) => (item.key === key ? { ...item, ...change } : item)) }));
     setErrors((current) => ({ ...current, [`attr-${key}`]: '' }));
   };
-  // One row at a time: a new detail or variant opens only once every one above it is filled in.
+  const setPack = (key: string, change: Partial<PackDraft>) => {
+    setDraft((current) => ({ ...current, packs: current.packs.map((item) => (item.key === key ? { ...item, ...change } : item)) }));
+    setErrors((current) => ({ ...current, [`pack-${key}`]: '' }));
+  };
+  const setVariantPack = (variantId: string, key: string, quantity: string) => {
+    setDraft((current) => ({ ...current, variants: current.variants.map((item) => (item.id === variantId ? { ...item, packs: { ...item.packs, [key]: quantity } } : item)) }));
+    setErrors((current) => ({ ...current, [`packqty-${variantId}`]: '' }));
+  };
+  const removePack = (key: string) => setDraft((current) => ({
+    ...current,
+    packs: current.packs.filter((item) => item.key !== key),
+    variants: current.variants.map((item) => ({ ...item, packs: Object.fromEntries(Object.entries(item.packs).filter(([other]) => other !== key)) })),
+  }));
+  // One row at a time: a new detail, variant or pack opens only once every one above it is filled in.
   const addDetail = () => {
     const open = draft.attributes.filter((item) => !item.name.trim() || !item.value.trim());
     if (open.length) {
@@ -153,6 +191,16 @@ export default function ProductScreen() {
     }
     setDraft((current) => ({ ...current, variants: [...current.variants, blankVariant()] }));
     setErrors((current) => ({ ...current, variants: '' }));
+  };
+
+  const addPack = () => {
+    const open = draft.packs.filter((item) => !item.name.trim());
+    if (open.length) {
+      setErrors((current) => ({ ...current, ...Object.fromEntries(open.map((item) => [`pack-${item.key}`, 'Name this pack first, e.g. Pack or Box Pack.'])) }));
+      dialog.toast('Fill in the pack above first.', 'danger');
+      return;
+    }
+    setDraft((current) => ({ ...current, packs: [...current.packs, { key: uid('k'), name: '', quantity: '' }] }));
   };
 
   const choosePhoto = async (source: 'camera' | 'library') => {
@@ -191,6 +239,9 @@ export default function ProductScreen() {
   };
 
   const filledVariants = draft.variants.filter(isFilled);
+  const namedPacks = draft.packs.filter((item) => item.name.trim());
+  const packSuggestions = PACK_NAMES.map((name) => tr(name, language));
+  const unit = draft.unit || 'NOS';
   const withoutRate = filledVariants.filter((item) => !item.ratePaise).length;
   // Blank rows are replaced; pairings already in the list are left as they are.
   const makeVariants = (options: VariantOption[], names: string[]) => {
@@ -221,6 +272,18 @@ export default function ProductScreen() {
     else if (draft.discountMode === 'unit' && rates.some((paise) => draft.discountUnitPaise >= paise)) next.discount = variantsMode ? 'The discount must be less than every variant\'s rate.' : 'The discount must be less than the rate.';
     const attributes = draft.attributes.filter((item) => item.name.trim() || item.value.trim());
     for (const item of attributes) if (!item.name.trim() || !item.value.trim()) next[`attr-${item.key}`] = 'Fill in both, e.g. Brand and its name.';
+    // Packs: each named once; quantities are numbers above 0, or left blank.
+    const packs = service ? [] : draft.packs.filter((pack) => pack.name.trim() || pack.quantity.trim() || variants.some((item) => item.packs[pack.key]?.trim()));
+    const packNames = new Set<string>();
+    const badQuantity = (text?: string) => Boolean(text?.trim()) && !(Number(text) > 0);
+    for (const pack of packs) {
+      const key = pack.name.trim().toLowerCase();
+      if (!key) next[`pack-${pack.key}`] = 'Name this pack, e.g. Pack or Box Pack.';
+      else if (packNames.has(key)) next[`pack-${pack.key}`] = 'Another pack has this name.';
+      else if (!variantsMode && badQuantity(pack.quantity)) next[`pack-${pack.key}`] = 'Enter how many come in it, e.g. 100.';
+      packNames.add(key);
+      if (variantsMode) for (const item of variants) if (badQuantity(item.packs[pack.key])) next[`packqty-${item.id}`] = 'Enter how many come in each pack, e.g. 100.';
+    }
     setErrors(next);
     if (Object.keys(next).length) {
       dialog.toast('Check the fields marked in red', 'danger');
@@ -241,8 +304,12 @@ export default function ProductScreen() {
       const category = draft.category.trim();
       const subCategory = category ? draft.subCategory.trim() : '';
       const description = draft.description.trim();
+      const named = packs.map((pack) => ({ key: pack.key, name: pack.name.replace(/\s+/g, ' ').trim() }));
+      const packsOf = (quantity: (key: string) => string | undefined) => named.map((pack) => ({ name: pack.name, quantity: Number(quantity(pack.key) || 0) })).filter((pack) => pack.quantity > 0);
+      const ownPacks = variantsMode ? [] : packsOf((key) => packs.find((pack) => pack.key === key)?.quantity);
       await store.saveProduct({
         ...existing,
+        ...(existing ? {} : activeFirm ? { firms: [activeFirm] } : {}),
         id: productId,
         name,
         kind: draft.kind,
@@ -258,7 +325,12 @@ export default function ProductScreen() {
         description: description || undefined,
         attributes: attributes.length ? attributes.map((item) => ({ name: item.name.trim(), value: item.value.trim() })) : undefined,
         variantOptions: variants.length && draft.options.length ? draft.options : undefined,
-        variants: variants.length ? variants.map((item) => ({ id: item.id, name: item.name.trim(), ...(item.itemCode.trim() ? { itemCode: item.itemCode.trim() } : {}), ...(item.ratePaise ? { unitPricePaise: item.ratePaise } : {}) })) : undefined,
+        variants: variants.length ? variants.map((item) => {
+          const itemPacks = packsOf((key) => item.packs[key]);
+          return { id: item.id, name: item.name.trim(), ...(item.itemCode.trim() ? { itemCode: item.itemCode.trim() } : {}), ...(item.ratePaise ? { unitPricePaise: item.ratePaise } : {}), ...(itemPacks.length ? { packs: itemPacks } : {}) };
+        }) : undefined,
+        packNames: named.length ? named.map((pack) => pack.name) : undefined,
+        packs: ownPacks.length ? ownPacks : undefined,
         photoAt: photoAt || undefined,
       });
       dialog.toast(`${Word} saved`, 'success');
@@ -271,6 +343,18 @@ export default function ProductScreen() {
 
   const remove = async () => {
     if (!existing) return;
+    // In other firms too: it leaves only this one, and stays saved for the others.
+    const kept = sharedFirms.length > 1 ? withoutFirm(existing, business, activeFirm) : null;
+    if (kept) {
+      const others = sharedFirms.filter((gstin) => gstin !== activeFirm).map(firmName).join(', ');
+      const out = await dialog.confirm({ title: `Remove from ${firmName(activeFirm)}?`, message: `It stays in ${others}.`, confirmLabel: 'Remove', tone: 'danger', icon: 'trash-2' });
+      if (!out) return;
+      leaving.current = true;
+      if (router.canGoBack()) router.back();
+      await store.saveProduct(kept);
+      dialog.toast(`Removed from ${firmName(activeFirm)}`);
+      return;
+    }
     const ok = await dialog.confirm({ title: `Delete ${existing.name}?`, message: 'Existing invoices keep their copy of these details.', confirmLabel: 'Delete', tone: 'danger', icon: 'trash-2' });
     if (!ok) return;
     // Close first: removed while still open, the screen would flash "Product not found".
@@ -312,6 +396,7 @@ export default function ProductScreen() {
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <ScreenHeader title={existing ? `Edit ${Word.toLowerCase()}` : `New ${Word.toLowerCase()}`} subtitle="Synced to your account" onBack={() => void leave()} />
       <KeyboardAwareScrollViewCompat contentContainerStyle={[styles.body, { paddingBottom: 24 }]} keyboardShouldPersistTaps="handled">
+        {sharedFirms.length > 1 ? <Notice title={`In ${sharedFirms.length} firms`} body={`${sharedFirms.map(firmName).join(', ')}. It is saved once, so a change here shows in all of them.`} /> : null}
         <Card>
           <Segmented options={[{ value: 'goods', label: 'Product' }, { value: 'service', label: 'Service' }]} value={draft.kind} onChange={(value) => setDraft((current) => ({ ...current, kind: value, ...(value === 'service' && current.unit === 'NOS' ? { unit: 'OTH' } : value === 'goods' && current.unit === 'OTH' ? { unit: 'NOS' } : {}) }))} />
           <View style={styles.photoRow}>
@@ -380,6 +465,39 @@ export default function ProductScreen() {
             {draft.discountMode !== 'none' ? <TextBlock size={12} color={colors.mutedForeground}>Filled in when you add this to an invoice. You can change it there.</TextBlock> : null}
           </View>
         </Card>
+
+        {service ? null : (
+          <Card>
+            <TextBlock size={15} weight="bold">Packing</TextBlock>
+            <TextBlock size={12} color={colors.mutedForeground}>{`How many ${unit} come in a pack, box pack or bag. Shown in your catalogue.`}</TextBlock>
+            {draft.packs.map((pack, index) => (
+              <View key={pack.key} style={{ gap: 4 }}>
+                <View style={styles.row}>
+                  <View style={{ flex: 1 }}><Field label="Pack name" value={pack.name} onChangeText={(value) => setPack(pack.key, { name: value })} autoCapitalize="words" maxLength={30} placeholder="e.g. Pack, Box Pack" testID={`product-pack-${index}`} /></View>
+                  {variantsMode ? null : <View style={{ flex: 1 }}><Field label={`Quantity (${unit})`} value={pack.quantity} onChangeText={(value) => setPack(pack.key, { quantity: quantityInput(value) })} keyboardType="decimal-pad" maxLength={9} placeholder="e.g. 100" testID={`product-pack-qty-${index}`} /></View>}
+                  <View style={styles.rowAction}><IconButton icon="x" accessibilityLabel={`Remove pack ${index + 1}`} onPress={() => removePack(pack.key)} /></View>
+                </View>
+                {errors[`pack-${pack.key}`] ? <TextBlock size={12} color={colors.dangerForeground}>{errors[`pack-${pack.key}`]}</TextBlock> : null}
+                <Suggestions options={packSuggestions.filter((name) => !draft.packs.some((other) => other.key !== pack.key && other.name.trim().toLowerCase() === name.toLowerCase()))} value={pack.name} onPick={(value) => setPack(pack.key, { name: value })} />
+              </View>
+            ))}
+            {variantsMode && namedPacks.length ? (filledVariants.length ? (
+              <View style={{ gap: 10 }}>
+                <TextBlock size={13} weight="semibold">{`${unit} in each pack, for each variant`}</TextBlock>
+                {filledVariants.map((item, index) => (
+                  <View key={item.id} style={[styles.variant, { borderColor: errors[`packqty-${item.id}`] ? colors.destructive : colors.border }]}>
+                    <TextBlock size={14} weight="semibold">{item.name.trim() || `Variant ${index + 1}`}</TextBlock>
+                    <View style={styles.row}>
+                      {namedPacks.map((pack) => <View key={pack.key} style={{ flex: 1 }}><Field label={pack.name.trim()} value={item.packs[pack.key] ?? ''} onChangeText={(value) => setVariantPack(item.id, pack.key, quantityInput(value))} keyboardType="decimal-pad" maxLength={9} placeholder="e.g. 100" /></View>)}
+                    </View>
+                    {errors[`packqty-${item.id}`] ? <TextBlock size={12} color={colors.dangerForeground}>{errors[`packqty-${item.id}`]}</TextBlock> : null}
+                  </View>
+                ))}
+              </View>
+            ) : <TextBlock size={12} color={colors.mutedForeground}>Add your variants above, then type how many come in each pack for each one.</TextBlock>) : null}
+            {draft.packs.length < MAX_PACKS ? <Button title="Add a pack (pack, box pack, bag…)" icon="plus" variant="outline" size="sm" onPress={addPack} testID="product-add-pack" /> : null}
+          </Card>
+        )}
 
         <Card>
           <TextBlock size={15} weight="bold">Category</TextBlock>

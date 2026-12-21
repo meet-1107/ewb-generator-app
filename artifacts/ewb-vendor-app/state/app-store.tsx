@@ -28,6 +28,7 @@ import {
 } from '@/lib/domain';
 import { api, ApiError, setApiIdentity, type Plan, type ServiceConfig, type Subscription, type SyncEnvelope, type WalletSummary } from '@/lib/api';
 import type { Entry } from '@/lib/ledger';
+import type { CatalogueOrder } from '@/lib/orders';
 import { useAuth } from '@/state/auth';
 
 /**
@@ -38,7 +39,7 @@ import { useAuth } from '@/state/auth';
  */
 
 type SyncState = 'idle' | 'syncing' | 'offline' | 'error';
-type Collections = 'invoices' | 'parties' | 'products' | 'transporters' | 'entries';
+type Collections = 'invoices' | 'parties' | 'products' | 'transporters' | 'entries' | 'orders';
 type Persisted = {
   business: Business | null;
   invoices: Invoice[];
@@ -47,6 +48,8 @@ type Persisted = {
   transporters: Transporter[];
   /** Bank, cash and expense entries (see lib/ledger). */
   entries: Entry[];
+  /** Orders customers sent from the catalogue link (lib/orders); the server adds them, this phone updates them. */
+  orders: CatalogueOrder[];
   activeGstin: string;
   ewbs: EwbRecord[];
   ewbsFetchedAt: string | null;
@@ -95,6 +98,10 @@ type StoreValue = Omit<Persisted, 'tombstones' | 'photoQueue'> & {
   removeTransporter: (id: string) => Promise<void>;
   saveEntry: (entry: Omit<Entry, 'id' | 'createdAt' | 'updatedAt'> & { id?: string; createdAt?: string }) => Promise<Entry>;
   removeEntry: (id: string) => Promise<void>;
+  /** Saves a change to an order (seen, done, rejected, converted). */
+  saveOrder: (order: CatalogueOrder) => Promise<CatalogueOrder>;
+  /** Deletes an order, here and on the account. */
+  removeOrder: (id: string) => Promise<void>;
   upsertEwb: (ewb: EwbRecord) => void;
   /** `full`: the whole list (pull to refresh); otherwise only the bills changed since the last list. */
   refreshEwbs: (options?: { full?: boolean }) => Promise<void>;
@@ -142,6 +149,7 @@ const EMPTY: Persisted = {
   products: [],
   transporters: [],
   entries: [],
+  orders: [],
   activeGstin: '',
   ewbs: [],
   ewbsFetchedAt: null,
@@ -322,6 +330,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         products: changed(current.products),
         transporters: changed(current.transporters),
         entries: changed(current.entries),
+        orders: changed(current.orders),
         business: current.business && (!pushedAt || (current.business.updatedAt ?? '') >= pushedAt) ? [{ id: 'profile', updatedAt: current.business.updatedAt ?? new Date(0).toISOString(), data: current.business }] : [],
       };
       for (const [name, ids] of Object.entries(current.tombstones)) {
@@ -375,6 +384,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         merge<Product>('products', (raw) => raw as Product);
         merge<Transporter>('transporters', (raw) => raw as Transporter);
         merge<Entry>('entries', (raw) => raw as Entry);
+        merge<CatalogueOrder>('orders', (raw) => raw as CatalogueOrder);
         const remoteBusiness = result.changes.business?.find((item) => item.id === 'profile');
         if (remoteBusiness?.data && (!next.business || (next.business.updatedAt ?? '') < remoteBusiness.updatedAt)) {
           next.business = remoteBusiness.data as Business;
@@ -600,6 +610,26 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [update]);
 
+  // The server stamped the order when it came in: a change made here must be newer than that
+  // even on a phone whose clock runs behind, or the next sync would bring the old copy back.
+  const saveOrder = useCallback(async (order: CatalogueOrder) => {
+    const now = Date.now();
+    const after = Date.parse(order.updatedAt) + 1;
+    const saved: CatalogueOrder = { ...order, updatedAt: new Date(Number.isNaN(after) ? now : Math.max(now, after)).toISOString() };
+    update((state) => ({ ...state, orders: [saved, ...state.orders.filter((existing) => existing.id !== saved.id)] }));
+    return saved;
+  }, [update]);
+
+  // Like a change, the deletion must be newer than the server's copy, or the next sync would bring it back.
+  const removeOrder = useCallback(async (id: string) => {
+    update((state) => {
+      const order = state.orders.find((item) => item.id === id);
+      const after = order ? Date.parse(order.updatedAt) + 1 : Number.NaN;
+      const at = new Date(Number.isNaN(after) ? Date.now() : Math.max(Date.now(), after)).toISOString();
+      return { ...state, orders: state.orders.filter((item) => item.id !== id), tombstones: { ...state.tombstones, orders: { ...state.tombstones.orders, [id]: at } } };
+    });
+  }, [update]);
+
   const setActiveGstin = useCallback(async (gstin: string) => update((state) => ({ ...state, activeGstin: gstin })), [update]);
 
   const upsertEwb = useCallback((ewb: EwbRecord) => {
@@ -635,6 +665,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     products: data.products,
     transporters: data.transporters,
     entries: data.entries,
+    orders: data.orders,
     activeGstin: data.activeGstin,
     ewbs: data.ewbs,
     ewbsFetchedAt: data.ewbsFetchedAt,
@@ -663,6 +694,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     removeTransporter,
     saveEntry,
     removeEntry,
+    saveOrder,
+    removeOrder,
     upsertEwb,
     refreshEwbs,
     setGstCache,
@@ -674,7 +707,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     syncNow,
     clearLocalData,
     exportData,
-  }), [data, scope, hydratedScope, previewMode, storageError, workspaceId, online, syncState, config, subscription, wallet, saveBusiness, setActiveGstin, saveInvoice, removeInvoice, saveParty, removeParty, saveProduct, removeProduct, saveProductPhoto, saveTransporter, removeTransporter, saveEntry, removeEntry, upsertEwb, refreshEwbs, setGstCache, refreshServices, refreshSubscription, refreshWallet, setWalletBalance, syncNow, clearLocalData, exportData]);
+  }), [data, scope, hydratedScope, previewMode, storageError, workspaceId, online, syncState, config, subscription, wallet, saveBusiness, setActiveGstin, saveInvoice, removeInvoice, saveParty, removeParty, saveProduct, removeProduct, saveProductPhoto, saveTransporter, removeTransporter, saveEntry, removeEntry, saveOrder, removeOrder, upsertEwb, refreshEwbs, setGstCache, refreshServices, refreshSubscription, refreshWallet, setWalletBalance, syncNow, clearLocalData, exportData]);
 
   const [holder] = useState(() => createHolder(value));
   // Screens drawn in this same pass read the new value; the others are told after it is on screen.

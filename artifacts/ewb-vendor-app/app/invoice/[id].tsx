@@ -65,7 +65,10 @@ import {
   releasedInvoiceIds,
   type Invoice,
   type Party,
+  type Product,
   type Section,
+  firmOrMain,
+  productsOfFirm,
   withInvoiceStyle,
 } from '@/lib/domain';
 import { invoiceBrand, invoiceHtml, invoicePdfLabel, printHtml, shareHtmlAsPdf } from '@/lib/documents';
@@ -484,8 +487,11 @@ export default function InvoiceEditorScreen() {
     // A registered party is matched by GSTIN only: another branch of the same name is a new party.
     const party = sideOf(saved, partySideOf(saved));
     const partyGstin = party.gstin.trim().toUpperCase();
-    const knownParty = store.parties.some((item) => (partyGstin ? item.gstin.toUpperCase() === partyGstin : !item.gstin && item.name.trim().toLowerCase() === party.name.trim().toLowerCase()));
-    if (!knownParty && party.name.trim()) await store.saveParty({ name: party.name.trim(), gstin: partyGstin, address: party.address, state: party.state, pincode: party.pincode, phone: '' });
+    const knownParty = store.parties.find((item) => (partyGstin ? item.gstin.toUpperCase() === partyGstin : !item.gstin && item.name.trim().toLowerCase() === party.name.trim().toLowerCase()));
+    // A bill made from a catalogue order (Customer orders → Convert): the customer's mobile goes with the party.
+    const phone = store.orders.find((order) => order.invoiceId === saved.id)?.customer.mobile ?? '';
+    if (!knownParty && party.name.trim()) await store.saveParty({ name: party.name.trim(), gstin: partyGstin, address: party.address, state: party.state, pincode: party.pincode, phone });
+    else if (knownParty && phone && !knownParty.phone.trim()) await store.saveParty({ ...knownParty, phone });
     if (saved.transporterName.trim() && !store.transporters.some((item) => item.name.toLowerCase() === saved.transporterName.trim().toLowerCase())) {
       await store.saveTransporter({ name: saved.transporterName.trim(), transporterId: saved.transporterId, vehicleNumber: saved.vehicleNumber });
     }
@@ -636,8 +642,8 @@ export default function InvoiceEditorScreen() {
     const result = await dialog.prompt({ title: purchase ? 'Purchase actions' : 'Invoice actions', choices, confirmLabel: 'Continue' });
     if (!result) return;
     try {
-      if (result.choice === 'Print invoice') await printHtml(invoiceHtml(withInvoiceStyle(invoice, store.business), purchase ? {} : invoiceBrand(store.business)));
-      if (result.choice === 'Share as PDF') await shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), purchase ? {} : invoiceBrand(store.business)), invoicePdfLabel(invoice));
+      if (result.choice === 'Print invoice') await printHtml(invoiceHtml(withInvoiceStyle(invoice, store.business), purchase ? {} : invoiceBrand(store.business, invoice.sellerGstin)));
+      if (result.choice === 'Share as PDF') await shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), purchase ? {} : invoiceBrand(store.business, invoice.sellerGstin)), invoicePdfLabel(invoice));
     } catch (error) {
       dialog.toast((error as Error).message || 'Could not open the document', 'danger');
     }
@@ -708,7 +714,7 @@ export default function InvoiceEditorScreen() {
             <Notice tone="warning" title="E-invoice not generated yet" body="Generate the IRN and QR code for this B2B invoice." action="Generate e-invoice" onAction={() => router.push({ pathname: '/einvoice/[invoiceId]', params: { invoiceId: invoice.id } })} />
           ) : null}
           <InvoicePreview invoice={withInvoiceStyle(invoice, store.business)} signature={store.business?.signature} />
-          <Button title="Share invoice PDF" icon="share" onPress={() => void shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), invoiceBrand(store.business)), invoicePdfLabel(invoice)).catch((error: Error) => dialog.toast(error.message, 'danger'))} />
+          <Button title="Share invoice PDF" icon="share" onPress={() => void shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), invoiceBrand(store.business, invoice.sellerGstin)), invoicePdfLabel(invoice)).catch((error: Error) => dialog.toast(error.message, 'danger'))} />
         </KeyboardAwareScrollViewCompat>
       </View>
     );
@@ -866,11 +872,11 @@ export default function InvoiceEditorScreen() {
       <EditorSection key="items" title="Products" icon="package" open={open.items} onToggle={() => setOpen((c) => ({ ...c, items: !c.items }))} errors={sectionErrors('items')} summary={`${invoice.lines.filter((line) => line.description.trim()).length} product${invoice.lines.filter((line) => line.description.trim()).length === 1 ? '' : 's'} · ${formatInr(totals.total)}`}>
         <InvoiceProducts
           lines={invoice.lines}
-          products={store.products}
+          products={productsOfFirm(store.products, store.business, ownGstin)}
           error={errorFor('lines')}
           lineError={(lineId) => attempted ? issues.find((issue) => issue.field.startsWith(`line.${lineId}.`))?.message : undefined}
           onChange={(lines) => patch({ lines })}
-          onSaveProduct={(product) => void store.saveProduct(product as never)}
+          onSaveProduct={(product) => void store.saveProduct({ ...(product as Product), firms: [firmOrMain(ownGstin, store.business)].filter(Boolean) })}
         />
         <View style={[styles.totalsBox, { backgroundColor: colors.muted }]}>
           {totals.chargesTaxable ? <><KeyValue label="Goods value" value={formatInr(totals.goodsTaxable)} /><KeyValue label="Additional charges" value={formatInr(totals.chargesTaxable)} /></> : null}

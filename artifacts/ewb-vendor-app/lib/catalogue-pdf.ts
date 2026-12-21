@@ -1,4 +1,4 @@
-import { byGroup, formatInr, groupKey, isServiceProduct, PLAIN_INVOICE, type Product, type ProductVariant } from '@/lib/domain';
+import { byGroup, formatInr, formatQuantity, groupKey, isServiceProduct, packingText, packQuantity, PLAIN_INVOICE, type Product, type ProductVariant } from '@/lib/domain';
 import { esc } from '@/lib/invoice-pdf/kit';
 
 /**
@@ -81,6 +81,27 @@ function measure(scale: number) {
 type Item = { kind: 'category' | 'sub' | 'product'; html: string; h: number; name?: string };
 
 const rateOf = (product: Product, variant?: ProductVariant) => variant?.unitPricePaise ?? product.unitPricePaise;
+
+/**
+ * Variants made with "Make variants from options", split back into those options ("1/2, 3 mtr" →
+ * Size 1/2, Length 3 mtr), so each option prints in its own column. Undefined when an option has no
+ * name or any variant was typed or renamed by hand: then names print as typed. `complete`: every
+ * pairing of the choices is a variant.
+ */
+function optionColumns(product: Product, variants: ProductVariant[]) {
+  const options = (product.variantOptions ?? []).filter((option) => option.values.length);
+  if (!variants.length || !options.length || options.some((option) => !option.name.trim())) return undefined;
+  const rows: string[][] = [];
+  for (const variant of variants) {
+    const parts = variant.name.split(',').map((part) => part.replace(/\s+/g, ' ').trim());
+    if (parts.length !== options.length) return undefined;
+    if (!parts.every((part, at) => options[at]!.values.some((value) => value.trim().toLowerCase() === part.toLowerCase()))) return undefined;
+    rows.push(parts);
+  }
+  const distinct = options.map((_, at) => new Set(rows.map((row) => row[at]!.toLowerCase())).size);
+  const unique = new Set(rows.map((row) => row.join('\u0000').toLowerCase())).size;
+  return { names: options.map((option) => option.name.trim()), rows, complete: unique === rows.length && unique === distinct.reduce((total, count) => total * count, 1) };
+}
 const gstNote = (product: Product) => (!product.taxRate ? 'GST 0%' : product.rateIncludesTax ? `incl. GST ${product.taxRate}%` : `+ GST ${product.taxRate}%`);
 
 /** The catalogue as printable HTML: `.page` sheets, like the invoices (lib/documents previewHtml shows them). */
@@ -138,6 +159,13 @@ export function renderCatalogue(products: Product[], options: CatalogueOptions) 
       }
     }
 
+    // A one-rate product: what it comes in (Pack of 100 NOS · Box Pack of 500 NOS).
+    const ownPacks = variants.length ? '' : packingText(product.packs, product.unit);
+    if (ownPacks) {
+      parts.push(`<div class="pk"><b>Packing</b> ${esc(ownPacks)}</div>`);
+      h += 6 + m.h(`Packing ${ownPacks}`, textW, 12, 1.35);
+    }
+
     if (product.description?.trim()) {
       parts.push(`<div class="ds">${esc(product.description.trim())}</div>`);
       h += 6 + m.h(product.description, textW, 12.5, 1.4);
@@ -157,41 +185,82 @@ export function renderCatalogue(products: Product[], options: CatalogueOptions) 
       parts.push(`<table class="dt"><colgroup><col style="width:90px"><col><col style="width:90px"><col></colgroup>${rows.join('')}</table>`);
     }
 
-    // Variants: with their rates in a table, or as tags when rates are left out.
-    if (variants.length && options.rates) {
+    // Variants in a table: the options in their own columns (Size, Length…) or the name as typed, then
+    // how many come in each pack (Pack, Box Pack…) and the rate. With no rates and no packs: tags.
+    const columns = optionColumns(product, variants);
+    const packNames = (product.packNames ?? []).filter((name) => variants.some((variant) => packQuantity(variant.packs, name) > 0));
+    if (variants.length && (options.rates || packNames.length)) {
       const codes = variants.some((variant) => variant.itemCode?.trim());
       const rateCell = (variant: ProductVariant) => {
         const paise = rateOf(product, variant);
         return paise > 0 ? formatInr(paise) : '—';
       };
-      const nameCell = (variant: ProductVariant, inline: boolean) => `${esc(variant.name)}${inline && variant.itemCode?.trim() ? ` <span class="ic">· ${esc(variant.itemCode)}</span>` : ''}`;
+      const packCell = (variant: ProductVariant, name: string) => {
+        const quantity = packQuantity(variant.packs, name);
+        return quantity > 0 ? formatQuantity(quantity) : '—';
+      };
       const rowH = (text: string, width: number) => Math.max(1, m.lines(text, width - 16, 12.5)) * m.line(12.5, 1.3) + 11;
+      const noteH = (text: string | undefined, width: number) => (text ? Math.max(1, m.lines(text, width - 16, 11)) * m.line(11, 1.3) : 0);
       h += 10 + m.line(10.5, 1.3) + 11;
-      if (variants.length <= ONE_COLUMN_VARIANTS) {
-        const rateW = 120;
-        const codeW = codes ? 130 : 0;
-        const nameW = textW - rateW - codeW;
-        parts.push(`<table class="vt"><colgroup><col>${codes ? `<col style="width:${codeW}px">` : ''}<col style="width:${rateW}px"></colgroup>
-          <tr><th>Variant</th>${codes ? '<th>Item code</th>' : ''}<th class="r">Rate / ${esc(product.unit)}</th></tr>
-          ${variants.map((variant) => `<tr><td>${nameCell(variant, false)}</td>${codes ? `<td class="ic">${esc(variant.itemCode ?? '')}</td>` : ''}<td class="r">${esc(rateCell(variant))}</td></tr>`).join('')}
-        </table>`);
-        h += variants.reduce((sum, variant) => sum + rowH(variant.name, nameW), 0);
+      // With packs a list stays in one table longer: its pack columns need the width.
+      if (variants.length <= (packNames.length ? 24 : ONE_COLUMN_VARIANTS)) {
+        const rateW = options.rates ? (packNames.length ? 104 : 120) : 0;
+        const packW = 80;
+        // Next to pack columns there is no room for an item code column: the code goes under the name.
+        const codeBelow = codes && packNames.length > 0;
+        const codeW = codes && !codeBelow ? 130 : 0;
+        const heads = columns ? columns.names : ['Variant'];
+        const cells = (variant: ProductVariant, index: number) => (columns ? columns.rows[index]! : [variant.name]);
+        const cellW = (textW - rateW - codeW - packW * packNames.length) / heads.length;
+        const last = heads.length - 1;
+        const colgroup = `${heads.map(() => '<col>').join('')}${codeW ? `<col style="width:${codeW}px">` : ''}${packNames.map(() => `<col style="width:${packW}px">`).join('')}${rateW ? `<col style="width:${rateW}px">` : ''}`;
+        const head = `${heads.map((name) => `<th>${esc(name)}</th>`).join('')}${codeW ? '<th>Item code</th>' : ''}${packNames.map((name) => `<th class="n">${esc(name)}</th>`).join('')}${rateW ? `<th class="r">Rate / ${esc(product.unit)}</th>` : ''}`;
+        const row = (variant: ProductVariant, index: number) => {
+          const code = codeBelow ? variant.itemCode?.trim() : '';
+          return `<tr>${cells(variant, index).map((cell, at) => `<td>${esc(cell)}${at === last && code ? `<div class="ic">${esc(code)}</div>` : ''}</td>`).join('')}`
+            + `${codeW ? `<td class="ic">${esc(variant.itemCode ?? '')}</td>` : ''}${packNames.map((name) => `<td class="n">${esc(packCell(variant, name))}</td>`).join('')}${rateW ? `<td class="r">${esc(rateCell(variant))}</td>` : ''}</tr>`;
+        };
+        parts.push(`<table class="vt"><colgroup>${colgroup}</colgroup><tr>${head}</tr>${variants.map(row).join('')}</table>`);
+        h += variants.reduce((sum, variant, index) => sum + Math.max(...cells(variant, index).map((cell, at) => rowH(cell, cellW) + (at === last && codeBelow ? noteH(variant.itemCode?.trim(), cellW) : 0))), 0);
       } else {
+        // Many variants: two halves side by side; options made from one or two in their own columns.
+        // The item code and packs go on a line under the name.
+        const split = Boolean(columns && columns.names.length <= 2);
+        const heads = split ? columns!.names : ['Variant'];
+        const cells = (variant: ProductVariant, index: number) => (split ? columns!.rows[index]! : [variant.name]);
         const half = Math.ceil(variants.length / 2);
-        const rateW = 96;
-        const nameW = textW / 2 - rateW;
+        const rateW = options.rates ? 96 : 0;
+        const cellW = (textW / 2 - rateW) / heads.length;
+        const last = heads.length - 1;
+        const note = (variant: ProductVariant) => [variant.itemCode?.trim(), packingText(variant.packs)].filter(Boolean).join(' · ');
+        const halfCells = (index: number, first: boolean) => {
+          const variant = variants[index];
+          const sep = (at: number) => (first && !at ? ' class="sep"' : '');
+          if (!variant) return heads.map((_, at) => `<td${sep(at)}></td>`).join('') + (rateW ? '<td class="r"></td>' : '');
+          const below = note(variant);
+          return cells(variant, index).map((cell, at) => `<td${sep(at)}>${esc(cell)}${at === last && below ? `<div class="ic">${esc(below)}</div>` : ''}</td>`).join('') + (rateW ? `<td class="r">${esc(rateCell(variant))}</td>` : '');
+        };
+        const height = (index: number) => {
+          const variant = variants[index];
+          if (!variant) return 0;
+          return Math.max(...cells(variant, index).map((cell, at) => rowH(cell, cellW) + (at === last ? noteH(note(variant), cellW) : 0)));
+        };
         const rows: string[] = [];
         for (let i = 0; i < half; i += 1) {
-          const left = variants[i]!;
-          const right = variants[i + half];
-          rows.push(`<tr><td>${nameCell(left, true)}</td><td class="r">${esc(rateCell(left))}</td><td class="sep">${right ? nameCell(right, true) : ''}</td><td class="r">${right ? esc(rateCell(right)) : ''}</td></tr>`);
-          const text = (variant?: ProductVariant) => (variant ? `${variant.name}${variant.itemCode ? ` · ${variant.itemCode}` : ''}` : '');
-          h += Math.max(rowH(text(left), nameW), rowH(text(right), nameW));
+          rows.push(`<tr>${halfCells(i, false)}${halfCells(i + half, true)}</tr>`);
+          h += Math.max(height(i), height(i + half));
         }
-        parts.push(`<table class="vt"><colgroup><col><col style="width:${rateW}px"><col><col style="width:${rateW}px"></colgroup>
-          <tr><th>Variant</th><th class="r">Rate</th><th class="sep">Variant</th><th class="r">Rate</th></tr>${rows.join('')}
-        </table>`);
+        const headCells = (first: boolean) => heads.map((name, at) => `<th${first && !at ? ' class="sep"' : ''}>${esc(name)}</th>`).join('') + (rateW ? '<th class="r">Rate</th>' : '');
+        const cols = `${heads.map(() => '<col>').join('')}${rateW ? `<col style="width:${rateW}px">` : ''}`;
+        parts.push(`<table class="vt"><colgroup>${cols}${cols}</colgroup><tr>${headCells(false)}${headCells(true)}</tr>${rows.join('')}</table>`);
       }
+    } else if (columns && columns.complete) {
+      // No rates, and every pairing is there: each option once with its choices (Size 1/2 3/4 1 · Length 3 mtr 6 mtr).
+      columns.names.forEach((name, at) => {
+        const values = [...new Set(columns.rows.map((row) => row[at]!))];
+        parts.push(`<div class="tg"><span class="tl">${esc(name)}</span>${values.map((value) => `<span>${esc(value)}</span>`).join('')}</div>`);
+        h += 10 + m.tagRows([name, ...values], textW, 12) * (m.line(12, 1.3) + 8 + 6);
+      });
     } else if (variants.length) {
       const tags = variants.map((variant) => variant.name);
       parts.push(`<div class="tg">${tags.map((tag) => `<span>${esc(tag)}</span>`).join('')}</div>`);
@@ -312,8 +381,11 @@ export function renderCatalogue(products: Product[], options: CatalogueOptions) 
   .vt { margin-top: 10px; border: 1px solid #d9ddd3; }
   .vt th { font-size: 10.5px; line-height: 1.3; font-weight: 700; text-transform: uppercase; letter-spacing: .4px; color: #5b6560; background: #f3f4f0; padding: 5px 8px; text-align: left; }
   .vt td { font-size: 12.5px; line-height: 1.3; padding: 5px 8px; border-top: 1px solid #e3e6df; overflow-wrap: anywhere; }
+  .vt .n { text-align: right; white-space: nowrap; }
+  .pk { margin-top: 6px; font-size: 12px; line-height: 1.35; color: #3a423e; } .pk b { color: #5b6560; margin-right: 6px; }
   .vt .r { text-align: right; white-space: nowrap; font-weight: 700; } .vt .sep { border-left: 1px solid #d9ddd3; }
   .ic { font-size: 11px; color: #6b7280; }
+  .tg .tl { border: 0; padding-left: 0; font-weight: 700; color: #5b6560; }
   .tg { margin-top: 10px; } .tg span { display: inline-block; margin: 0 6px 6px 0; padding: 3px 8px; font-size: 12px; line-height: 1.3; border: 1px solid #d9ddd3; border-radius: 6px; }
   </style></head><body>${body}</body></html>`;
 }

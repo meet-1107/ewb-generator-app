@@ -98,6 +98,8 @@ function RootLayoutNav() {
         <Stack.Screen name="layout-preview" />
         <Stack.Screen name="product" />
         <Stack.Screen name="catalogue" />
+        <Stack.Screen name="my-orders" />
+        <Stack.Screen name="order/[id]" />
         <Stack.Screen name="reports" />
         <Stack.Screen name="wallet" />
         <Stack.Screen name="billing" />

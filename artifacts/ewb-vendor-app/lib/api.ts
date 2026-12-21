@@ -200,7 +200,10 @@ export type EinvoiceLogins = { credentials: EwbCredential[]; available: boolean;
 export type SyncEnvelope = { id: string; updatedAt: string; deleted?: boolean; data?: unknown };
 
 /** A notification under the bell; a tap opens the wallet or the e-way bill (targetId). */
-export type Notice = { id: string; at: string; kind: 'credits' | 'payment' | 'ewb' | 'support' | 'reminder'; title: string; body: string; route: import('./push-types').NoticeRoute; targetId?: string; read: boolean };
+/** The catalogue link customers order from (Catalogue → Share link); `rates`: the link shows rates. */
+export type CatalogueLink = { token: string; firmGstin: string; rates: boolean; createdAt: string; updatedAt: string; url: string };
+
+export type Notice = { id: string; at: string; kind: 'credits' | 'payment' | 'ewb' | 'support' | 'reminder' | 'order'; title: string; body: string; route: import('./push-types').NoticeRoute; targetId?: string; read: boolean };
 export type NoticeList = { notices: Notice[]; unread: number };
 /** The support chat: the user's messages, the assistant's instant answers and the team's replies. */
 export type SupportMessage = { id: string; at: string; from: 'user' | 'bot' | 'admin'; text: string; guide?: 'ewb_login' };
@@ -211,6 +214,12 @@ export const api = {
   /** `seen`: the chat is on screen, so the team's replies count as read. */
   supportChat: (seen = false) => request<SupportChat>(`/support${seen ? '?seen=1' : ''}`, { timeoutMs: 15_000 }),
   sendSupportMessage: (text: string, topic?: SupportTopic) => request<SupportChat>('/support/messages', { body: { text, ...(topic ? { topic } : {}) }, timeoutMs: 20_000 }),
+  /** The order link of one firm (each GSTIN has its own); null when that firm has none. */
+  catalogueLink: (firmGstin: string) => request<{ link: CatalogueLink | null }>(`/catalogue-link?gstin=${encodeURIComponent(firmGstin)}`, { timeoutMs: 15_000 }),
+  /** Makes a firm's link, or changes whether it shows rates (same address). */
+  saveCatalogueLink: (firmGstin: string, rates: boolean) => request<{ link: CatalogueLink }>('/catalogue-link', { body: { firmGstin, rates }, timeoutMs: 15_000 }),
+  /** Stops a firm's link: it no longer opens, and a new one gets a new address. Orders already sent stay. */
+  stopCatalogueLink: (firmGstin: string) => request<{ ok: true }>(`/catalogue-link?gstin=${encodeURIComponent(firmGstin)}`, { method: 'DELETE', timeoutMs: 15_000 }),
   notifications: () => request<NoticeList>('/notifications', { timeoutMs: 15_000 }),
   /** Without ids, every notification. */
   markNoticesRead: (ids?: string[]) => request<NoticeList>('/notifications/read', { body: ids ? { ids } : {}, timeoutMs: 15_000 }),

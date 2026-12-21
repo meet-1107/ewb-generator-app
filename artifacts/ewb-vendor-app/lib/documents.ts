@@ -3,7 +3,7 @@ import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import * as LegacyFS from 'expo-file-system/legacy';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { formatInr, isPurchase, type Business, type EwbRecord, type Invoice, type Product } from '@/lib/domain';
+import { formatInr, isPurchase, logoFor, type Business, type EwbRecord, type Invoice, type Product } from '@/lib/domain';
 import { renderCatalogue, type CatalogueOptions } from '@/lib/catalogue-pdf';
 import type { InvoiceBrand } from '@/lib/invoice-pdf/kit';
 import { LANDSCAPE_MARK, renderInvoice } from '@/lib/invoice-pdf/layouts';
@@ -21,9 +21,9 @@ const esc = (value: string | number | undefined) =>
  */
 const textScale = () => Math.min(2, Math.max(1, PixelRatio.getFontScale?.() ?? 1));
 
-/** What a business adds to its own sales invoices: its saved signature and logo. */
-export function invoiceBrand(business?: Pick<Business, 'signature' | 'logo'> | null): InvoiceBrand {
-  return { signature: business?.signature, logo: business?.logo?.dataUri };
+/** What a business adds to its own sales invoices: its saved signature, and the logo of the firm selling (`gstin`). */
+export function invoiceBrand(business: Pick<Business, 'signature' | 'logo' | 'gstRegistrations'> | null | undefined, gstin: string): InvoiceBrand {
+  return { signature: business?.signature, logo: logoFor(business, gstin)?.dataUri };
 }
 
 /** The invoice in its layout (lib/invoice-pdf/layouts.ts), split into pages. `brand`: see invoiceBrand. */

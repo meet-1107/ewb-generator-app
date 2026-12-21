@@ -1,14 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { ActivityIndicator, Share, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Button, Checkbox, Chip, ChipRow, EmptyState, Notice, ScreenHeader, Sheet, TextBlock } from '@/components/AppUI';
+import { Button, Card, Checkbox, Chip, ChipRow, EmptyState, Notice, ScreenHeader, Sheet, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { HtmlPreview } from '@/components/HtmlPreview';
 import { useColors } from '@/hooks/useColors';
-import { businessAccent, businessForGstin, byGroup, formatDate, groupKey, isServiceProduct, today, type Product } from '@/lib/domain';
+import { businessAccent, businessForGstin, byGroup, logoFor, productsOfFirm, formatDate, groupKey, isServiceProduct, today, type Product } from '@/lib/domain';
 import { catalogueHtml, previewHtml, shareHtmlAsPdf } from '@/lib/documents';
 import { readPhoto } from '@/lib/product-photos';
+import { api, type CatalogueLink } from '@/lib/api';
 import { useAppStore } from '@/state/app-store';
 
 const PAPER_GREY = '#dfe3dc';
@@ -18,9 +19,10 @@ const PAPER_GREY = '#dfe3dc';
  * business logo, to share on WhatsApp. Everything in it comes from the products as saved; one category or
  * all, with or without rates. "Choose products" ticks which ones go in: that choice is saved with each
  * product (`hideInCatalogue`), so it stays for next time; nothing else is saved here.
+ * "Order link" makes a link to the same products that customers order from (Customer orders); `link=1` opens it.
  */
 export default function CatalogueScreen() {
-  const { kind } = useLocalSearchParams<{ kind?: string }>();
+  const { kind, link: askLink } = useLocalSearchParams<{ kind?: string; link?: string }>();
   const services = kind === 'service';
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -32,8 +34,16 @@ export default function CatalogueScreen() {
   const [choosing, setChoosing] = useState(false);
   const [photos, setPhotos] = useState<Record<string, string> | null>(null);
   const [busy, setBusy] = useState(false);
+  const [linkOpen, setLinkOpen] = useState(askLink === '1');
+  // Each firm (GSTIN) has its own order link: the one shown is the firm selected now.
+  // Its link: undefined while loading, null when that firm has none.
+  const [linkState, setLinkState] = useState<{ gstin: string; link: CatalogueLink | null }>();
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkRates, setLinkRates] = useState(true);
 
-  const all = useMemo(() => store.products.filter((product) => isServiceProduct(product) === services).sort(byGroup), [store.products, services]);
+  // The catalogue of the firm chosen now: its own products.
+  const firmProducts = useMemo(() => productsOfFirm(store.products, store.business, store.activeGstin), [store.products, store.business, store.activeGstin]);
+  const all = useMemo(() => firmProducts.filter((product) => isServiceProduct(product) === services).sort(byGroup), [firmProducts, services]);
   const included = useMemo(() => all.filter((product) => !product.hideInCatalogue), [all]);
 
   // Categories in catalogue order, each with how many of its products are in the catalogue.
@@ -76,11 +86,14 @@ export default function CatalogueScreen() {
   }, [photoKey, scope]);
 
   const firm = business ? businessForGstin(business, store.activeGstin) : null;
+  const firmGstin = (firm?.gstin ?? '').trim().toUpperCase();
+  const link = linkState && linkState.gstin === firmGstin ? linkState.link : undefined;
+  const setLink = (next: CatalogueLink | null) => setLinkState({ gstin: firmGstin, link: next });
   const html = useMemo(() => {
     if (!firm || !photos || !chosen.length) return '';
     return catalogueHtml(chosen, {
       firm: { name: firm.name, address: firm.address, state: firm.state, pincode: firm.pincode ?? '', gstin: firm.gstin, phone: firm.phone },
-      logo: business?.logo?.dataUri,
+      logo: logoFor(business, store.activeGstin)?.dataUri,
       accent: businessAccent(business),
       rates,
       photos,
@@ -101,6 +114,55 @@ export default function CatalogueScreen() {
       setBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (!linkOpen || link !== undefined || !firm) return;
+    let live = true;
+    api.catalogueLink(firmGstin)
+      .then((answer) => { if (live) setLinkState({ gstin: firmGstin, link: answer.link }); })
+      .catch((error: unknown) => {
+        if (!live) return;
+        setLinkOpen(false);
+        dialog.toast(error instanceof Error ? error.message : 'Could not open the order link. Try again.', 'danger');
+      });
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkOpen, link, firmGstin, dialog]);
+
+  // The link shows the products as saved on the account: send this phone's changes first.
+  const saveLink = async (withRates: boolean) => {
+    if (!firm) return;
+    setLinkBusy(true);
+    try {
+      await store.syncNow();
+      setLink((await api.saveCatalogueLink(firm.gstin, withRates)).link);
+    } catch (error) {
+      dialog.toast(error instanceof Error ? error.message : 'Could not save the link. Try again.', 'danger');
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+  const shareLink = async () => {
+    if (!link || !firm) return;
+    await store.syncNow();
+    await Share.share({ message: `${firm.name}: see our products and send your order here\n${link.url}` }).catch(() => undefined);
+  };
+  const stopLink = async () => {
+    if (!firm) return;
+    const ok = await dialog.confirm({ title: 'Stop this link?', message: 'It stops opening for everyone who has it. Orders already sent stay in Customer orders. A new link gets a new address.', confirmLabel: 'Stop link', tone: 'danger', icon: 'slash' });
+    if (!ok) return;
+    setLinkBusy(true);
+    try {
+      await api.stopCatalogueLink(firmGstin);
+      setLink(null);
+      dialog.toast('Link stopped');
+    } catch (error) {
+      dialog.toast(error instanceof Error ? error.message : 'Could not stop the link. Try again.', 'danger');
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+  const linkProducts = firmProducts.filter((product) => !product.hideInCatalogue).length;
 
   // Ticking a product on or off saves it at once, so the choice stays for the next catalogue.
   const toggle = (product: Product) => void store.saveProduct({ ...product, hideInCatalogue: product.hideInCatalogue ? undefined : true });
@@ -130,7 +192,7 @@ export default function CatalogueScreen() {
               <View style={{ flex: 1 }}><Checkbox checked={rates} onToggle={() => setRates((value) => !value)} label="Show rates" testID="catalogue-rates" /></View>
               <Button title={`${chooseTitle} · ${included.length} of ${all.length}`} icon="check-square" variant="outline" size="sm" onPress={() => setChoosing(true)} testID="catalogue-choose" />
             </View>
-            {!business?.logo ? <Notice title="No business logo yet" body="Add it once and it prints on your catalogue and invoices." action="Add logo" onAction={() => router.push('/logo')} /> : null}
+            {!logoFor(business, store.activeGstin) ? <Notice title="No business logo yet" body="Add it once and it prints on your catalogue and invoices." action="Add logo" onAction={() => router.push('/logo')} /> : null}
           </View>
           <View style={{ flex: 1, backgroundColor: PAPER_GREY }}>
             {html ? <HtmlPreview html={previewHtml(html)} background={PAPER_GREY} /> : photos && !chosen.length ? (
@@ -140,10 +202,42 @@ export default function CatalogueScreen() {
             ) : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={colors.primary} /></View>}
           </View>
           <View style={{ paddingHorizontal: 18, paddingTop: 12, paddingBottom: insets.bottom + 12, borderTopWidth: 1, borderColor: colors.border, backgroundColor: colors.elevated }}>
-            <Button title="Share PDF" icon="share-2" onPress={() => void share()} disabled={!html || busy} loading={busy} testID="catalogue-share" />
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <View style={{ flex: 1 }}><Button title="Order link" icon="link" variant="outline" onPress={() => setLinkOpen(true)} testID="catalogue-link" /></View>
+              <View style={{ flex: 1 }}><Button title="Share PDF" icon="share-2" onPress={() => void share()} disabled={!html || busy} loading={busy} testID="catalogue-share" /></View>
+            </View>
           </View>
         </>
       )}
+
+      <Sheet
+        visible={linkOpen}
+        onClose={() => setLinkOpen(false)}
+        title="Order link"
+        subtitle="Customers open it, choose products by pack, box pack or quantity, and send you the order. It shows your products as saved now."
+      >
+        <View style={{ paddingHorizontal: 18, gap: 12 }}>
+          {firm ? <TextBlock size={13} weight="semibold" color={colors.mutedForeground}>{`Link for ${firm.name} · ${firm.gstin}`}</TextBlock> : null}
+          {link === undefined ? <ActivityIndicator color={colors.primary} style={{ paddingVertical: 24 }} /> : link ? (
+            <>
+              <Card style={{ gap: 4 }}>
+                <TextBlock size={12} color={colors.mutedForeground}>Your link</TextBlock>
+                <TextBlock size={15} weight="semibold" selectable>{link.url}</TextBlock>
+              </Card>
+              <Checkbox checked={link.rates} onToggle={() => void saveLink(!link.rates)} label="Show rates on the link" testID="catalogue-link-rates" />
+              <Button title="Share link" icon="share-2" onPress={() => void shareLink()} disabled={linkBusy} loading={linkBusy} testID="catalogue-link-share" />
+              <Button title="Customer orders" icon="shopping-bag" variant="outline" onPress={() => { setLinkOpen(false); router.push('/my-orders'); }} testID="catalogue-link-orders" />
+              <Button title="Stop link" icon="slash" variant="ghost" onPress={() => void stopLink()} disabled={linkBusy} testID="catalogue-link-stop" />
+            </>
+          ) : (
+            <>
+              <TextBlock size={14} color={colors.mutedForeground}>{`${linkProducts} product${linkProducts === 1 ? '' : 's'} ticked for the catalogue go on the link, with photos and packs. Orders come to Customer orders with the customer's mobile and GSTIN, and you get a notification.`}</TextBlock>
+              <Checkbox checked={linkRates} onToggle={() => setLinkRates((value) => !value)} label="Show rates on the link" testID="catalogue-link-rates" />
+              <Button title="Make order link" icon="link" onPress={() => void saveLink(linkRates)} disabled={linkBusy || !linkProducts} loading={linkBusy} testID="catalogue-link-make" />
+            </>
+          )}
+        </View>
+      </Sheet>
 
       <Sheet
         visible={choosing}

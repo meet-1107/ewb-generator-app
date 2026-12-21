@@ -306,18 +306,33 @@ export type Workspace = {
   clients?: ClientsSeen;
   /** The app the account was created from. Missing: created before the website, so from the mobile app. */
   signupClient?: ClientKind;
+  /**
+   * Catalogue links the user shares (routes/catalogue.ts), one for each firm (GSTIN): anyone who has one sees
+   * that firm's catalogue and can order from it.
+   */
+  catalogueLinks?: CatalogueLink[];
+  /** The one link of accounts from before links per firm: still opens, and moves into `catalogueLinks` on a change. */
+  catalogueLink?: CatalogueLink;
+  /** Orders received through catalogue links so far: the next order is numbered one more. */
+  orderCount?: number;
 };
+
+/**
+ * A shared catalogue: `token` is the link's secret part (catalogue_links/<token> points back here).
+ * `firmGstin`: whose catalogue it is (the seller); `rates`: whether the customer sees rates.
+ */
+export type CatalogueLink = { token: string; firmGstin: string; rates: boolean; createdAt: string; updatedAt: string };
 
 /** A notification shown under the bell and sent to the user's phones. `route` says where a tap opens. */
 export type Notice = {
   id: string;
   at: string;
-  kind: "credits" | "payment" | "ewb" | "support" | "reminder";
+  kind: "credits" | "payment" | "ewb" | "support" | "reminder" | "order";
   title: string;
   body: string;
   /** Where a tap opens. home / setup (portal login) / invoice (new invoice) are reminders' (lib/nudges.ts). */
-  route: "wallet" | "ewb" | "support" | "home" | "setup" | "invoice";
-  /** The e-way bill (record id) for route "ewb". */
+  route: "wallet" | "ewb" | "support" | "home" | "setup" | "invoice" | "order";
+  /** The e-way bill (record id) for route "ewb"; the order (its id) for route "order". */
   targetId?: string;
   read?: boolean;
   /** Sent to the devices (or there were none to send to). */
@@ -330,7 +345,8 @@ export type Section = (typeof SECTIONS)[number];
 /**
  * Which records of each large section a call needs. `sync` is loaded whole
  * ("all"), or as the records named in `keys` ("collection/id") plus every
- * record changed after `since`, so a sync reads only what changed.
+ * record changed after `since`, so a sync reads only what changed. Without
+ * `since`, only the named records (e.g. one order written from outside the app).
  */
 export type SyncSpec = "all" | { keys: string[]; since?: string };
 /** E-way bills changed after `since` (their `changedAt`). */
@@ -653,7 +669,7 @@ async function firestoreWorkspace<T>(id: string, fn: (workspace: Workspace) => T
       if (!Array.isArray(wanted)) {
         // sync: the named records plus those changed after `since`, read once each.
         const named = wanted.keys.length ? await tx.getAll(...[...new Set(wanted.keys)].map((key) => root.collection(section).doc(docId(key)))) : [];
-        const changed = wanted.since ? (await tx.get(root.collection(section).where("updatedAt", ">", wanted.since))).docs : (await tx.get(root.collection(section))).docs;
+        const changed = wanted.since ? (await tx.get(root.collection(section).where("updatedAt", ">", wanted.since))).docs : [];
         const seen = new Set<string>();
         return [...named, ...changed].filter((snap) => snap.exists && !seen.has(snap.id) && seen.add(snap.id));
       }

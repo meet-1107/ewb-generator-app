@@ -231,7 +231,7 @@ export default function EinvoiceGenerateScreen() {
     }
   };
 
-  const share = () => shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), invoiceBrand(store.business)), invoicePdfLabel(invoice)).catch((error: Error) => dialog.toast(error.message, 'danger'));
+  const share = () => shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), invoiceBrand(store.business, invoice.sellerGstin)), invoicePdfLabel(invoice)).catch((error: Error) => dialog.toast(error.message, 'danger'));
   const problemNotice = problem ? <Notice tone="danger" title={problem.title} body={[problem.body, ...(problem.lines ?? []).map((line) => `• ${line}`)].join('\n')} /> : null;
   const reasonLabel = (code?: string) => EINVOICE_CANCEL_REASONS.find((item) => item.value === code)?.label ?? '';
 
