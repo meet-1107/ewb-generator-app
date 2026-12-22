@@ -93,6 +93,22 @@ describe("who may order through a catalogue link", () => {
     assert.equal(refused.body.error, "personal_only");
   });
 
+  it("takes orders from anyone when the owner chooses it, and still recognises a saved party", async () => {
+    const changed = (await json(await owner("POST", "/catalogue-link", { rates: false, firmGstin: MAIN, orders: "anyone" }))).body.link;
+    assert.equal(changed.orders, "anyone");
+    assert.equal((await json(await visitor("GET", `/c/${token}`))).body.orders, "anyone");
+    const stranger = await json(await order(token, "9000000009"));
+    assert.equal(stranger.status, 201, JSON.stringify(stranger.body));
+    const known = await json(await order(token, "9988776655"));
+    assert.equal(known.status, 201, JSON.stringify(known.body));
+    const orders = (await json(await owner("POST", "/sync", { collections: {} }))).body.changes.orders.map((record: { data: Record<string, unknown> }) => record.data);
+    const byNumber = (number: number) => orders.find((item: { number: number }) => item.number === number);
+    assert.equal(byNumber(stranger.body.number).via, "link");
+    assert.equal("partyId" in byNumber(stranger.body.number), false);
+    assert.deepEqual([byNumber(known.body.number).partyId, byNumber(known.body.number).via], ["known", "party"]);
+    assert.equal((await json(await owner("POST", "/catalogue-link", { rates: false, firmGstin: MAIN, orders: "parties" }))).body.link.orders, "parties");
+  });
+
   it("gives a saved party with a mobile its own link, which fills in its details and takes only its mobile", async () => {
     assert.equal((await json(await owner("POST", "/catalogue-link/personal", { firmGstin: MAIN, partyId: "nomobile" }))).body.error, "no_mobile");
     assert.equal((await json(await owner("POST", "/catalogue-link/personal", { firmGstin: MAIN, partyId: "nobody" }))).status, 404);

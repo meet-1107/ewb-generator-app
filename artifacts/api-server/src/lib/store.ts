@@ -326,9 +326,10 @@ export type Workspace = {
 export type CatalogueLink = { token: string; firmGstin: string; rates: boolean; createdAt: string; updatedAt: string; orders?: CatalogueOrders };
 /**
  * Who may order through a firm's link: "parties" (absent too), only customers saved in the app's Parties, matched
- * by mobile or GSTIN; "personal", nobody through this link (it shows the catalogue), only through their own link.
+ * by mobile or GSTIN; "personal", nobody through this link (it shows the catalogue), only through their own link;
+ * "anyone", anyone who opens the link (saved parties are still recognised).
  */
-export type CatalogueOrders = "parties" | "personal";
+export type CatalogueOrders = "parties" | "personal" | "anyone";
 /**
  * A saved party's own order link (catalogue_links/<token> points back here with the party): it shows the firm's
  * catalogue as its link does, and only the party's mobile can order through it. It opens while the firm has a link.

@@ -201,6 +201,7 @@ export default function OrderScreen() {
 
         <Card>
           <TextBlock size={12} weight="bold" color={colors.mutedForeground}>CUSTOMER</TextBlock>
+          {order.via === 'link' ? <View style={{ flexDirection: 'row' }}><StatusPill tone="amber" icon="alert-triangle" label="Not in your Parties: check before you send goods" /></View> : null}
           <TextBlock size={17} weight="bold" selectable>{orderBuyer(order)}</TextBlock>
           {customer.firmName?.trim() ? <TextBlock size={14} selectable>{customer.name}</TextBlock> : null}
           <KeyValue label="Mobile" value={orderMobile(order)} />

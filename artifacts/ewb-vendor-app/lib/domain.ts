@@ -144,6 +144,9 @@ export type InvoiceEinvoice = {
 
 export const isPurchase = (invoice: Pick<Invoice, 'kind'>) => invoice.kind === 'purchase';
 
+/** Most companies (GST registrations) one account can have, on every plan. */
+export const MAX_GST_REGISTRATIONS = 3;
+
 export type GstRegistration = {
   gstin: string;
   displayName: string;

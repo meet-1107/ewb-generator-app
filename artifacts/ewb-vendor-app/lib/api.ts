@@ -205,7 +205,8 @@ export type SyncEnvelope = { id: string; updatedAt: string; deleted?: boolean; d
  * order through it: saved parties only (their mobile or GSTIN), or nobody ("personal": each party orders through
  * its own link, sent from Parties). Absent from servers before it: anyone.
  */
-export type CatalogueOrders = 'parties' | 'personal';
+/** Who can order through a firm's link: saved parties, only customers' own links, or anyone who has it. */
+export type CatalogueOrders = 'parties' | 'personal' | 'anyone';
 export type CatalogueLink = { token: string; firmGstin: string; rates: boolean; createdAt: string; updatedAt: string; url: string; orders?: CatalogueOrders };
 
 export type Notice = { id: string; at: string; kind: 'credits' | 'payment' | 'ewb' | 'support' | 'reminder' | 'order'; title: string; body: string; route: import('./push-types').NoticeRoute; targetId?: string; read: boolean };

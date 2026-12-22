@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { Linking, Pressable, Share, StyleSheet, View } from 'react-native';
+import { Linking, Pressable, StyleSheet, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
 import Constants from 'expo-constants';
@@ -16,6 +16,8 @@ import { BrandBar } from '@/components/Brand';
 import { api, SUPPORT_EMAIL, type EinvoiceLogins, type EwbCredential } from '@/lib/api';
 import { einvoiceOn } from '@/lib/einvoice';
 import { openPlayStore } from '@/lib/play-store';
+import { backupFileName } from '@/lib/backup';
+import { shareBackupFile } from '@/lib/backup-file';
 import { pushClient } from '@/lib/push';
 
 type LoginSummary = { line: string; pill: { label: string; tone: 'green' | 'amber' | 'red' | 'neutral' } } | null;
@@ -146,11 +148,10 @@ export default function AccountScreen() {
 
 
   const exportData = async () => {
-    const json = store.exportData();
     try {
-      await Share.share({ title: 'EWB Vendor data export', message: json });
+      await shareBackupFile(store.exportData(), backupFileName(store.business), 'Export my data');
     } catch {
-      dialog.toast('Could not open the share sheet', 'danger');
+      dialog.toast('Could not make the backup file. Try again.', 'danger');
     }
   };
 
@@ -307,7 +308,7 @@ export default function AccountScreen() {
         <Divider inset={64} />
         <ListRow icon="lock" title="Privacy & terms" detail="How your data is handled" onPress={() => router.push({ pathname: '/help', params: { section: 'privacy' } })} />
         <Divider inset={64} />
-        <ListRow icon="download" title="Export my data" detail="Invoices, saved details and bills as JSON" onPress={() => void exportData()} />
+        <ListRow icon="download" title="Export my data" detail="A backup file of all your records, to keep or restore later" onPress={() => void exportData()} />
         <Divider inset={64} />
         <ListRow icon="user-x" title="Request account deletion" tone="danger" onPress={() => void requestDeletion()} />
       </Card>

@@ -1,5 +1,5 @@
 import { useDialog } from '@/components/Dialog';
-import { firmFor, gstinProblem, stateForGstin, type GstRegistration } from '@/lib/domain';
+import { firmFor, gstinProblem, MAX_GST_REGISTRATIONS, stateForGstin, type GstRegistration } from '@/lib/domain';
 import { fetchFirmDetails, withFirm } from '@/lib/gstin-firm';
 import { useAppStore } from '@/state/app-store';
 
@@ -15,6 +15,10 @@ export function useGstRegistrations() {
 
   const addRegistration = async () => {
     if (!business) return;
+    if (registrations.length >= MAX_GST_REGISTRATIONS) {
+      await dialog.alert({ title: `Up to ${MAX_GST_REGISTRATIONS} companies`, message: `An account can have up to ${MAX_GST_REGISTRATIONS} companies (GSTINs). To add another, remove one you no longer use: its invoices and e-way bills are kept.` });
+      return;
+    }
     const result = await dialog.prompt({
       title: 'Add GST registration',
       message: 'For businesses registered in more than one state. Format and check digit are validated; the portal is not contacted.',

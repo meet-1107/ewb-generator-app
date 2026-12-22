@@ -277,11 +277,13 @@ function WhoCanOrder({ value, onChange }: { value: CatalogueOrders; onChange: (v
   return (
     <View style={{ gap: 6 }}>
       <TextBlock size={13} weight="semibold">Who can order</TextBlock>
-      <Segmented options={[{ value: 'parties', label: 'Saved parties' }, { value: 'personal', label: 'Personal links' }]} value={value} onChange={onChange} />
+      <Segmented options={[{ value: 'parties', label: 'Saved parties' }, { value: 'personal', label: 'Personal links' }, { value: 'anyone', label: 'Anyone' }]} value={value} onChange={onChange} />
       <TextBlock size={12} color={colors.mutedForeground}>
         {value === 'parties'
           ? 'Only customers saved in Parties can order: their mobile number or GSTIN must match. Others can see the products but not order.'
-          : 'Orders come only through each customer\'s own link: open the customer in Parties and tap "Send order link". This link shows the products only.'}
+          : value === 'personal'
+            ? 'Orders come only through each customer\'s own link: open the customer in Parties and tap "Send order link". This link shows the products only.'
+            : 'Anyone who has this link can order, even if they are not in Parties. Check new orders before you send goods.'}
       </TextBlock>
     </View>
   );

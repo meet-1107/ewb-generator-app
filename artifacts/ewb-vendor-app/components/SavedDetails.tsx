@@ -425,15 +425,21 @@ function ProductGroups({ all, shown, render }: { all: Product[]; shown: number; 
 }
 
 /** Each variant of a product with its own rate (and that rate with or without GST), opened from the list. */
+/** Stock or minimum from 1 lakh up: the minimum goes on its own line, so neither number is split. */
+const LONG_STOCK = 100_000;
+
 /** A stock, highlighted: green when there is enough, red when it is at or below its minimum or none is left. */
 function StockPill({ stock, minimum, unit, prefix }: { stock: number; minimum: number; unit: string; prefix: 'Stock' | 'Now' }) {
   const level = stockLevel(stock, minimum);
   const status = level === 'out' ? 'Out of stock' : level === 'low' ? 'Low stock' : '';
+  const first = `${prefix} ${formatQuantity(stock)} ${unit}`;
+  const rest = [minimum > 0 ? `min ${formatQuantity(minimum)}` : '', status].filter(Boolean).join(' · ');
+  const twoLines = minimum > 0 && (stock >= LONG_STOCK || minimum >= LONG_STOCK);
   return (
     <StatusPill
       tone={level === 'ok' ? 'green' : 'red'}
       icon={level === 'ok' ? 'check' : 'alert-triangle'}
-      label={[`${prefix} ${formatQuantity(stock)} ${unit}`, minimum > 0 ? `min ${formatQuantity(minimum)}` : '', status].filter(Boolean).join(' · ')}
+      label={rest ? `${first}${twoLines ? '\n' : ' · '}${rest}` : first}
     />
   );
 }
@@ -596,7 +602,8 @@ function ProductRow({ product, icon, scope, grouped, onPress, onStock }: { produ
   const group = [product.category, product.subCategory].filter(Boolean).join(' › ');
   const variants = product.variants?.length ? `${product.variants.length} variant${product.variants.length === 1 ? '' : 's'}` : '';
   const lowStock = !service && productLowStock(product);
-  const stock = service ? '' : `Stock ${formatQuantity(productStock(product))} ${product.unit}${lowStock ? ' · Low stock' : ''}`;
+  // A product with variants shows no total: each variant has its own stock (open the product to see it).
+  const stock = service ? '' : product.variants?.length ? (lowStock ? 'Low stock' : '') : `Stock ${formatQuantity(productStock(product))} ${product.unit}${lowStock ? ' · Low stock' : ''}`;
   return (
     <ListRow
       icon={icon}
@@ -604,9 +611,11 @@ function ProductRow({ product, icon, scope, grouped, onPress, onStock }: { produ
       title={product.name}
       lines={[
         [product.itemCode, `${service ? 'SAC' : 'HSN'} ${product.hsn}`, `${product.taxRate}%`, rate].filter(Boolean).join(' · '),
-        // Under a category heading the row needs only its variants (and stock).
-        [grouped ? '' : group, variants, stock].filter(Boolean).join(' · '),
-      ]}
+        // Under a category heading the row needs only its variants (and stock). Stock from 1 lakh up gets its own line.
+        ...(!service && !product.variants?.length && productStock(product) >= LONG_STOCK
+          ? [[grouped ? '' : group, variants].filter(Boolean).join(' · '), stock]
+          : [[grouped ? '' : group, variants, stock].filter(Boolean).join(' · ')]),
+      ].filter(Boolean)}
       onPress={onPress}
       right={service || !onStock ? undefined : (
         <Pressable onPress={onStock} hitSlop={8} accessibilityRole="button" accessibilityLabel={`Adjust stock of ${product.name}`} testID={`product-stock-${product.id}`}

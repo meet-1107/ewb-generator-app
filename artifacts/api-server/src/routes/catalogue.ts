@@ -361,7 +361,8 @@ export type CatalogueOrder = {
   lines: OrderLine[];
   /** The saved party the order is from: matched by its mobile or GSTIN ("party"), or through its own link ("personal"). */
   partyId?: string;
-  via?: "party" | "personal";
+  /** "link": not a saved party, through a firm's link that takes orders from anyone. */
+  via?: "party" | "personal" | "link";
 };
 
 class OrderProblem extends Error {
@@ -431,9 +432,10 @@ publicCatalogueRouter.post("/c/:token/orders", rateLimit({ windowMs: 60 * 60_000
     throw error;
   }
 
-  // Who may order: through a party's own link, that party's mobile; through a firm's link, a saved party (or nobody).
+  // Who may order: through a party's own link, that party's mobile; through a firm's link, a saved party,
+  // anyone (the firm chose "anyone"; a saved party is still recognised) or nobody (personal links only).
   const seller = firmOf(open.workspace, open.link.firmGstin)?.name || "This seller";
-  let from: { partyId: string; via: "party" | "personal" };
+  let from: { partyId?: string; via: "party" | "personal" | "link" };
   if (open.personal && open.party) {
     const theirs = mobileOf(text(open.party["phone"], 20));
     if (theirs && theirs !== mobile) return res.status(403).json({ error: "not_your_link", message: `This order link is for ${text(open.party["name"], 120)}. Enter the mobile number ${seller} has for you.` });
@@ -442,8 +444,9 @@ publicCatalogueRouter.post("/c/:token/orders", rateLimit({ windowMs: 60 * 60_000
     return res.status(403).json({ error: "personal_only", message: `${seller} takes orders only through each customer's own order link. Ask them to send you yours.` });
   } else {
     const saved = partiesOf(open.workspace).find((party) => mobileOf(text(party["phone"], 20)) === mobile || (gstin !== "" && text(party["gstin"], 20).toUpperCase() === gstin));
-    if (!saved || typeof saved["id"] !== "string") return res.status(403).json({ error: "not_a_customer", message: `${seller} takes orders only from their saved customers. Enter the mobile number or GSTIN they have for you, or ask them for your own order link.` });
-    from = { partyId: saved["id"], via: "party" };
+    if (saved && typeof saved["id"] === "string") from = { partyId: saved["id"], via: "party" };
+    else if (open.link.orders === "anyone") from = { via: "link" };
+    else return res.status(403).json({ error: "not_a_customer", message: `${seller} takes orders only from their saved customers. Enter the mobile number or GSTIN they have for you, or ask them for your own order link.` });
   }
 
   if (!(await countToday(token, "orders", ORDERS_PER_DAY))) return res.status(429).json({ error: "too_many_orders", message: "This seller is not taking more orders through the link today. Please call them." });
@@ -467,7 +470,7 @@ publicCatalogueRouter.post("/c/:token/orders", rateLimit({ windowMs: 60 * 60_000
       customer: JSON.parse(JSON.stringify({ name: customer.name, mobile, gstin: optional(gstin), firmName: optional(customer.firmName), address: optional(customer.address), state: optional(customer.state), pincode: optional(customer.pincode) })),
       ...(note ? { note } : {}),
       lines: [...lines.values()],
-      partyId: from.partyId,
+      ...(from.partyId ? { partyId: from.partyId } : {}),
       via: from.via,
     };
     (workspace.sync["orders"] ??= {})[id] = { id, updatedAt: now, receivedAt: now, data: record };
@@ -514,7 +517,7 @@ const dropToken = (token: string) => withDoc<LinkDoc, null>(LINKS, token, () => 
  * when not sent); a firm's link stays the same.
  */
 catalogueRouter.post("/catalogue-link", rateLimit({ windowMs: 60 * 60_000, max: 60, by: "workspace" }), async (req, res) => {
-  const parsed = z.object({ rates: z.boolean(), firmGstin: z.string().trim().toUpperCase().max(15).default(""), orders: z.enum(["parties", "personal"]).optional() }).safeParse(req.body ?? {});
+  const parsed = z.object({ rates: z.boolean(), firmGstin: z.string().trim().toUpperCase().max(15).default(""), orders: z.enum(["parties", "personal", "anyone"]).optional() }).safeParse(req.body ?? {});
   if (!parsed.success) return res.status(400).json({ error: "bad_request", message: "The link settings could not be read." });
   const now = new Date().toISOString();
   const firm = parsed.data.firmGstin;

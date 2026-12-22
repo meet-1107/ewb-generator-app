@@ -23,7 +23,7 @@ const PRIVACY = [
   ['Your business data', 'Invoices and saved details are stored on your device and synced to your private workspace. Other users cannot read them.'],
   ['PDF imports', 'PDFs are processed in memory on our server to suggest values and are not stored.'],
   ['Government portals', 'We never ask for your GST or e-way bill portal password or OTP. Provider credentials stay on our servers.'],
-  ['Deletion & export', 'Export everything from Account › Export my data. Request deletion from Account; records the law requires us to keep are retained only for that period.'],
+  ['Deletion & export', 'Export everything from Account › Backup & security › Save backup file. Request deletion from Account; records the law requires us to keep are retained only for that period.'],
 ];
 
 export default function HelpScreen() {

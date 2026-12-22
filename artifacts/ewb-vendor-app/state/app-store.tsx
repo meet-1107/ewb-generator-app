@@ -29,6 +29,7 @@ import {
 import { api, ApiError, setApiIdentity, type Plan, type ServiceConfig, type Subscription, type SyncEnvelope, type WalletSummary } from '@/lib/api';
 import type { Entry } from '@/lib/ledger';
 import type { CatalogueOrder } from '@/lib/orders';
+import { restoreBackup as restoreInto, type BackupFile } from '@/lib/backup';
 import { useAuth } from '@/state/auth';
 
 /**
@@ -117,6 +118,8 @@ type StoreValue = Omit<Persisted, 'tombstones' | 'photoQueue'> & {
   syncNow: () => Promise<boolean>;
   clearLocalData: () => Promise<void>;
   exportData: () => string;
+  /** Restores a backup file into the account (lib/backup): resolves to how many records came back. */
+  restoreBackup: (file: BackupFile) => Promise<number>;
 };
 
 /**
@@ -655,8 +658,23 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   const exportData = useCallback(() => {
     const { tombstones: _t, gstCache: _g, photoQueue: _p, ...rest } = dataRef.current;
-    return JSON.stringify({ exportedAt: new Date().toISOString(), schema: 'ewb-vendor-export/1', ...rest }, null, 2);
+    return JSON.stringify({ exportedAt: new Date().toISOString(), schema: 'ewb-vendor-export/1', ...rest });
   }, []);
+
+  const restoreBackup = useCallback(async (file: BackupFile) => {
+    if (!workspaceId) throw new Error('Sign in to restore a backup.');
+    // The account's latest first, so an older copy in the file never replaces a newer one only the server has.
+    if (!(await syncNow())) throw new Error('Could not reach your account. Connect to the internet and try again.');
+    const now = new Date().toISOString();
+    const before = dataRef.current;
+    const { restored } = restoreInto(before, file, now);
+    if (!restored) return 0;
+    update((state) => restoreInto(state, file, now).next);
+    // Once the screen has the restored data, send it to the account.
+    for (let wait = 0; wait < 40 && dataRef.current === before; wait += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    await syncNow();
+    return restored;
+  }, [workspaceId, syncNow, update]);
 
   const value = useMemo<StoreValue>(() => ({
     business: data.business,
@@ -707,7 +725,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     syncNow,
     clearLocalData,
     exportData,
-  }), [data, scope, hydratedScope, previewMode, storageError, workspaceId, online, syncState, config, subscription, wallet, saveBusiness, setActiveGstin, saveInvoice, removeInvoice, saveParty, removeParty, saveProduct, removeProduct, saveProductPhoto, saveTransporter, removeTransporter, saveEntry, removeEntry, saveOrder, removeOrder, upsertEwb, refreshEwbs, setGstCache, refreshServices, refreshSubscription, refreshWallet, setWalletBalance, syncNow, clearLocalData, exportData]);
+    restoreBackup,
+  }), [data, scope, hydratedScope, previewMode, storageError, workspaceId, online, syncState, config, subscription, wallet, saveBusiness, setActiveGstin, saveInvoice, removeInvoice, saveParty, removeParty, saveProduct, removeProduct, saveProductPhoto, saveTransporter, removeTransporter, saveEntry, removeEntry, saveOrder, removeOrder, upsertEwb, refreshEwbs, setGstCache, refreshServices, refreshSubscription, refreshWallet, setWalletBalance, syncNow, clearLocalData, exportData, restoreBackup]);
 
   const [holder] = useState(() => createHolder(value));
   // Screens drawn in this same pass read the new value; the others are told after it is on screen.
