@@ -200,8 +200,13 @@ export type EinvoiceLogins = { credentials: EwbCredential[]; available: boolean;
 export type SyncEnvelope = { id: string; updatedAt: string; deleted?: boolean; data?: unknown };
 
 /** A notification under the bell; a tap opens the wallet or the e-way bill (targetId). */
-/** The catalogue link customers order from (Catalogue → Share link); `rates`: the link shows rates. */
-export type CatalogueLink = { token: string; firmGstin: string; rates: boolean; createdAt: string; updatedAt: string; url: string };
+/**
+ * The catalogue link customers order from (Catalogue → Share link); `rates`: the link shows rates. `orders`: who may
+ * order through it: saved parties only (their mobile or GSTIN), or nobody ("personal": each party orders through
+ * its own link, sent from Parties). Absent from servers before it: anyone.
+ */
+export type CatalogueOrders = 'parties' | 'personal';
+export type CatalogueLink = { token: string; firmGstin: string; rates: boolean; createdAt: string; updatedAt: string; url: string; orders?: CatalogueOrders };
 
 export type Notice = { id: string; at: string; kind: 'credits' | 'payment' | 'ewb' | 'support' | 'reminder' | 'order'; title: string; body: string; route: import('./push-types').NoticeRoute; targetId?: string; read: boolean };
 export type NoticeList = { notices: Notice[]; unread: number };
@@ -216,8 +221,10 @@ export const api = {
   sendSupportMessage: (text: string, topic?: SupportTopic) => request<SupportChat>('/support/messages', { body: { text, ...(topic ? { topic } : {}) }, timeoutMs: 20_000 }),
   /** The order link of one firm (each GSTIN has its own); null when that firm has none. */
   catalogueLink: (firmGstin: string) => request<{ link: CatalogueLink | null }>(`/catalogue-link?gstin=${encodeURIComponent(firmGstin)}`, { timeoutMs: 15_000 }),
-  /** Makes a firm's link, or changes whether it shows rates (same address). */
-  saveCatalogueLink: (firmGstin: string, rates: boolean) => request<{ link: CatalogueLink }>('/catalogue-link', { body: { firmGstin, rates }, timeoutMs: 15_000 }),
+  /** Makes a firm's link, or changes whether it shows rates and who may order (same address). */
+  saveCatalogueLink: (firmGstin: string, rates: boolean, orders?: CatalogueOrders) => request<{ link: CatalogueLink }>('/catalogue-link', { body: { firmGstin, rates, ...(orders ? { orders } : {}) }, timeoutMs: 15_000 }),
+  /** A saved party's own order link for a firm (the same each time): only the party's mobile can order through it. */
+  personalLink: (firmGstin: string, partyId: string) => request<{ url: string; party: string }>('/catalogue-link/personal', { body: { firmGstin, partyId }, timeoutMs: 15_000 }),
   /** Stops a firm's link: it no longer opens, and a new one gets a new address. Orders already sent stay. */
   stopCatalogueLink: (firmGstin: string) => request<{ ok: true }>(`/catalogue-link?gstin=${encodeURIComponent(firmGstin)}`, { method: 'DELETE', timeoutMs: 15_000 }),
   notifications: () => request<NoticeList>('/notifications', { timeoutMs: 15_000 }),

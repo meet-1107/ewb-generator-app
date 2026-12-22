@@ -7,7 +7,7 @@ import { useColors } from '@/hooks/useColors';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
 import { useAuth } from '@/state/auth';
 import { useFinancialYear } from '@/state/financial-year';
-import { businessAccent, defaultBank, formatRupees, INVOICE_COLORS, layoutOf, productsOfFirm, templates } from '@/lib/domain';
+import { businessAccent, defaultBank, formatDate, formatRupees, INVOICE_COLORS, layoutOf, productsOfFirm, templates } from '@/lib/domain';
 import { accountBook, accountLabel, CASH, inPeriod, partySummaries, periodRange, scopedEntries } from '@/lib/ledger';
 import { Button, Card, Divider, Heading, ListRow, Notice, Page, SectionTitle, Sheet, StatusPill, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
@@ -144,12 +144,6 @@ export default function AccountScreen() {
     if (next) await setLanguage(next.id);
   };
 
-  /** The tutorial link comes from the server, so it can change without an app update. */
-  const openTutorial = async () => {
-    const url = store.config?.tutorialVideoUrl;
-    if (!url) return dialog.toast(store.online === false ? 'Connect to the internet to watch the tutorial.' : 'The video tutorial is coming soon.', 'default');
-    await Linking.openURL(url).catch(() => dialog.toast('Could not open the video.', 'danger'));
-  };
 
   const exportData = async () => {
     const json = store.exportData();
@@ -305,7 +299,7 @@ export default function AccountScreen() {
         <Divider inset={64} />
         <ListRow icon="monitor" title="Use E-Way Easy on your computer" detail="Open ewayeasy.in/app in any browser. Same login, everything synced." onPress={() => void Linking.openURL('https://ewayeasy.in/app').catch(() => dialog.toast('Could not open the web app', 'danger'))} testID="web-app" />
         <Divider inset={64} />
-        <ListRow icon="play-circle" title="Video tutorial" detail="How to create your e-way bill API username and password on the e-way bill portal" onPress={() => void openTutorial()} testID="video-tutorial" />
+        <ListRow icon="shield" title="Backup & security" detail={store.lastSyncAt ? `Last backup ${formatDate(store.lastSyncAt, true)}` : 'Your data, backups and login'} onPress={() => router.push('/backup')} testID="backup-security" />
         <Divider inset={64} />
         <ListRow icon="help-circle" title="Help & support" detail="Guides, FAQs and contact" onPress={() => router.push('/help')} />
         <Divider inset={64} />

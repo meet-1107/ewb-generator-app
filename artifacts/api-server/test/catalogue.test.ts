@@ -72,6 +72,11 @@ before(async () => {
         { id: "p3", updatedAt: at, data: { id: "p3", name: "Hidden item", hsn: "3917", unit: "NOS", taxRate: 18, unitPricePaise: 500, updatedAt: at, hideInCatalogue: true } },
       ],
       photos: [{ id: "p1", updatedAt: at, data: { uri: PHOTO } }],
+      // Only saved parties can order through a firm's link: one known by its GSTIN, one by its mobile.
+      parties: [
+        { id: "pt1", updatedAt: at, data: { id: "pt1", name: "Buyer Traders", gstin: gstin(1), address: "", state: "Gujarat", pincode: "", phone: "", updatedAt: at } },
+        { id: "pt2", updatedAt: at, data: { id: "pt2", name: "Asha Stores", gstin: "", address: "Main Road, Gondal", state: "Gujarat", pincode: "360311", phone: "98765 01234", updatedAt: at } },
+      ],
     },
   });
   assert.equal(response.status, 200);
@@ -142,6 +147,7 @@ describe("catalogue link", () => {
     const order = record.data;
     assert.equal(order.status, "new");
     assert.equal(order.customer.mobile, "9988776655");
+    assert.deepEqual([order.partyId, order.via], ["pt1", "party"], "matched to the saved party by its GSTIN");
     assert.equal(order.note, "Deliver on Monday");
     assert.equal(order.lines.length, 3, "the same item and pack twice is one line");
     const boxes = order.lines.find((line: { variantId?: string; pack?: string }) => line.variantId === "v1");

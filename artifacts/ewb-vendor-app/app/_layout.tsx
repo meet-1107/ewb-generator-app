@@ -108,6 +108,7 @@ function RootLayoutNav() {
         <Stack.Screen name="subscription" />
         <Stack.Screen name="saved/[kind]" />
         <Stack.Screen name="help" />
+        <Stack.Screen name="backup" />
         <Stack.Screen name="notifications" />
         <Stack.Screen name="support" />
       </Stack>

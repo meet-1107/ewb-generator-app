@@ -311,6 +311,8 @@ export type Workspace = {
    * that firm's catalogue and can order from it.
    */
   catalogueLinks?: CatalogueLink[];
+  /** Each customer's own order link (a saved party's), one for each firm: see PersonalLink. */
+  personalLinks?: PersonalLink[];
   /** The one link of accounts from before links per firm: still opens, and moves into `catalogueLinks` on a change. */
   catalogueLink?: CatalogueLink;
   /** Orders received through catalogue links so far: the next order is numbered one more. */
@@ -321,7 +323,17 @@ export type Workspace = {
  * A shared catalogue: `token` is the link's secret part (catalogue_links/<token> points back here).
  * `firmGstin`: whose catalogue it is (the seller); `rates`: whether the customer sees rates.
  */
-export type CatalogueLink = { token: string; firmGstin: string; rates: boolean; createdAt: string; updatedAt: string };
+export type CatalogueLink = { token: string; firmGstin: string; rates: boolean; createdAt: string; updatedAt: string; orders?: CatalogueOrders };
+/**
+ * Who may order through a firm's link: "parties" (absent too), only customers saved in the app's Parties, matched
+ * by mobile or GSTIN; "personal", nobody through this link (it shows the catalogue), only through their own link.
+ */
+export type CatalogueOrders = "parties" | "personal";
+/**
+ * A saved party's own order link (catalogue_links/<token> points back here with the party): it shows the firm's
+ * catalogue as its link does, and only the party's mobile can order through it. It opens while the firm has a link.
+ */
+export type PersonalLink = { token: string; firmGstin: string; partyId: string; createdAt: string };
 
 /** A notification shown under the bell and sent to the user's phones. `route` says where a tap opens. */
 export type Notice = {

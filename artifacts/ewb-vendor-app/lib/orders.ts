@@ -58,6 +58,9 @@ export type CatalogueOrder = {
   customer: { name: string; mobile: string; gstin?: string; firmName?: string; address?: string; state?: string; pincode?: string };
   note?: string;
   lines: OrderLine[];
+  /** The saved party it came from: matched by its mobile or GSTIN ("party"), or through its own link ("personal"). */
+  partyId?: string;
+  via?: 'party' | 'personal';
   /** When the items were last changed in the app (a quantity changed or an item removed). */
   editedAt?: string;
   /** The document made from it (Convert), and what it was. */

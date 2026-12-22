@@ -5,7 +5,7 @@ import { GstinApiError, gstinApiConfigured } from "../lib/gstinapi";
 import { isKnownGstin, verifyGstin } from "../lib/gstin-registry";
 import { addNotice, pushNotices } from "../lib/notify";
 import { rateLimit } from "../lib/rate-limit";
-import { peekWorkspace, readDoc, withDoc, withWorkspace, type CatalogueLink, type PeekSpec, type Workspace } from "../lib/store";
+import { peekWorkspace, readDoc, withDoc, withWorkspace, type CatalogueLink, type PeekSpec, type PersonalLink, type Workspace } from "../lib/store";
 import { gstinProblem } from "../lib/validation";
 import { creditCosts, FREE_GST_LOOKUPS, holdCredits, refundCredits, settleCredits } from "../lib/wallet";
 
@@ -17,6 +17,11 @@ import { creditCosts, FREE_GST_LOOKUPS, holdCredits, refundCredits, settleCredit
  *
  * The token is the only key. catalogue_links/<token> names the account; one of the account's own links (one
  * for each firm) must still have the same token, so stopping a link (which removes it) closes it at once.
+ *
+ * Who may order: through a firm's link, only customers saved in the app's Parties (their mobile or GSTIN must
+ * match one), or nobody when the firm takes orders only through personal links (the link then shows the
+ * catalogue). A personal link is one saved party's own link: it shows the firm's catalogue, fills in the party's
+ * details, and only the party's mobile can order through it. Stopping a firm's link stops its personal links too.
  */
 
 const LINKS = "catalogue_links";
@@ -33,13 +38,16 @@ const LOOKUPS_PER_DAY = limit("CATALOGUE_GSTIN_LOOKUPS_PER_DAY", 20);
 const ORDERS_PER_DAY = limit("CATALOGUE_ORDERS_PER_DAY", 200);
 
 type DayCount = { day: string; count: number };
-type LinkDoc = { token: string; workspaceId: string; createdAt: string; lookups?: DayCount; orders?: DayCount };
+/** `partyId`, `firmGstin`: a party's own link (a PersonalLink of the account), not a firm's link. */
+type LinkDoc = { token: string; workspaceId: string; createdAt: string; lookups?: DayCount; orders?: DayCount; partyId?: string; firmGstin?: string };
 
 /** Today in India, "2026-12-21": the day the daily limits count. */
 const indiaDay = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 const newToken = () => [...randomBytes(12)].map((byte) => ALPHABET[byte % ALPHABET.length]).join("");
 /** Firms one account may have links for. */
 const MAX_LINKS = 25;
+/** Personal links one account may have (each a saved party's, for one firm). */
+const MAX_PERSONAL_LINKS = 2000;
 
 const sameFirm = (a: string, b: string) => a.trim().toUpperCase() === b.trim().toUpperCase();
 /**
@@ -60,7 +68,7 @@ function settledLinks(workspace: Workspace) {
 }
 /** The GSTIN asked for in ?gstin=; undefined when not given (apps from before links per firm). */
 const askedGstin = (req: Request) => (typeof req.query["gstin"] === "string" ? req.query["gstin"].trim().toUpperCase() : undefined);
-const linkView = (link: CatalogueLink | undefined) => (link ? { ...link, url: `${URL_BASE}${link.token}` } : null);
+const linkView = (link: CatalogueLink | undefined) => (link ? { ...link, orders: link.orders ?? "parties", url: `${URL_BASE}${link.token}` } : null);
 const round3 = (value: number) => Math.round(value * 1000) / 1000;
 
 /* ---------- The account's products, as the customer may see them ---------- */
@@ -145,15 +153,43 @@ function firmOf(workspace: Workspace, gstin: string) {
   };
 }
 
-/** The link's account, if the link is still open. */
+/* ---------- Saved parties: who may order ---------- */
+
+/** A party saved in the app (synced "parties"), if it is still there. */
+function partyOf(workspace: Workspace | null, id: string) {
+  const record = workspace?.sync["parties"]?.[id];
+  return record && !record.deleted && record.data && typeof record.data === "object" ? (record.data as Loose) : null;
+}
+function partiesOf(workspace: Workspace) {
+  return Object.values(workspace.sync["parties"] ?? {}).filter((record) => !record.deleted && record.data && typeof record.data === "object").map((record) => record.data as Loose);
+}
+/** What a party's own link shows of the party, to fill in the order: never its phone (the customer types it to order). */
+function partyView(party: Loose) {
+  const view: Record<string, string> = { name: text(party["name"], 120) };
+  for (const key of ["gstin", "address", "state", "pincode"]) {
+    const value = text(party[key], key === "address" ? 300 : 60);
+    if (value) view[key] = value;
+  }
+  return view;
+}
+/** The firm's link a token opens: its own, or, for a party's own link, its firm's link. Null when it is gone. */
+function linkOfToken(workspace: Workspace, token: string): { link: CatalogueLink; personal: PersonalLink | null } | null {
+  const personal = (workspace.personalLinks ?? []).find((item) => item.token === token) ?? null;
+  const link = personal ? linksOf(workspace).find((item) => sameFirm(item.firmGstin, personal.firmGstin)) : linksOf(workspace).find((item) => item.token === token);
+  return link ? { link, personal } : null;
+}
+
+/** The link's account, if the link is still open. A party's own link also needs the party still saved. */
 async function openLink(token: string, spec: PeekSpec) {
   if (!TOKEN.test(token)) return null;
   const doc = await readDoc<LinkDoc>(LINKS, token);
   if (!doc) return null;
-  const workspace = await peekWorkspace(doc.workspaceId, spec);
-  const link = linksOf(workspace).find((item) => item.token === token);
-  if (!workspace || !link) return null;
-  return { doc, workspace, link };
+  const workspace = await peekWorkspace(doc.workspaceId, doc.partyId ? { ...spec, syncKeys: [...(spec.syncKeys ?? []), `parties/${doc.partyId}`] } : spec);
+  const found = workspace ? linkOfToken(workspace, token) : null;
+  if (!workspace || !found) return null;
+  const party = found.personal ? partyOf(workspace, found.personal.partyId) : null;
+  if (found.personal && !party) return null;
+  return { doc, workspace, link: found.link, personal: found.personal, party };
 }
 
 const closed = (res: Response) => res.status(404).json({ error: "link_closed", message: "This catalogue link is no longer open. Ask the seller for a new link." });
@@ -178,7 +214,14 @@ publicCatalogueRouter.get("/c/:token", rateLimit({ windowMs: 60_000, max: 60 }),
   if (!open) return closed(res);
   const firm = firmOf(open.workspace, open.link.firmGstin);
   if (!firm?.name) return closed(res);
-  return res.json({ firm, rates: open.link.rates, products: productsOf(open.workspace, open.link.firmGstin).map((product) => publicProduct(product, open.link.rates)) });
+  // `orders`: who may order here; a party's own link also fills in the party's details.
+  return res.json({
+    firm,
+    rates: open.link.rates,
+    orders: open.party ? "personal" : open.link.orders ?? "parties",
+    ...(open.party ? { party: partyView(open.party) } : {}),
+    products: productsOf(open.workspace, open.link.firmGstin).map((product) => publicProduct(product, open.link.rates)),
+  });
 });
 
 /** A product's photo. The page asks with ?v=<when the photo changed>, so a changed photo has a new address. */
@@ -316,6 +359,9 @@ export type CatalogueOrder = {
   customer: { name: string; mobile: string; gstin?: string; firmName?: string; address?: string; state?: string; pincode?: string };
   note?: string;
   lines: OrderLine[];
+  /** The saved party the order is from: matched by its mobile or GSTIN ("party"), or through its own link ("personal"). */
+  partyId?: string;
+  via?: "party" | "personal";
 };
 
 class OrderProblem extends Error {
@@ -346,7 +392,7 @@ publicCatalogueRouter.post("/c/:token/orders", rateLimit({ windowMs: 60 * 60_000
   if (gstin && gstinProblem(gstin)) return res.status(400).json({ error: "invalid_gstin", message: gstinProblem(gstin) });
   if (!/^\d{6}$/.test(customer.pincode)) return res.status(400).json({ error: "bad_pincode", message: "Enter your 6-digit PIN code." });
 
-  const open = await openLink(token, { syncNames: ["products", "business"] });
+  const open = await openLink(token, { syncNames: ["products", "business", "parties"] });
   if (!open) return closed(res);
   const products = new Map(productsOf(open.workspace, open.link.firmGstin).map((product) => [product["id"] as string, product]));
 
@@ -384,13 +430,29 @@ publicCatalogueRouter.post("/c/:token/orders", rateLimit({ windowMs: 60 * 60_000
     if (error instanceof OrderProblem) return res.status(error.status).json({ error: error.code, message: error.message });
     throw error;
   }
+
+  // Who may order: through a party's own link, that party's mobile; through a firm's link, a saved party (or nobody).
+  const seller = firmOf(open.workspace, open.link.firmGstin)?.name || "This seller";
+  let from: { partyId: string; via: "party" | "personal" };
+  if (open.personal && open.party) {
+    const theirs = mobileOf(text(open.party["phone"], 20));
+    if (theirs && theirs !== mobile) return res.status(403).json({ error: "not_your_link", message: `This order link is for ${text(open.party["name"], 120)}. Enter the mobile number ${seller} has for you.` });
+    from = { partyId: open.personal.partyId, via: "personal" };
+  } else if (open.link.orders === "personal") {
+    return res.status(403).json({ error: "personal_only", message: `${seller} takes orders only through each customer's own order link. Ask them to send you yours.` });
+  } else {
+    const saved = partiesOf(open.workspace).find((party) => mobileOf(text(party["phone"], 20)) === mobile || (gstin !== "" && text(party["gstin"], 20).toUpperCase() === gstin));
+    if (!saved || typeof saved["id"] !== "string") return res.status(403).json({ error: "not_a_customer", message: `${seller} takes orders only from their saved customers. Enter the mobile number or GSTIN they have for you, or ask them for your own order link.` });
+    from = { partyId: saved["id"], via: "party" };
+  }
+
   if (!(await countToday(token, "orders", ORDERS_PER_DAY))) return res.status(429).json({ error: "too_many_orders", message: "This seller is not taking more orders through the link today. Please call them." });
 
   const now = new Date().toISOString();
   const id = `o${randomUUID().replace(/-/g, "").slice(0, 20)}`;
   const optional = (value?: string) => value || undefined;
   const order = await withWorkspace(open.doc.workspaceId, (workspace): CatalogueOrder => {
-    const link = linksOf(workspace).find((item) => item.token === token);
+    const link = linkOfToken(workspace, token)?.link;
     if (!link) throw new OrderProblem(404, "link_closed", "This catalogue link is no longer open. Ask the seller for a new link.");
     const numbered = (workspace.orderCount ?? 0) + 1;
     workspace.orderCount = numbered;
@@ -405,6 +467,8 @@ publicCatalogueRouter.post("/c/:token/orders", rateLimit({ windowMs: 60 * 60_000
       customer: JSON.parse(JSON.stringify({ name: customer.name, mobile, gstin: optional(gstin), firmName: optional(customer.firmName), address: optional(customer.address), state: optional(customer.state), pincode: optional(customer.pincode) })),
       ...(note ? { note } : {}),
       lines: [...lines.values()],
+      partyId: from.partyId,
+      via: from.via,
     };
     (workspace.sync["orders"] ??= {})[id] = { id, updatedAt: now, receivedAt: now, data: record };
     const items = record.lines.length;
@@ -433,9 +497,24 @@ catalogueRouter.get("/catalogue-link", async (req, res) => {
   return res.json({ link: linkView(link), links: links.map(linkView) });
 });
 
-/** Opens the link of a firm (`firmGstin`), or changes whether it shows rates; a firm's link stays the same. */
+/** A new token, recorded as this account's (one already taken, however unlikely, is not reused); null when none was had. */
+async function claimToken(workspaceId: string, extra: Pick<LinkDoc, "partyId" | "firmGstin"> | null = null) {
+  const now = new Date().toISOString();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const fresh = newToken();
+    const mine = await withDoc<LinkDoc, boolean>(LINKS, fresh, (existing) => (existing ? { next: existing, result: false } : { next: { token: fresh, workspaceId, createdAt: now, ...extra }, result: true }));
+    if (mine) return fresh;
+  }
+  return null;
+}
+const dropToken = (token: string) => withDoc<LinkDoc, null>(LINKS, token, () => ({ next: null, result: null }));
+
+/**
+ * Opens the link of a firm (`firmGstin`), or changes whether it shows rates and who may order (`orders`, kept
+ * when not sent); a firm's link stays the same.
+ */
 catalogueRouter.post("/catalogue-link", rateLimit({ windowMs: 60 * 60_000, max: 60, by: "workspace" }), async (req, res) => {
-  const parsed = z.object({ rates: z.boolean(), firmGstin: z.string().trim().toUpperCase().max(15).default("") }).safeParse(req.body ?? {});
+  const parsed = z.object({ rates: z.boolean(), firmGstin: z.string().trim().toUpperCase().max(15).default(""), orders: z.enum(["parties", "personal"]).optional() }).safeParse(req.body ?? {});
   if (!parsed.success) return res.status(400).json({ error: "bad_request", message: "The link settings could not be read." });
   const now = new Date().toISOString();
   const firm = parsed.data.firmGstin;
@@ -443,35 +522,83 @@ catalogueRouter.post("/catalogue-link", rateLimit({ windowMs: 60 * 60_000, max: 
   let token = existing.find((item) => sameFirm(item.firmGstin, firm))?.token;
   if (!token && existing.length >= MAX_LINKS) return res.status(400).json({ error: "too_many_links", message: `One account can have links for ${MAX_LINKS} firms. Stop a link you no longer use.` });
   if (!token) {
-    // A new token, recorded as this account's (a token already taken, however unlikely, is not reused).
-    for (let attempt = 0; attempt < 3 && !token; attempt++) {
-      const fresh = newToken();
-      const mine = await withDoc<LinkDoc, boolean>(LINKS, fresh, (existing) => (existing ? { next: existing, result: false } : { next: { token: fresh, workspaceId: req.workspaceId, createdAt: now }, result: true }));
-      if (mine) token = fresh;
-    }
+    token = (await claimToken(req.workspaceId)) ?? undefined;
     if (!token) return res.status(503).json({ error: "try_again", message: "Could not make the link. Try again." });
   }
   const link = await withWorkspace(req.workspaceId, (workspace) => {
     const links = settledLinks(workspace);
     const before = links.find((item) => sameFirm(item.firmGstin, firm));
     // Two phones opening this firm's link at once: the first one's token stays.
-    const next: CatalogueLink = { token: before?.token ?? token!, firmGstin: firm, rates: parsed.data.rates, createdAt: before?.createdAt ?? now, updatedAt: now };
+    const orders = parsed.data.orders ?? before?.orders;
+    const next: CatalogueLink = { token: before?.token ?? token!, firmGstin: firm, rates: parsed.data.rates, createdAt: before?.createdAt ?? now, updatedAt: now, ...(orders ? { orders } : {}) };
     workspace.catalogueLinks = [...links.filter((item) => item !== before), next];
     return next;
   });
   return res.json({ link: linkView(link) });
 });
 
-/** Stops the link of the firm in ?gstin=: whoever has it sees that it is closed. Opening it again makes a new one. */
+/**
+ * A saved party's own order link for a firm (`firmGstin`, `partyId`): the same link each time it is asked for.
+ * The party needs a mobile number, as only that number can order through it. A firm without a link yet gets one
+ * (rates shown, saved parties only), since a personal link shows its firm's link's catalogue.
+ */
+catalogueRouter.post("/catalogue-link/personal", rateLimit({ windowMs: 60 * 60_000, max: 120, by: "workspace" }), async (req, res) => {
+  const parsed = z.object({ firmGstin: z.string().trim().toUpperCase().max(15).default(""), partyId: z.string().trim().min(1).max(100) }).safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: "bad_request", message: "The link could not be made. Try again." });
+  const { firmGstin: firm, partyId } = parsed.data;
+  const peeked = await peekWorkspace(req.workspaceId, { syncKeys: [`parties/${partyId}`] });
+  const party = partyOf(peeked, partyId);
+  if (!party) return res.status(404).json({ error: "no_party", message: "This party is not saved on your account yet. Check the internet and try again." });
+  if (!mobileOf(text(party["phone"], 20))) return res.status(400).json({ error: "no_mobile", message: "Add this party's 10-digit mobile number first: only that number can order with the link." });
+  const reply = (token: string) => res.json({ url: `${URL_BASE}${token}`, party: text(party["name"], 120) });
+
+  const links = linksOf(peeked);
+  const hasFirmLink = links.some((item) => sameFirm(item.firmGstin, firm));
+  const existing = (peeked?.personalLinks ?? []).find((item) => item.partyId === partyId && sameFirm(item.firmGstin, firm));
+  if (existing && hasFirmLink) return reply(existing.token);
+  if (!existing && (peeked?.personalLinks?.length ?? 0) >= MAX_PERSONAL_LINKS) return res.status(400).json({ error: "too_many_links", message: `One account can have ${MAX_PERSONAL_LINKS} personal links.` });
+  if (!hasFirmLink && links.length >= MAX_LINKS) return res.status(400).json({ error: "too_many_links", message: `One account can have links for ${MAX_LINKS} firms. Stop a link you no longer use.` });
+  const firmToken = hasFirmLink ? null : await claimToken(req.workspaceId);
+  const ownToken = existing ? null : await claimToken(req.workspaceId, { partyId, firmGstin: firm });
+  if ((!hasFirmLink && !firmToken) || (!existing && !ownToken)) {
+    await Promise.all([firmToken, ownToken].filter((token): token is string => Boolean(token)).map(dropToken));
+    return res.status(503).json({ error: "try_again", message: "Could not make the link. Try again." });
+  }
+  const now = new Date().toISOString();
+  // Two phones asking at once: the first one's links stay, and the tokens not used are dropped.
+  const made = await withWorkspace(req.workspaceId, (workspace) => {
+    const all = settledLinks(workspace);
+    let firmUsed = false;
+    if (firmToken && !all.some((item) => sameFirm(item.firmGstin, firm))) {
+      workspace.catalogueLinks = [...all, { token: firmToken, firmGstin: firm, rates: true, createdAt: now, updatedAt: now }];
+      firmUsed = true;
+    }
+    const personal = (workspace.personalLinks ??= []);
+    const before = personal.find((item) => item.partyId === partyId && sameFirm(item.firmGstin, firm));
+    if (!before) personal.push({ token: ownToken!, firmGstin: firm, partyId, createdAt: now });
+    return { token: before?.token ?? ownToken!, firmUsed };
+  });
+  const unused = [made.firmUsed ? null : firmToken, made.token === ownToken ? null : ownToken].filter((token): token is string => Boolean(token));
+  await Promise.all(unused.map(dropToken));
+  return reply(made.token);
+});
+
+/**
+ * Stops the link of the firm in ?gstin=: whoever has it sees that it is closed, and the firm's personal links close
+ * too. Opening it again makes a new one.
+ */
 catalogueRouter.delete("/catalogue-link", async (req, res) => {
   const gstin = askedGstin(req);
-  const token = await withWorkspace(req.workspaceId, (workspace) => {
+  const tokens = await withWorkspace(req.workspaceId, (workspace) => {
     const links = settledLinks(workspace);
     // Without a GSTIN (apps before links per firm): the only link there is.
     const gone = gstin === undefined ? (links.length === 1 ? links[0] : undefined) : links.find((item) => sameFirm(item.firmGstin, gstin));
-    if (gone) workspace.catalogueLinks = links.filter((item) => item !== gone);
-    return gone?.token;
+    if (!gone) return [];
+    workspace.catalogueLinks = links.filter((item) => item !== gone);
+    const personal = (workspace.personalLinks ?? []).filter((item) => sameFirm(item.firmGstin, gone.firmGstin));
+    if (personal.length) workspace.personalLinks = workspace.personalLinks!.filter((item) => !personal.includes(item));
+    return [gone.token, ...personal.map((item) => item.token)];
   });
-  if (token) await withDoc<LinkDoc, null>(LINKS, token, () => ({ next: null, result: null }));
+  await Promise.all(tokens.map(dropToken));
   return res.json({ link: null });
 });

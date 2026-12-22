@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Linking, Pressable, Share, StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { Feather } from '@expo/vector-icons';
@@ -12,6 +12,7 @@ import { useTransporterLookup } from '@/hooks/useTransporterLookup';
 import { nearEnd, useLoadMore } from '@/hooks/useLoadMore';
 import { baseStock, liveStock, stockKey, businessNameOf, byGroup, firmFor, firmOrMain, productsOfFirm, formatInr, formatQuantity, groupKey, isServiceProduct, packingText, stockLevel, productLowStock, productStock, stockOf, rateWithoutTax, rateWithTax, partyRoles, partyGstinLine, partyOwnerName, GST_RATES, gstinProblem, STATES, stateForGstin, transporterIdProblem, UNIT_OPTIONS, toUqc, VEHICLE_PATTERN, type Party, type Product, type Transporter } from '@/lib/domain';
 import { usePhoto } from '@/lib/product-photos';
+import { api } from '@/lib/api';
 import { useAppStore } from '@/state/app-store';
 import { useStockMoves } from '@/state/stock';
 import { AccountButton } from '@/components/Brand';
@@ -38,6 +39,12 @@ const TABS: Partial<Record<Kind, { label: string; singular: string; empty: strin
 };
 
 type Draft = Record<string, unknown>;
+/** "98765 43210", "+91 98765 43210", "098765 43210" → "9876543210"; '' when it is not an Indian mobile. */
+const mobileOf = (value: unknown) => {
+  const digits = String(value ?? '').replace(/\D/g, '');
+  const ten = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits.length === 11 && digits.startsWith('0') ? digits.slice(1) : digits;
+  return /^[6-9]\d{9}$/.test(ten) ? ten : '';
+};
 
 /** Saved parties, products or transporters. `tab`: shown as a bottom tab (no back button, room for the tab bar). */
 export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: boolean }) {
@@ -160,6 +167,33 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
     else await store.saveTransporter(clean as unknown as Transporter);
     dialog.toast(`${draftWord[0]!.toUpperCase()}${draftWord.slice(1)} saved`, 'success');
     setDraft(null);
+  };
+
+  /**
+   * A customer's own order link, sent on WhatsApp to their mobile: only that number can order through it (the
+   * catalogue of the firm chosen now). The party as saved is used, so changes are saved first.
+   */
+  const [sendingLink, setSendingLink] = useState(false);
+  const sendOrderLink = async () => {
+    const saved = draft?.id ? store.parties.find((item) => item.id === draft.id) : undefined;
+    if (!saved || !firmGstin) return;
+    const mobile = mobileOf(saved.phone);
+    if (String(draft?.phone ?? '') !== String(saved.phone ?? '') || String(draft?.name ?? '') !== String(saved.name ?? '')) {
+      return dialog.alert({ title: 'Save your changes first', message: 'Save this party, then send the order link.', tone: 'warning' });
+    }
+    if (!mobile) return dialog.alert({ title: 'Add a mobile number first', message: 'Only this mobile number can order with the link. Type it in Phone, save, then send the link.', tone: 'warning' });
+    setSendingLink(true);
+    try {
+      await store.syncNow();
+      const { url } = await api.personalLink(firmGstin, saved.id);
+      const message = `${firmName || 'Our'} products: see them and send your order here. This link is only for ${saved.name}.\n${url}`;
+      const opened = await Linking.openURL(`https://wa.me/91${mobile}?text=${encodeURIComponent(message)}`).then(() => true, () => false);
+      if (!opened) await Share.share({ message }).catch(() => undefined);
+    } catch (error) {
+      dialog.toast(error instanceof Error ? error.message : 'Could not make the link. Try again.', 'danger');
+    } finally {
+      setSendingLink(false);
+    }
   };
 
   const remove = async () => {
@@ -302,6 +336,12 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
                 <View style={{ flex: 1 }}><Field label="PIN code" {...field('pincode')} keyboardType="number-pad" maxLength={6} /></View>
               </View>
               <Field label="Phone" {...field('phone')} keyboardType="phone-pad" />
+              {draft.id && draftWord !== 'supplier' ? (
+                <View style={{ gap: 6 }}>
+                  <Button title="Send order link on WhatsApp" icon="link" variant="outline" onPress={() => void sendOrderLink()} loading={sendingLink} disabled={sendingLink} testID="party-order-link" />
+                  <TextBlock size={11} color={colors.mutedForeground}>{`This customer's own order link for ${firmName || 'your catalogue'}. Only the mobile number above can order with it.`}</TextBlock>
+                </View>
+              ) : null}
             </> : null}
             {kind === 'products' ? <>
               <View style={{ flexDirection: 'row', gap: 10 }}>

@@ -2,14 +2,14 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Share, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Button, Card, Checkbox, Chip, ChipRow, EmptyState, Notice, ScreenHeader, Sheet, TextBlock } from '@/components/AppUI';
+import { Button, Card, Checkbox, Chip, ChipRow, EmptyState, Notice, ScreenHeader, Segmented, Sheet, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { HtmlPreview } from '@/components/HtmlPreview';
 import { useColors } from '@/hooks/useColors';
 import { businessAccent, businessForGstin, byGroup, logoFor, productsOfFirm, formatDate, groupKey, isServiceProduct, today, type Product } from '@/lib/domain';
 import { catalogueHtml, previewHtml, shareHtmlAsPdf } from '@/lib/documents';
 import { readPhoto } from '@/lib/product-photos';
-import { api, type CatalogueLink } from '@/lib/api';
+import { api, type CatalogueLink, type CatalogueOrders } from '@/lib/api';
 import { useAppStore } from '@/state/app-store';
 
 const PAPER_GREY = '#dfe3dc';
@@ -40,6 +40,7 @@ export default function CatalogueScreen() {
   const [linkState, setLinkState] = useState<{ gstin: string; link: CatalogueLink | null }>();
   const [linkBusy, setLinkBusy] = useState(false);
   const [linkRates, setLinkRates] = useState(true);
+  const [linkOrders, setLinkOrders] = useState<CatalogueOrders>('parties');
 
   // The catalogue of the firm chosen now: its own products.
   const firmProducts = useMemo(() => productsOfFirm(store.products, store.business, store.activeGstin), [store.products, store.business, store.activeGstin]);
@@ -130,12 +131,12 @@ export default function CatalogueScreen() {
   }, [linkOpen, link, firmGstin, dialog]);
 
   // The link shows the products as saved on the account: send this phone's changes first.
-  const saveLink = async (withRates: boolean) => {
+  const saveLink = async (withRates: boolean, orders?: CatalogueOrders) => {
     if (!firm) return;
     setLinkBusy(true);
     try {
       await store.syncNow();
-      setLink((await api.saveCatalogueLink(firm.gstin, withRates)).link);
+      setLink((await api.saveCatalogueLink(firm.gstin, withRates, orders)).link);
     } catch (error) {
       dialog.toast(error instanceof Error ? error.message : 'Could not save the link. Try again.', 'danger');
     } finally {
@@ -145,11 +146,13 @@ export default function CatalogueScreen() {
   const shareLink = async () => {
     if (!link || !firm) return;
     await store.syncNow();
-    await Share.share({ message: `${firm.name}: see our products and send your order here\n${link.url}` }).catch(() => undefined);
+    // A link that takes orders only through personal links is for seeing the products.
+    const text = link.orders === 'personal' ? `${firm.name}: see our products here` : `${firm.name}: see our products and send your order here`;
+    await Share.share({ message: `${text}\n${link.url}` }).catch(() => undefined);
   };
   const stopLink = async () => {
     if (!firm) return;
-    const ok = await dialog.confirm({ title: 'Stop this link?', message: 'It stops opening for everyone who has it. Orders already sent stay in Customer orders. A new link gets a new address.', confirmLabel: 'Stop link', tone: 'danger', icon: 'slash' });
+    const ok = await dialog.confirm({ title: 'Stop this link?', message: 'It stops opening for everyone who has it, and the personal links sent to your parties stop too. Orders already sent stay in Customer orders. A new link gets a new address.', confirmLabel: 'Stop link', tone: 'danger', icon: 'slash' });
     if (!ok) return;
     setLinkBusy(true);
     try {
@@ -225,6 +228,7 @@ export default function CatalogueScreen() {
                 <TextBlock size={15} weight="semibold" selectable>{link.url}</TextBlock>
               </Card>
               <Checkbox checked={link.rates} onToggle={() => void saveLink(!link.rates)} label="Show rates on the link" testID="catalogue-link-rates" />
+              <WhoCanOrder value={link.orders ?? 'parties'} onChange={(orders) => void saveLink(link.rates, orders)} />
               <Button title="Share link" icon="share-2" onPress={() => void shareLink()} disabled={linkBusy} loading={linkBusy} testID="catalogue-link-share" />
               <Button title="Customer orders" icon="shopping-bag" variant="outline" onPress={() => { setLinkOpen(false); router.push('/my-orders'); }} testID="catalogue-link-orders" />
               <Button title="Stop link" icon="slash" variant="ghost" onPress={() => void stopLink()} disabled={linkBusy} testID="catalogue-link-stop" />
@@ -233,7 +237,8 @@ export default function CatalogueScreen() {
             <>
               <TextBlock size={14} color={colors.mutedForeground}>{`${linkProducts} product${linkProducts === 1 ? '' : 's'} ticked for the catalogue go on the link, with photos and packs. Orders come to Customer orders with the customer's mobile and GSTIN, and you get a notification.`}</TextBlock>
               <Checkbox checked={linkRates} onToggle={() => setLinkRates((value) => !value)} label="Show rates on the link" testID="catalogue-link-rates" />
-              <Button title="Make order link" icon="link" onPress={() => void saveLink(linkRates)} disabled={linkBusy || !linkProducts} loading={linkBusy} testID="catalogue-link-make" />
+              <WhoCanOrder value={linkOrders} onChange={setLinkOrders} />
+              <Button title="Make order link" icon="link" onPress={() => void saveLink(linkRates, linkOrders)} disabled={linkBusy || !linkProducts} loading={linkBusy} testID="catalogue-link-make" />
             </>
           )}
         </View>
@@ -262,6 +267,22 @@ export default function CatalogueScreen() {
         })}
         </View>
       </Sheet>
+    </View>
+  );
+}
+
+/** Who may order through the firm's link: saved parties only, or only through each party's own link (Parties). */
+function WhoCanOrder({ value, onChange }: { value: CatalogueOrders; onChange: (value: CatalogueOrders) => void }) {
+  const colors = useColors();
+  return (
+    <View style={{ gap: 6 }}>
+      <TextBlock size={13} weight="semibold">Who can order</TextBlock>
+      <Segmented options={[{ value: 'parties', label: 'Saved parties' }, { value: 'personal', label: 'Personal links' }]} value={value} onChange={onChange} />
+      <TextBlock size={12} color={colors.mutedForeground}>
+        {value === 'parties'
+          ? 'Only customers saved in Parties can order: their mobile number or GSTIN must match. Others can see the products but not order.'
+          : 'Orders come only through each customer\'s own link: open the customer in Parties and tap "Send order link". This link shows the products only.'}
+      </TextBlock>
     </View>
   );
 }
