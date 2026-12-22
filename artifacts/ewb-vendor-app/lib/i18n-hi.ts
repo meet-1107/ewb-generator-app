@@ -2480,6 +2480,7 @@ export const HI: Record<string, string> = {
   "Up to {0} companies": "ज़्यादा से ज़्यादा {0} कंपनी",
   "Anyone": "कोई भी",
   "Not in your Parties: check before you send goods": "आपकी पार्टी लिस्ट में नहीं: माल भेजने से पहले जाँच लें",
+  "Low stock: {0}": "स्टॉक कम है: {0}",
   "Anyone who has this link can order, even if they are not in Parties. Check new orders before you send goods.": "जिसके पास भी यह लिंक है वह ऑर्डर कर सकता है, भले ही वह पार्टी में न हो। माल भेजने से पहले नए ऑर्डर जाँच लें।",
   "An account can have up to {0} companies (GSTINs). To add another, remove one you no longer use: its invoices and e-way bills are kept.": "एक अकाउंट में ज़्यादा से ज़्यादा {0} कंपनी (GSTIN) जोड़ सकते हैं। नई जोड़ने के लिए जो कंपनी अब इस्तेमाल नहीं करते उसे हटाएँ: उसके इनवॉइस और ई-वे बिल बने रहेंगे।",
   "Product photos are not in the file; they stay in your account. Keep the file private: it has your business and bank details.": "प्रोडक्ट फ़ोटो फ़ाइल में नहीं होतीं; वे आपके अकाउंट में रहती हैं। फ़ाइल किसी को न दें: इसमें आपके बिज़नेस और बैंक की जानकारी है।",

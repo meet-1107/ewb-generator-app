@@ -487,7 +487,8 @@ export function KeyValue({ label, value, strong = false, mono = false }: { label
   );
 }
 
-export function ListRow({ icon, title, detail, lines, onPress, right, tone, testID, image }: { icon: IconName; title: string; detail?: string; lines?: string[]; onPress?: () => void; right?: ReactNode; tone?: 'danger'; testID?: string; image?: string | null }) {
+/** `alert`: a warning under the lines, in red with a warning sign (e.g. which variants are low on stock). */
+export function ListRow({ icon, title, detail, lines, alert, onPress, right, tone, testID, image }: { icon: IconName; title: string; detail?: string; lines?: string[]; alert?: string; onPress?: () => void; right?: ReactNode; tone?: 'danger'; testID?: string; image?: string | null }) {
   const colors = useColors();
   const fg = tone === 'danger' ? colors.dangerForeground : colors.primary;
   return (
@@ -499,6 +500,12 @@ export function ListRow({ icon, title, detail, lines, onPress, right, tone, test
         <TextBlock size={14} weight="semibold" color={tone === 'danger' ? colors.dangerForeground : undefined}>{title}</TextBlock>
         {detail ? <TextBlock size={12} color={colors.mutedForeground} numberOfLines={2}>{detail}</TextBlock> : null}
         {lines?.filter(Boolean).map((line) => <TextBlock key={line} size={12} color={colors.mutedForeground} numberOfLines={1}>{line}</TextBlock>)}
+        {alert ? (
+          <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 5 }}>
+            <Feather name="alert-triangle" size={12} color={colors.dangerForeground} style={{ marginTop: 2 }} />
+            <TextBlock size={12} weight="semibold" color={colors.dangerForeground} numberOfLines={2} style={{ flex: 1 }}>{alert}</TextBlock>
+          </View>
+        ) : null}
       </View>
       {right ?? (onPress ? <Feather name="chevron-right" size={17} color={colors.mutedForeground} /> : null)}
     </Pressable>

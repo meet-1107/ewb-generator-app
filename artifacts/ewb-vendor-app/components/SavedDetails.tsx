@@ -10,7 +10,7 @@ import { useColors } from '@/hooks/useColors';
 import { useGstinVerify } from '@/hooks/useGstinVerify';
 import { useTransporterLookup } from '@/hooks/useTransporterLookup';
 import { nearEnd, useLoadMore } from '@/hooks/useLoadMore';
-import { baseStock, liveStock, stockKey, businessNameOf, byGroup, firmFor, firmOrMain, productsOfFirm, formatInr, formatQuantity, groupKey, isServiceProduct, packingText, stockLevel, productLowStock, productStock, stockOf, rateWithoutTax, rateWithTax, partyRoles, partyGstinLine, partyOwnerName, GST_RATES, gstinProblem, STATES, stateForGstin, transporterIdProblem, UNIT_OPTIONS, toUqc, VEHICLE_PATTERN, type Party, type Product, type Transporter } from '@/lib/domain';
+import { baseStock, liveStock, stockKey, businessNameOf, byGroup, firmFor, firmOrMain, productsOfFirm, formatInr, formatQuantity, groupKey, isServiceProduct, packingText, stockLevel, isLowStock, productLowStock, productStock, stockOf, rateWithoutTax, rateWithTax, partyRoles, partyGstinLine, partyOwnerName, GST_RATES, gstinProblem, STATES, stateForGstin, transporterIdProblem, UNIT_OPTIONS, toUqc, VEHICLE_PATTERN, type Party, type Product, type Transporter } from '@/lib/domain';
 import { usePhoto } from '@/lib/product-photos';
 import { api } from '@/lib/api';
 import { useAppStore } from '@/state/app-store';
@@ -603,7 +603,10 @@ function ProductRow({ product, icon, scope, grouped, onPress, onStock }: { produ
   const variants = product.variants?.length ? `${product.variants.length} variant${product.variants.length === 1 ? '' : 's'}` : '';
   const lowStock = !service && productLowStock(product);
   // A product with variants shows no total: each variant has its own stock (open the product to see it).
-  const stock = service ? '' : product.variants?.length ? (lowStock ? 'Low stock' : '') : `Stock ${formatQuantity(productStock(product))} ${product.unit}${lowStock ? ' · Low stock' : ''}`;
+  // It names the variants at or below their minimum, so a low one shows without opening the product.
+  const lowVariants = (product.variants ?? []).map((variant, index) => (isLowStock(variant) ? variant.name.trim() || `Variant ${index + 1}` : '')).filter(Boolean);
+  const stock = service || product.variants?.length ? '' : `Stock ${formatQuantity(productStock(product))} ${product.unit}`;
+  const lowAlert = service || !lowStock ? undefined : product.variants?.length ? `Low stock: ${lowVariants.join(', ')}` : 'Low stock';
   return (
     <ListRow
       icon={icon}
@@ -616,6 +619,7 @@ function ProductRow({ product, icon, scope, grouped, onPress, onStock }: { produ
           ? [[grouped ? '' : group, variants].filter(Boolean).join(' · '), stock]
           : [[grouped ? '' : group, variants, stock].filter(Boolean).join(' · ')]),
       ].filter(Boolean)}
+      alert={lowAlert}
       onPress={onPress}
       right={service || !onStock ? undefined : (
         <Pressable onPress={onStock} hitSlop={8} accessibilityRole="button" accessibilityLabel={`Adjust stock of ${product.name}`} testID={`product-stock-${product.id}`}
