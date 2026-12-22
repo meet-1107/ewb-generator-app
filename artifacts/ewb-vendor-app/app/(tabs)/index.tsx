@@ -227,11 +227,11 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
         <View style={styles.heroActions}>
           <Pressable onPress={() => router.push('/invoice/new')} style={({ pressed }) => [styles.heroButton, { backgroundColor: colors.warmAccent, opacity: pressed ? 0.85 : 1 }]} accessibilityRole="button" testID="dashboard-new-invoice">
             <Feather name="plus" size={17} color="#1b1206" />
-            <TextBlock size={14} weight="bold" color="#1b1206">Create invoice</TextBlock>
+            <TextBlock size={14} weight="bold" color="#1b1206">Sales entry</TextBlock>
           </Pressable>
-          <Pressable onPress={() => router.push('/invoice/import')} style={({ pressed }) => [styles.heroButton, styles.heroGhost, { opacity: pressed ? 0.8 : 1 }]} accessibilityRole="button" testID="dashboard-import-pdf">
-            <Feather name="upload" size={16} color={colors.heroText} />
-            <TextBlock size={14} weight="semibold" color={colors.heroText}>Import PDF</TextBlock>
+          <Pressable onPress={() => router.push('/purchase/new')} style={({ pressed }) => [styles.heroButton, styles.heroGhost, { opacity: pressed ? 0.8 : 1 }]} accessibilityRole="button" testID="dashboard-new-purchase">
+            <Feather name="shopping-cart" size={16} color={colors.heroText} />
+            <TextBlock size={14} weight="semibold" color={colors.heroText}>Purchase entry</TextBlock>
           </Pressable>
         </View>
       </LinearGradient>

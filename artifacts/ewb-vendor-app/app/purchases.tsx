@@ -59,7 +59,6 @@ export default function PurchasesScreen() {
   const total = filtered.reduce((sum, purchase) => sum + invoiceTotals(purchase).total, 0);
   const openPurchase = (purchase: Invoice) => router.push({ pathname: '/invoice/[id]', params: { id: purchase.id, view: '1' } });
   const addPurchase = () => router.push('/purchase/new');
-  const importPdf = () => router.push({ pathname: '/invoice/import', params: { kind: 'purchase' } });
 
   const actions = async (purchase: Invoice) => {
     const choice = await dialog.prompt({
@@ -105,8 +104,7 @@ export default function PurchasesScreen() {
       </ChipRow>
 
       <View style={styles.quickActions}>
-        <Button title="Add purchase" icon="plus" onPress={addPurchase} style={{ flex: 1.25 }} testID="purchase-new" />
-        <Button title="Import PDF" icon="upload" variant="outline" onPress={importPdf} style={{ flex: 1 }} testID="purchase-import" />
+        <Button title="Add purchase" icon="plus" onPress={addPurchase} style={{ flex: 1 }} testID="purchase-new" />
       </View>
 
       <SectionTitle title={party ? `Purchases from ${party}` : search ? 'Matching purchases' : 'All purchases'} count={filtered.length} />

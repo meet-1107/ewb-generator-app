@@ -26,6 +26,9 @@ export type InvoiceLine = {
    */
   rateWithTaxPaise?: number;
   taxRate: number;
+  /** The saved product (and its variant) this line was picked from: a saved bill moves its stock (stockMoves). */
+  productId?: string;
+  variantId?: string;
 };
 
 export type Invoice = {
@@ -39,6 +42,8 @@ export type Invoice = {
   challanType?: string;
   /** Delivery challan of type Others: what it is. */
   challanDesc?: string;
+  /** An invoice made from this delivery challan: the challan already moved the stock, so this one does not. */
+  fromChallanId?: string;
   /**
    * Credit / debit note: the invoice (on a purchase, the bill) it is issued against. `refInvoiceId` when it
    * was picked from the app's invoices; number and date as filled from it or typed by the user.
@@ -245,6 +250,9 @@ export function signatureHtml(signature: Signature | undefined, color = '#1b2420
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${signature.width} ${signature.height}" style="height:48px;max-width:160px">${paths}</svg>`;
 }
 
+/** Parts of the product form that its settings (the gear) can turn off. */
+export type ProductFormPart = 'stock' | 'purchase' | 'category' | 'subCategory' | 'packing' | 'details' | 'variants';
+
 export type Business = {
   name: string;
   gstin: string;
@@ -259,6 +267,8 @@ export type Business = {
   defaultTemplateId?: string;
   /** Colour for new invoices. Empty: each layout's own colour. */
   defaultAccentColor?: string;
+  /** Parts of the product form turned off in its settings. Absent: every part shows. */
+  productFormHidden?: ProductFormPart[];
   gstRegistrations?: GstRegistration[];
   defaultGstin?: string;
   verified?: GstinVerification;
@@ -331,7 +341,11 @@ export type GstinVerification = { legalName: string; tradeName: string; status: 
 export type Party = { id: string; name: string; gstin: string; address: string; state: string; pincode: string; phone: string; updatedAt: string; verified?: GstinVerification; role?: 'customer' | 'supplier' };
 /** `kind`: goods or a service, when the user chose it (see isServiceProduct). */
 /** A size, colour or pack of a product: its own name, and its own item code and rate when they differ. */
-export type ProductVariant = { id: string; name: string; itemCode?: string; unitPricePaise?: number; packs?: ProductPack[] };
+/**
+ * `stock`: how many of this variant are in hand, in the product's unit (absent: 0); `minStock`: at or below it the
+ * variant shows as low. `purchasePricePaise`: what it is bought at (with GST when the product's `purchaseIncludesTax`).
+ */
+export type ProductVariant = { id: string; name: string; itemCode?: string; unitPricePaise?: number; packs?: ProductPack[]; stock?: number; minStock?: number; purchasePricePaise?: number };
 /** A pack a product comes in, and how many of its unit it holds: Pack of 100, Box Pack of 500. */
 export type ProductPack = { name: string; quantity: number };
 /** A detail shown with the product (catalogue): Brand, Material, Size… */
@@ -355,6 +369,12 @@ export type Product = {
   category?: string;
   subCategory?: string;
   rateIncludesTax?: boolean;
+  /**
+   * Purchase rate per unit (what you buy it at); with GST included when `purchaseIncludesTax`. Fills the rate on a
+   * purchase bill. Never shown in the catalogue. With variants each has its own (`ProductVariant.purchasePricePaise`).
+   */
+  purchasePricePaise?: number;
+  purchaseIncludesTax?: boolean;
   discount?: ProductDiscount;
   description?: string;
   attributes?: ProductAttribute[];
@@ -364,6 +384,13 @@ export type Product = {
   packNames?: string[];
   /** A one-rate product: how many come in each pack. */
   packs?: ProductPack[];
+  /**
+   * Goods with one rate: how many are in hand, in its unit. Absent means 0; it never goes below 0.
+   * With variants each variant has its own (`ProductVariant.stock`) and this is unused.
+   */
+  stock?: number;
+  /** Goods with one rate: at or below this stock it shows as low. Absent or 0: no minimum. */
+  minStock?: number;
   /**
    * When the photo last changed; absent: no photo. The photo itself is stored and synced apart from the
    * product (lib/product-photos), so a list of products stays small.
@@ -682,6 +709,66 @@ export function packQuantity(packs: ProductPack[] | undefined, name: string) {
 
 /** 100 → "100", 2.5 → "2.5". */
 export const formatQuantity = (quantity: number) => String(Math.round(quantity * 1000) / 1000);
+/** Stock in hand of a one-rate product or of a variant: 0 when none was typed, never below 0. */
+export const stockOf = (item: { stock?: number } | undefined) => Math.max(0, Math.round((Number(item?.stock) || 0) * 1000) / 1000);
+/** How a stock reads: none in hand, at or below its minimum (when one is set), or enough. */
+export function stockLevel(stock: number, minimum = 0): 'out' | 'low' | 'ok' {
+  if (!(stock > 0)) return 'out';
+  return minimum > 0 && stock <= minimum ? 'low' : 'ok';
+}
+/** At or below its minimum stock (none, or 0: never low). */
+export const isLowStock = (item: { stock?: number; minStock?: number } | undefined) => Boolean(item?.minStock && item.minStock > 0 && stockOf(item) <= item.minStock);
+/** A product whose stock is low: its own, or any of its variants'. */
+export const productLowStock = (product: Pick<Product, 'stock' | 'minStock' | 'variants'>) => (product.variants?.length ? product.variants.some(isLowStock) : isLowStock(product));
+/** A product's stock in hand: its own, or with variants all of theirs added up. */
+export const productStock = (product: Pick<Product, 'stock' | 'variants'>) =>
+  product.variants?.length ? Math.round(product.variants.reduce((sum, item) => sum + stockOf(item), 0) * 1000) / 1000 : stockOf(product);
+
+/** Where stockMoves keeps a product's stock, or one variant's. */
+export const stockKey = (productId: string, variantId?: string) => (variantId ? `${productId}:${variantId}` : productId);
+
+const STOCK_SALE: Record<string, number> = { 'credit note': 1, 'debit note': 0, 'proforma invoice': 0 };
+const STOCK_PURCHASE: Record<string, number> = { 'credit note': -1, 'debit note': 0, 'proforma invoice': 0, 'delivery challan': 0 };
+
+/**
+ * What saved bills did to the stock of the products picked on them, by stockKey: a sale (tax invoice, bill of
+ * supply, delivery challan) takes its quantity out, a purchase bill brings it in, and a credit note brings a sale's
+ * goods back (on a purchase, sends them back). Drafts, proforma invoices and debit notes move nothing, nor does an
+ * invoice made from a delivery challan while the challan is saved: the challan took the goods out. A bill that is
+ * deleted or edited moves the stock back by itself, and lines typed without picking a product never count.
+ */
+export function stockMoves(invoices: Invoice[]): Map<string, number> {
+  const kind = (invoice: Invoice) => (invoice.documentType || 'Tax invoice').trim().toLowerCase();
+  const counts = (invoice: Invoice) => !invoice.unsaved && invoice.status !== 'draft';
+  const challans = new Set(invoices.filter((invoice) => counts(invoice) && !isPurchase(invoice) && kind(invoice) === 'delivery challan').map((invoice) => invoice.id));
+  const moves = new Map<string, number>();
+  for (const invoice of invoices) {
+    if (!counts(invoice) || (invoice.fromChallanId && challans.has(invoice.fromChallanId))) continue;
+    const direction = isPurchase(invoice) ? STOCK_PURCHASE[kind(invoice)] ?? 1 : STOCK_SALE[kind(invoice)] ?? -1;
+    if (!direction) continue;
+    for (const line of invoice.lines) {
+      const quantity = Number(line.quantity);
+      if (!line.productId || !(quantity > 0)) continue;
+      const key = stockKey(line.productId, line.variantId);
+      moves.set(key, (moves.get(key) ?? 0) + direction * quantity);
+    }
+  }
+  return moves;
+}
+
+/** The product with its stock in hand now: the stock entered (opening stock and adjustments) plus what saved bills moved. */
+export function liveStock<T extends Pick<Product, 'id' | 'stock' | 'variants'>>(product: T, moves: Map<string, number>): T {
+  if (!moves.size) return product;
+  const moved = (stock: number | undefined, key: string) => (moves.has(key) ? Math.round(((Number(stock) || 0) + (moves.get(key) ?? 0)) * 1000) / 1000 : stock);
+  return {
+    ...product,
+    stock: moved(product.stock, product.id),
+    variants: product.variants?.map((variant) => ({ ...variant, stock: moved(variant.stock, stockKey(product.id, variant.id)) })),
+  };
+}
+
+/** The stock to save so that the stock in hand reads `inHand`: what saved bills moved is taken back out. */
+export const baseStock = (inHand: number, move = 0) => Math.round((inHand - move) * 1000) / 1000;
 
 /** "Pack of 100 · Box Pack of 500"; with the unit, "Pack of 100 NOS". */
 export function packingText(packs: ProductPack[] | undefined, unit?: string) {

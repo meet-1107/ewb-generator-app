@@ -10,9 +10,10 @@ import { useColors } from '@/hooks/useColors';
 import { useGstinVerify } from '@/hooks/useGstinVerify';
 import { useTransporterLookup } from '@/hooks/useTransporterLookup';
 import { nearEnd, useLoadMore } from '@/hooks/useLoadMore';
-import { businessNameOf, byGroup, firmFor, firmOrMain, productsOfFirm, formatInr, groupKey, isServiceProduct, packingText, rateWithoutTax, rateWithTax, partyRoles, partyGstinLine, partyOwnerName, GST_RATES, gstinProblem, STATES, stateForGstin, transporterIdProblem, UNIT_OPTIONS, toUqc, VEHICLE_PATTERN, type Party, type Product, type Transporter } from '@/lib/domain';
+import { baseStock, liveStock, stockKey, businessNameOf, byGroup, firmFor, firmOrMain, productsOfFirm, formatInr, formatQuantity, groupKey, isServiceProduct, packingText, stockLevel, productLowStock, productStock, stockOf, rateWithoutTax, rateWithTax, partyRoles, partyGstinLine, partyOwnerName, GST_RATES, gstinProblem, STATES, stateForGstin, transporterIdProblem, UNIT_OPTIONS, toUqc, VEHICLE_PATTERN, type Party, type Product, type Transporter } from '@/lib/domain';
 import { usePhoto } from '@/lib/product-photos';
 import { useAppStore } from '@/state/app-store';
+import { useStockMoves } from '@/state/stock';
 import { AccountButton } from '@/components/Brand';
 import { FirmProductPicker, fromOtherFirms } from '@/components/FirmProductPicker';
 
@@ -55,6 +56,8 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
   const [draft, setDraft] = useState<Draft | null>(null);
   /** The product whose variant rates are shown (a product with variants opens these first). */
   const [viewing, setViewing] = useState<string | null>(null);
+  /** The product whose stock is being adjusted (StockSheet). */
+  const [stocking, setStocking] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   // Products are kept per firm: the list is the firm chosen now. Adding one first offers the other firms' products.
   const business = store.business;
@@ -99,10 +102,13 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftGstin, canVerify]);
 
-  const firmProducts = useMemo(() => (kind === 'products' ? productsOfFirm(store.products, business, firmGstin) : []), [kind, store.products, business, firmGstin]);
+  // Each product's stock in hand now: what was entered plus what saved bills moved (one stock for every firm it is in).
+  const moves = useStockMoves();
+  const firmProducts = useMemo(() => (kind === 'products' ? productsOfFirm(store.products, business, firmGstin).map((product) => liveStock(product, moves)) : []), [kind, store.products, business, firmGstin, moves]);
   const otherFirmCount = kind === 'products' && manyFirms ? fromOtherFirms(store.products, business, firmGstin, side === 1).length : 0;
   const items = (kind === 'parties' ? store.parties : kind === 'products' ? firmProducts : store.transporters) as (Party | Product | Transporter)[];
   const viewed = kind === 'products' && viewing ? (items.find((item) => item.id === viewing) as Product | undefined) : undefined;
+  const stocked = kind === 'products' && stocking ? (items.find((item) => item.id === stocking) as Product | undefined) : undefined;
   // Customers are on your sales and suppliers on your purchases (a party on both is in both); services have a SAC code.
   const inSide = useMemo(() => {
     const roleOf = kind === 'parties' ? partyRoles(store.invoices) : null;
@@ -194,14 +200,14 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
         ) : null}
         {items.length > 5 ? <SearchBar value={query} onChangeText={(value) => { setQuery(value); list.reset(); }} placeholder={`Search ${label.toLowerCase()}`} /> : null}
         {filtered.length && grouped ? (
-          <ProductGroups all={filtered as Product[]} shown={list.limit} render={(product) => <ProductRow product={product} icon={icon} scope={store.photoScope} grouped onPress={() => openProduct(product)} />} />
+          <ProductGroups all={filtered as Product[]} shown={list.limit} render={(product) => <ProductRow product={product} icon={icon} scope={store.photoScope} grouped onPress={() => openProduct(product)} onStock={() => setStocking(product.id)} />} />
         ) : filtered.length ? (
           <Card style={{ padding: 0, gap: 0 }}>
             {filtered.slice(0, list.limit).map((item, index) => (
               <React.Fragment key={item.id}>
                 {index ? <Divider inset={64} /> : null}
                 {kind === 'products' ? (
-                  <ProductRow product={item as Product} icon={icon} scope={store.photoScope} onPress={() => openProduct(item as Product)} />
+                  <ProductRow product={item as Product} icon={icon} scope={store.photoScope} onPress={() => openProduct(item as Product)} onStock={() => setStocking(item.id)} />
                 ) : <ListRow
                   icon={icon}
                   title={item.name}
@@ -245,12 +251,19 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
         product={viewed}
         scope={store.photoScope}
         onClose={() => setViewing(null)}
+        onStock={() => {
+          const id = viewing;
+          setViewing(null);
+          setStocking(id);
+        }}
         onEdit={() => {
           const id = viewing;
           setViewing(null);
           if (id) router.push({ pathname: '/product', params: { id } });
         }}
       />
+
+      <StockSheet product={stocked} moves={moves} onClose={() => setStocking(null)} />
 
       <Sheet visible={Boolean(draft)} onClose={() => setDraft(null)} title={draft?.id ? `Edit ${draftWord}` : `New ${draftWord}`}
         footer={<View style={{ flexDirection: 'row', gap: 10 }}>
@@ -316,6 +329,8 @@ const styles = StyleSheet.create({
   body: { padding: 16, gap: 14, maxWidth: 720, width: '100%', alignSelf: 'center' },
   owner: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9 },
   rates: { borderWidth: 1, borderRadius: 12, overflow: 'hidden' },
+  stockRow: { flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10 },
+  stockButton: { flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 7 },
   groupHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4 },
   subHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 9 },
   rateRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11 },
@@ -370,7 +385,106 @@ function ProductGroups({ all, shown, render }: { all: Product[]; shown: number; 
 }
 
 /** Each variant of a product with its own rate (and that rate with or without GST), opened from the list. */
-function VariantRates({ product, scope, onClose, onEdit }: { product: Product | undefined; scope: string | null; onClose: () => void; onEdit: () => void }) {
+/** A stock, highlighted: green when there is enough, red when it is at or below its minimum or none is left. */
+function StockPill({ stock, minimum, unit, prefix }: { stock: number; minimum: number; unit: string; prefix: 'Stock' | 'Now' }) {
+  const level = stockLevel(stock, minimum);
+  const status = level === 'out' ? 'Out of stock' : level === 'low' ? 'Low stock' : '';
+  return (
+    <StatusPill
+      tone={level === 'ok' ? 'green' : 'red'}
+      icon={level === 'ok' ? 'check' : 'alert-triangle'}
+      label={[`${prefix} ${formatQuantity(stock)} ${unit}`, minimum > 0 ? `min ${formatQuantity(minimum)}` : '', status].filter(Boolean).join(' · ')}
+    />
+  );
+}
+
+type StockMode = 'add' | 'reduce' | 'set';
+/** Stock after the change typed (`text`, blank: no change); undefined when it would go below 0. */
+function stockAfter(current: number, mode: StockMode, text: string) {
+  if (!text.trim()) return current;
+  const quantity = Number(text);
+  if (!(quantity >= 0)) return Number.NaN;
+  const next = Math.round((mode === 'add' ? current + quantity : mode === 'reduce' ? current - quantity : quantity) * 1000) / 1000;
+  return next < 0 ? undefined : next;
+}
+
+/**
+ * Adjust a product's stock from the list: add what came in, take off what went out, or set what was counted.
+ * A product with variants is adjusted variant by variant. Stock never goes below 0.
+ */
+function StockSheet({ product, moves, onClose }: { product: Product | undefined; moves: Map<string, number>; onClose: () => void }) {
+  const colors = useColors();
+  const store = useAppStore();
+  const dialog = useDialog();
+  const [mode, setMode] = useState<StockMode>('add');
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const productId = product?.id;
+  useEffect(() => {
+    setMode('add');
+    setTyped({});
+  }, [productId]);
+  if (!product) return <Sheet visible={false} onClose={onClose} title=""><View /></Sheet>;
+  const unit = product.unit;
+  // One row per variant, or one for a one-rate product.
+  const rows = product.variants?.length
+    ? product.variants.map((variant) => ({ key: variant.id, name: variant.name, current: stockOf(variant), minimum: variant.minStock ?? 0 }))
+    : [{ key: '', name: '', current: stockOf(product), minimum: product.minStock ?? 0 }];
+  const results = rows.map((row) => ({ ...row, text: typed[row.key] ?? '', after: stockAfter(row.current, mode, typed[row.key] ?? '') }));
+  const problem = (row: (typeof results)[number]) => (row.after === undefined ? `Only ${formatQuantity(row.current)} ${unit} in stock.` : Number.isNaN(row.after) ? 'Enter a number, e.g. 25.' : '');
+  const changed = results.filter((row) => row.text.trim() && row.after !== undefined && !Number.isNaN(row.after) && row.after !== row.current);
+  const blocked = results.some((row) => problem(row));
+  const label = mode === 'add' ? 'Add' : mode === 'reduce' ? 'Reduce' : 'New stock';
+  const save = async () => {
+    if (blocked || !changed.length || busy) return;
+    const after = Object.fromEntries(changed.map((row) => [row.key, row.after as number]));
+    // The product holds the stock entered; what saved bills moved is taken back out of the stock in hand typed here.
+    const saved = store.products.find((item) => item.id === product.id) ?? product;
+    const moved = (key: string) => moves.get(key) ?? 0;
+    setBusy(true);
+    try {
+      await store.saveProduct(saved.variants?.length
+        ? { ...saved, variants: saved.variants.map((variant) => (variant.id in after ? { ...variant, stock: baseStock(after[variant.id]!, moved(stockKey(saved.id, variant.id))) } : variant)) }
+        : { ...saved, stock: baseStock(after['']!, moved(saved.id)) });
+      dialog.toast('Stock saved', 'success');
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Sheet
+      visible
+      onClose={onClose}
+      title={product.name}
+      subtitle={`Stock in hand: ${formatQuantity(productStock(product))} ${unit}`}
+      tall={rows.length > 4}
+      footer={<Button title="Save stock" icon="check" onPress={() => void save()} disabled={blocked || !changed.length} loading={busy} testID="stock-save" />}
+    >
+      <View style={{ paddingHorizontal: 18, gap: 12 }}>
+        <Segmented options={[{ value: 'add', label: 'Add' }, { value: 'reduce', label: 'Reduce' }, { value: 'set', label: 'Set to' }]} value={mode} onChange={setMode} />
+        <TextBlock size={12} color={colors.mutedForeground}>
+          {mode === 'add' ? 'Goods that came in are added to the stock.' : mode === 'reduce' ? 'Goods that went out are taken off. Stock never goes below 0.' : 'Type the stock you counted: it replaces the stock in hand.'}
+        </TextBlock>
+        {results.map((row, index) => (
+          <View key={row.key || 'one'} style={[styles.stockRow, { borderColor: problem(row) ? colors.destructive : colors.border }]}>
+            <View style={{ flex: 1, gap: 2 }}>
+              {row.name ? <TextBlock size={14} weight="semibold">{row.name}</TextBlock> : null}
+              <StockPill stock={row.current} minimum={row.minimum} unit={unit} prefix="Now" />
+              {row.text.trim() && row.after !== undefined && !Number.isNaN(row.after) ? <TextBlock size={13} weight="semibold" color={colors.primary}>{`After: ${formatQuantity(row.after)} ${unit}`}</TextBlock> : null}
+              {problem(row) ? <TextBlock size={12} color={colors.dangerForeground}>{problem(row)}</TextBlock> : null}
+            </View>
+            <View style={{ width: 130 }}>
+              <Field label={`${label} (${unit})`} value={row.text} onChangeText={(value) => setTyped((current) => ({ ...current, [row.key]: value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1').slice(0, 9) }))} keyboardType="decimal-pad" maxLength={9} placeholder="0" testID={`stock-qty-${index}`} />
+            </View>
+          </View>
+        ))}
+      </View>
+    </Sheet>
+  );
+}
+
+function VariantRates({ product, scope, onClose, onEdit, onStock }: { product: Product | undefined; scope: string | null; onClose: () => void; onEdit: () => void; onStock: () => void }) {
   const colors = useColors();
   const photo = usePhoto(scope, product?.id, product?.photoAt);
   const service = product ? isServiceProduct(product) : false;
@@ -386,7 +500,10 @@ function VariantRates({ product, scope, onClose, onEdit }: { product: Product | 
       subtitle={product ? [`${service ? 'SAC' : 'HSN'} ${product.hsn}`, `GST ${product.taxRate}%`, group].filter(Boolean).join(' · ') : undefined}
       tall={count > 5}
       image={photo}
-      footer={<Button title={service ? 'Edit service' : 'Edit product'} icon="edit-2" variant="outline" onPress={onEdit} testID="variant-rates-edit" />}
+      footer={<View style={{ flexDirection: 'row', gap: 10 }}>
+        {service ? null : <Button title="Adjust stock" icon="package" variant="outline" onPress={onStock} style={{ flex: 1 }} testID="variant-rates-stock" />}
+        <Button title={service ? 'Edit service' : 'Edit product'} icon="edit-2" variant="outline" onPress={onEdit} style={{ flex: 1 }} testID="variant-rates-edit" />
+      </View>}
     >
       {product ? (
         <View style={{ paddingHorizontal: 18, gap: 10 }}>
@@ -402,6 +519,7 @@ function VariantRates({ product, scope, onClose, onEdit }: { product: Product | 
                     <TextBlock size={14} weight="semibold">{variant.name}</TextBlock>
                     {variant.itemCode ? <TextBlock size={12} color={colors.mutedForeground}>{variant.itemCode}</TextBlock> : null}
                     {variant.packs?.length ? <TextBlock size={12} color={colors.mutedForeground}>{packingText(variant.packs, product.unit)}</TextBlock> : null}
+                    {service ? null : <StockPill stock={stockOf(variant)} minimum={variant.minStock ?? 0} unit={product.unit} prefix="Stock" />}
                   </View>
                   <View style={{ alignItems: 'flex-end', gap: 2 }}>
                     <TextBlock size={15} weight="bold" color={paise ? undefined : colors.mutedForeground}>{paise ? formatInr(paise) : 'No rate'}</TextBlock>
@@ -423,7 +541,8 @@ function VariantRates({ product, scope, onClose, onEdit }: { product: Product | 
 }
 
 /** A saved product: its photo when it has one, item code, HSN, GST and rate, then its category and variants. */
-function ProductRow({ product, icon, scope, grouped, onPress }: { product: Product; icon: 'package' | 'briefcase' | 'users' | 'truck'; scope: string | null; grouped?: boolean; onPress: () => void }) {
+function ProductRow({ product, icon, scope, grouped, onPress, onStock }: { product: Product; icon: 'package' | 'briefcase' | 'users' | 'truck'; scope: string | null; grouped?: boolean; onPress: () => void; onStock?: () => void }) {
+  const colors = useColors();
   const photo = usePhoto(scope, product.id, product.photoAt);
   const service = isServiceProduct(product);
   // With variants, the lowest to the highest variant rate (a variant saved without one used the product's rate).
@@ -436,6 +555,8 @@ function ProductRow({ product, icon, scope, grouped, onPress }: { product: Produ
   const rate = price ? `${price}/${product.unit}${product.rateIncludesTax ? ' incl. GST' : ''}` : product.unit;
   const group = [product.category, product.subCategory].filter(Boolean).join(' › ');
   const variants = product.variants?.length ? `${product.variants.length} variant${product.variants.length === 1 ? '' : 's'}` : '';
+  const lowStock = !service && productLowStock(product);
+  const stock = service ? '' : `Stock ${formatQuantity(productStock(product))} ${product.unit}${lowStock ? ' · Low stock' : ''}`;
   return (
     <ListRow
       icon={icon}
@@ -443,10 +564,17 @@ function ProductRow({ product, icon, scope, grouped, onPress }: { product: Produ
       title={product.name}
       lines={[
         [product.itemCode, `${service ? 'SAC' : 'HSN'} ${product.hsn}`, `${product.taxRate}%`, rate].filter(Boolean).join(' · '),
-        // Under a category heading the row needs only its variants.
-        [grouped ? '' : group, variants].filter(Boolean).join(' · '),
+        // Under a category heading the row needs only its variants (and stock).
+        [grouped ? '' : group, variants, stock].filter(Boolean).join(' · '),
       ]}
       onPress={onPress}
+      right={service || !onStock ? undefined : (
+        <Pressable onPress={onStock} hitSlop={8} accessibilityRole="button" accessibilityLabel={`Adjust stock of ${product.name}`} testID={`product-stock-${product.id}`}
+          style={({ pressed }) => [styles.stockButton, { borderColor: lowStock ? colors.dangerForeground : colors.border, backgroundColor: pressed ? colors.muted : lowStock ? colors.dangerBackground : 'transparent' }]}>
+          <Feather name={lowStock ? 'alert-triangle' : 'package'} size={15} color={lowStock ? colors.dangerForeground : colors.primary} />
+          <TextBlock size={12} weight="semibold" color={lowStock ? colors.dangerForeground : colors.primary}>{lowStock ? 'Low' : 'Stock'}</TextBlock>
+        </Pressable>
+      )}
       testID={`product-row-${product.id}`}
     />
   );

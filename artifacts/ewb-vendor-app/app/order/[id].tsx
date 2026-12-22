@@ -5,9 +5,11 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, Card, Divider, EmptyState, Field, KeyValue, ListRow, ScreenHeader, Sheet, StatusPill, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
+import { usePdfActions } from '@/hooks/usePdfActions';
 import { ORDER_PILL } from '@/components/OrderList';
 import { useColors } from '@/hooks/useColors';
-import { firmFor, firmOrMain, formatDate, formatInr, formatQuantity, stateForGstin, today } from '@/lib/domain';
+import { firmFor, firmOrMain, formatDate, formatInr, formatQuantity, logoFor, stateForGstin, today } from '@/lib/domain';
+import { orderHtml } from '@/lib/documents';
 import { ORDER_DOCUMENTS, invoiceFromOrder, orderBuyer, orderLineText, orderMobile, orderState, orderTotals, perPackOf, withCount } from '@/lib/orders';
 import { useAppStore } from '@/state/app-store';
 
@@ -29,6 +31,7 @@ export default function OrderScreen() {
   const insets = useSafeAreaInsets();
   const store = useAppStore();
   const dialog = useDialog();
+  const pdf = usePdfActions();
   const [converting, setConverting] = useState(false);
   /** The firm the document is made in (Convert asks; another firm than the one chosen now switches the app to it). */
   const [convertFirm, setConvertFirm] = useState('');
@@ -90,6 +93,10 @@ export default function OrderScreen() {
   const orderFirm = ownFirms.includes((order.firmGstin ?? '').trim().toUpperCase()) ? order.firmGstin.trim().toUpperCase() : activeFirm;
   const firmName = (gstin: string) => (business ? firmFor(business, gstin).name : '') || gstin;
   const sellFrom = convertFirm || orderFirm;
+  // The order as a PDF to keep or send, headed by the firm it came to.
+  const orderPdf = () => orderHtml(order, { ...(business ? firmFor(business, orderFirm) : { name: '', address: '', state: '', pincode: '' }), gstin: orderFirm, logo: logoFor(business, orderFirm)?.dataUri });
+  // The file is named after the order and the customer: "Order-12-Sharma Traders.pdf".
+  const pdfLabel = `Order-${order.number}-${orderBuyer(order)}`;
   const openConvert = () => {
     setConvertFirm(orderFirm);
     setConverting(true);
@@ -247,6 +254,11 @@ export default function OrderScreen() {
             <TextBlock size={14} selectable>{order.note}</TextBlock>
           </Card>
         ) : null}
+
+        <View style={styles.row}>
+          <View style={{ flex: 1 }}><Button title="Download PDF" icon="download" variant="outline" onPress={() => void pdf.download(orderPdf(), pdfLabel)} testID="order-pdf-download" /></View>
+          <View style={{ flex: 1 }}><Button title="Share PDF" icon="share-2" variant="outline" onPress={() => void pdf.share(orderPdf(), pdfLabel)} testID="order-pdf-share" /></View>
+        </View>
 
         {state === 'rejected' || state === 'done' ? (
           <Button title="Reopen order" icon="rotate-ccw" variant="outline" onPress={reopen} testID="order-reopen" />

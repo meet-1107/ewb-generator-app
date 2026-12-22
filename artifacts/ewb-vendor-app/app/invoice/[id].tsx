@@ -59,6 +59,7 @@ import {
   isProforma,
   sameDocumentType,
   today,
+  uid,
   CHALLAN_TYPES,
   DOCUMENT_TYPES,
   nextNumberForSeller,
@@ -244,6 +245,55 @@ export default function InvoiceEditorScreen() {
     setViewOnly(false);
     setPreviewing(false);
     changeDocumentType(result.choice);
+  };
+
+  /**
+   * A saved delivery challan billed: a new tax invoice (or bill of supply) with the challan's party, goods and
+   * transport, numbered next in that series and dated today. The challan stays. Its goods left the stock with the
+   * challan, so the invoice made from it does not take them out again (stockMoves).
+   */
+  const invoiceChallan = async () => {
+    if (!invoice) return;
+    const result = await dialog.prompt({
+      title: 'Make an invoice from this challan',
+      message: 'A new invoice with the same party, goods and transport, the next number of that series and today’s date. The challan stays as it is. Its goods already left your stock with the challan, so the invoice does not take them out again.',
+      choices: ['Tax invoice', 'Bill of supply'],
+      confirmLabel: 'Make invoice',
+    });
+    if (!result?.choice) return;
+    const now = new Date().toISOString();
+    const invoiceDate = today();
+    // A bill of supply carries no GST.
+    const noTax = sameDocumentType({ documentType: result.choice }, 'Bill of supply');
+    const made: Invoice = {
+      ...invoice,
+      id: uid('inv_'),
+      documentType: result.choice,
+      invoiceNumber: nextNumberForSeller(store.invoices, invoice.sellerGstin, store.ewbs, result.choice, invoiceDate),
+      invoiceDate,
+      challanType: undefined,
+      challanDesc: undefined,
+      fromChallanId: invoice.id,
+      lines: noTax ? invoice.lines.map((line) => ({ ...line, taxRate: 0, rateWithTaxPaise: undefined })) : invoice.lines,
+      charges: noTax ? invoice.charges?.map((charge) => ({ ...charge, taxRate: 0 })) : invoice.charges,
+      ewbId: undefined,
+      ewbNumber: undefined,
+      idempotencyKey: undefined,
+      ewbRequired: undefined,
+      einvoice: undefined,
+      extraction: undefined,
+      sourceFileName: undefined,
+      newSeriesNumber: undefined,
+      status: 'draft',
+      unsaved: true,
+      createdBy: undefined,
+      updatedBy: undefined,
+      createdAt: now,
+      updatedAt: now,
+      revisionHistory: [],
+    };
+    await store.saveInvoice(made);
+    router.push(`/invoice/${made.id}`);
   };
 
   // A new invoice opened before the invoice list finished syncing has no number yet:
@@ -662,6 +712,10 @@ export default function InvoiceEditorScreen() {
     />
   );
 
+  // A saved delivery challan opened from the list: make an invoice from it, or open the one made.
+  const savedChallan = viewOnly && !purchase && !invoice.unsaved && invoice.status !== 'draft' && sameDocumentType(invoice, 'Delivery challan');
+  const challanBilled = savedChallan ? store.invoices.find((other) => other.fromChallanId === invoice.id && !other.unsaved) : undefined;
+
   // The invoice as it prints. Opened from the list it is the whole screen (view only);
   // from the editor it opens over the form to check before saving.
   const previewPage = (
@@ -690,6 +744,11 @@ export default function InvoiceEditorScreen() {
             action="View e-invoice"
             onAction={() => router.push({ pathname: '/einvoice/[invoiceId]', params: { invoiceId: invoice.id } })}
           />
+        ) : null}
+        {challanBilled ? (
+          <Notice tone="success" title={`Billed in ${challanBilled.invoiceNumber || 'an invoice'}`} body="An invoice was made from this challan. Its goods left your stock once, with the challan." action="Open invoice" onAction={() => router.push(`/invoice/${challanBilled.id}`)} />
+        ) : savedChallan ? (
+          <Notice title="Bill these goods" body="Make a tax invoice from this challan. Its goods already left your stock with the challan, so the invoice does not take them out again." action="Make invoice" onAction={() => void invoiceChallan()} />
         ) : null}
         <InvoicePreview invoice={withInvoiceStyle(invoice, store.business)} signature={signature} />
       </ScrollView>
@@ -871,6 +930,7 @@ export default function InvoiceEditorScreen() {
     items: (
       <EditorSection key="items" title="Products" icon="package" open={open.items} onToggle={() => setOpen((c) => ({ ...c, items: !c.items }))} errors={sectionErrors('items')} summary={`${invoice.lines.filter((line) => line.description.trim()).length} product${invoice.lines.filter((line) => line.description.trim()).length === 1 ? '' : 's'} · ${formatInr(totals.total)}`}>
         <InvoiceProducts
+          purchase={purchase}
           lines={invoice.lines}
           products={productsOfFirm(store.products, store.business, ownGstin)}
           error={errorFor('lines')}

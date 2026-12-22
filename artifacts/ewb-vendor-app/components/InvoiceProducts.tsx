@@ -42,6 +42,9 @@ type Draft = {
   keepTaxable?: number;
   /** Taxable value printed on the PDF the line came from. */
   printedTaxable?: number;
+  /** The saved product (and variant) picked: a saved bill moves its stock. */
+  productId?: string;
+  variantId?: string;
 };
 
 function amounts(draft: Draft) {
@@ -67,13 +70,15 @@ function amounts(draft: Draft) {
  * rate and GST come with it), then confirm quantity, rate and discount. Each
  * product added becomes a line; tap a line to change it.
  */
-export function InvoiceProducts({ lines, products, error, lineError, onChange, onSaveProduct }: {
+export function InvoiceProducts({ lines, products, error, lineError, onChange, onSaveProduct, purchase }: {
   lines: InvoiceLine[];
+  /** A purchase bill: a product brings its purchase rate (when it has one), and a new one is saved with it. */
+  purchase?: boolean;
   products: Product[];
   error?: string;
   lineError: (lineId: string) => string | undefined;
   onChange: (lines: InvoiceLine[]) => void;
-  onSaveProduct: (product: Omit<Product, 'id' | 'updatedAt'>) => void;
+  onSaveProduct: (product: Omit<Product, 'updatedAt'>) => void;
 }) {
   const colors = useColors();
   const [picking, setPicking] = useState(false);
@@ -88,13 +93,19 @@ export function InvoiceProducts({ lines, products, error, lineError, onChange, o
   };
 
   // A product (or one of its variants) brings its rate, with or without GST, and its usual discount.
-  const fromProduct = (product: Product, variant?: ProductVariant) => open({
-    details: false, saveToList: false, description: variant ? `${product.name} - ${variant.name}` : product.name, hsn: product.hsn, unit: product.unit, taxRate: product.taxRate,
-    quantity: '1', ratePaise: variant?.unitPricePaise ?? product.unitPricePaise, inclusive: Boolean(product.rateIncludesTax),
-    discountMode: product.discount?.mode === 'percent' ? 'percent' : 'amount', discountPaise: 0,
-    discountPercent: product.discount?.mode === 'percent' ? String(product.discount.value) : '',
-    discountPerUnit: product.discount?.mode === 'unit' ? product.discount.value : undefined,
-  });
+  // On a purchase bill the purchase rate instead, when it has one, without the usual (sales) discount.
+  const fromProduct = (product: Product, variant?: ProductVariant) => {
+    const bought = purchase ? (variant ? variant.purchasePricePaise : product.purchasePricePaise) : undefined;
+    const discount = bought ? undefined : product.discount;
+    open({
+      productId: product.id, variantId: variant?.id,
+      details: false, saveToList: false, description: variant ? `${product.name} - ${variant.name}` : product.name, hsn: product.hsn, unit: product.unit, taxRate: product.taxRate,
+      quantity: '1', ratePaise: bought || (variant?.unitPricePaise ?? product.unitPricePaise), inclusive: Boolean(bought ? product.purchaseIncludesTax : product.rateIncludesTax),
+      discountMode: discount?.mode === 'percent' ? 'percent' : 'amount', discountPaise: 0,
+      discountPercent: discount?.mode === 'percent' ? String(discount.value) : '',
+      discountPerUnit: discount?.mode === 'unit' ? discount.value : undefined,
+    });
+  };
   const newProduct = () => open({
     details: true, saveToList: true, description: '', hsn: '', unit: 'NOS', taxRate: 18,
     quantity: '1', ratePaise: 0, inclusive: false, discountMode: 'amount', discountPaise: 0, discountPercent: '',
@@ -111,6 +122,7 @@ export function InvoiceProducts({ lines, products, error, lineError, onChange, o
       discountMode: 'amount', discountPaise: inclusive ? (line.discountPaise ? Math.max(0, gross - paid) : 0) : line.discountPaise ?? 0, discountPercent: '',
       keepTaxable: line.unitPricePaise ? undefined : line.taxablePaise,
       printedTaxable: line.printedTaxablePaise,
+      productId: line.productId, variantId: line.variantId,
     });
   };
 
@@ -130,6 +142,8 @@ export function InvoiceProducts({ lines, products, error, lineError, onChange, o
     const withTax = draft.inclusive && draft.keepTaxable === undefined && draft.ratePaise > 0;
     const plainRate = withTax ? rateWithoutTax(draft.ratePaise, draft.taxRate, true) : draft.ratePaise;
     const plainDiscount = withTax ? (discount ? Math.max(0, Math.round((Number(draft.quantity) || 0) * plainRate) - taxable) : 0) : discount;
+    // A product saved to the list from here is linked like one picked from it: the bill moves its stock.
+    const productId = draft.saveToList ? uid('pr_') : draft.productId;
     const line: InvoiceLine = {
       id: draft.lineId ?? uid('l'),
       description: draft.description.trim(),
@@ -142,9 +156,19 @@ export function InvoiceProducts({ lines, products, error, lineError, onChange, o
       ...(withTax ? { rateWithTaxPaise: draft.ratePaise } : {}),
       ...(draft.printedTaxable ? { printedTaxablePaise: draft.printedTaxable } : {}),
       taxRate: draft.taxRate,
+      ...(productId ? { productId, ...(draft.variantId ? { variantId: draft.variantId } : {}) } : {}),
     };
     onChange(draft.lineId ? lines.map((item) => (item.id === draft.lineId ? line : item)) : [...lines.filter((item) => !isBlank(item)), line]);
-    if (draft.saveToList) onSaveProduct({ name: line.description, hsn: line.hsn, unit: line.unit, taxRate: line.taxRate, unitPricePaise: draft.ratePaise, ...(withTax ? { rateIncludesTax: true } : {}) });
+    if (draft.saveToList) {
+      onSaveProduct({
+        id: productId!,
+        name: line.description, hsn: line.hsn, unit: line.unit, taxRate: line.taxRate,
+        // From a purchase bill the rate typed is what it was bought at.
+        ...(purchase
+          ? { unitPricePaise: 0, ...(draft.ratePaise ? { purchasePricePaise: draft.ratePaise } : {}), ...(withTax ? { purchaseIncludesTax: true } : {}) }
+          : { unitPricePaise: draft.ratePaise, ...(withTax ? { rateIncludesTax: true } : {}) }),
+      });
+    }
     setDraft(null);
   };
 

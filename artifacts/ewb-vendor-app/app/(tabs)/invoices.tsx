@@ -189,7 +189,6 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
 
       <View style={styles.quickActions}>
         <Button title="New invoice" icon="plus" onPress={() => router.push({ pathname: '/invoice/new', params: { templateId: store.business?.defaultTemplateId ?? DEFAULT_LAYOUT } })} style={{ flex: 1 }} testID="invoices-new" />
-        <Button title="Import PDF" icon="upload" variant="outline" onPress={() => router.push('/invoice/import')} style={{ flex: 1 }} />
       </View>
 
       <SectionTitle title={party ? `Invoices of ${party}` : search || dateFiltered || party ? 'Matching invoices' : 'All invoices'} count={filtered.length} action={filtered.some(canPick) ? (picked ? 'Cancel' : 'Bulk e-way bill') : undefined} onPress={() => setPicked(picked ? null : new Set())} />
@@ -217,7 +216,7 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
           <EmptyState
             icon={search || dateFiltered || party ? 'search' : 'file-plus'}
             title={search || dateFiltered || party ? 'No matching invoices' : 'No invoices yet'}
-            body={search || dateFiltered || party ? 'Try a different search or clear the filters.' : 'Create your first invoice, or import a PDF to start without typing.'}
+            body={search || dateFiltered || party ? 'Try a different search or clear the filters.' : 'Create your first invoice.'}
             action={search || dateFiltered || party
               ? <Button title="Clear filters" variant="outline" onPress={() => { setSearch(''); setDateFrom(''); setDateTo(''); setParty(''); }} />
               : <Button title="Create invoice" icon="plus" onPress={() => router.push({ pathname: '/invoice/new', params: { templateId: store.business?.defaultTemplateId ?? DEFAULT_LAYOUT } })} />}

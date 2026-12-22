@@ -176,7 +176,8 @@ export function invoiceFromOrder(order: CatalogueOrder, context: { business: Bus
   const lines = order.lines.map((line) => {
     const product = products.find((item) => item.id === line.productId);
     const variant = line.variantId ? product?.variants?.find((item) => item.id === line.variantId) : undefined;
-    if (product && (!line.variantId || variant)) return invoiceLineFor(product, variant, line.quantity, noTax ? 0 : product.taxRate);
+    // Linked to the product: the saved document moves its stock.
+    if (product && (!line.variantId || variant)) return { ...invoiceLineFor(product, variant, line.quantity, noTax ? 0 : product.taxRate), productId: product.id, ...(variant ? { variantId: variant.id } : {}) };
     const asOrdered = { name: line.name, hsn: line.hsn, unit: line.unit, taxRate: line.taxRate, unitPricePaise: line.ratePaise, rateIncludesTax: line.rateIncludesTax };
     return invoiceLineFor(asOrdered, line.variant ? { name: line.variant } : undefined, line.quantity, noTax ? 0 : line.taxRate);
   });

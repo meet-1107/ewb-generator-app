@@ -194,6 +194,7 @@ export function Field({
   textContentType,
   returnKeyType,
   onSubmitEditing,
+  selectTextOnFocus,
 }: TextInputProps & {
   label: string;
   error?: string;
@@ -233,6 +234,7 @@ export function Field({
           textContentType={textContentType}
           returnKeyType={returnKeyType}
           onSubmitEditing={onSubmitEditing}
+          selectTextOnFocus={selectTextOnFocus}
           onFocus={() => setFocused(true)}
           onBlur={(event) => { setFocused(false); onBlur?.(event); }}
           testID={testID}

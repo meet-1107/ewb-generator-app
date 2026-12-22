@@ -3,11 +3,12 @@ import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import * as LegacyFS from 'expo-file-system/legacy';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { formatInr, isPurchase, logoFor, type Business, type EwbRecord, type Invoice, type Product } from '@/lib/domain';
+import { formatDate, formatInr, formatQuantity, isPurchase, logoFor, stateForGstin, type Business, type EwbRecord, type Invoice, type Product } from '@/lib/domain';
 import { renderCatalogue, type CatalogueOptions } from '@/lib/catalogue-pdf';
 import type { InvoiceBrand } from '@/lib/invoice-pdf/kit';
 import { LANDSCAPE_MARK, renderInvoice } from '@/lib/invoice-pdf/layouts';
 import { code128Svg } from '@/lib/code128';
+import { orderBuyer, orderMobile, orderTotals, orderUnitsText, type CatalogueOrder } from '@/lib/orders';
 import { ewbSheet, nicDate, nicDateTime, qrPath } from '@/lib/ewb-sheet';
 import type { CewbRecord } from '@/lib/api';
 
@@ -162,6 +163,88 @@ export function cewbHtml(cewb: CewbRecord, bills: EwbRecord[], sandbox: boolean,
   </div>
   <div class="barcode">${code128Svg(cewb.cewbNumber)}<div>${esc(cewb.cewbNumber)}</div></div>
   <div class="note">Note*: Carry this consolidated e-way bill with the vehicle. Printed from E-Way Easy; the e-way bill portal (ewaybillgst.gov.in) is the authoritative record.</div>
+  </body></html>`;
+}
+
+/** The firm an order came to, as its PDF heads it (no phone or email). */
+export type OrderFirm = { name: string; gstin: string; address: string; state: string; pincode: string; logo?: string };
+
+/**
+ * A customer order (Customer orders) as a document to keep or send: the firm it came to, the customer, each
+ * item and how many, the customer's note, and, when the customer saw rates, the amounts at those rates.
+ */
+export function orderHtml(order: CatalogueOrder, firm: OrderFirm) {
+  const customer = order.customer;
+  const totals = order.rates ? orderTotals(order) : null;
+  const rates = Boolean(totals?.total);
+  const place = (state: string, pincode: string) => [state, pincode].filter(Boolean).join(' - ');
+  const customerState = customer.state || (customer.gstin ? stateForGstin(customer.gstin)?.name ?? '' : '');
+  const lines = order.lines.map((line, index) => {
+    const detail = [line.variant, line.itemCode].filter(Boolean).join(' · ');
+    const changed = line.ordered !== undefined && line.ordered !== line.count ? `Customer ordered ${formatQuantity(line.ordered)} ${line.pack ?? line.unit}` : '';
+    const rate = line.ratePaise ? `${esc(formatInr(line.ratePaise))}/${esc(line.unit)}${line.rateIncludesTax ? '<div class="m">incl. GST</div>' : ''}` : '—';
+    const amount = line.ratePaise ? esc(formatInr(Math.round(line.quantity * line.ratePaise))) : '—';
+    // The quantity in its unit (all of it, "2000 NOS"); ordered in packs, how many packs under it ("4 Box Pack").
+    const quantity = `<b>${esc(`${formatQuantity(line.quantity)} ${line.unit}`)}</b>${line.pack ? `<div class="m">${esc(`${formatQuantity(line.count)} ${line.pack}`)}</div>` : ''}`;
+    return `<tr><td class="n">${index + 1}</td><td><b>${esc(line.name)}</b>${detail ? `<div class="m">${esc(detail)}</div>` : ''}${changed ? `<div class="m">${esc(changed)}</div>` : ''}</td><td class="r q">${quantity}</td>${rates ? `<td class="r rt">${rate}</td><td class="r am">${amount}</td>` : ''}</tr>`;
+  }).join('');
+  const block = (label: string, rows: string[]) => `<div class="label">${esc(label)}</div>${rows.filter(Boolean).join('')}`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Order #${order.number} - ${esc(orderBuyer(order))}</title><style>
+  @page { size: A4; margin: 12mm; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: Arial, Helvetica, sans-serif; font-size: 12px; color: #1b1f1d; -webkit-text-size-adjust: none; text-size-adjust: none; }
+  table { border-collapse: collapse; width: 100%; }
+  .head td { vertical-align: top; }
+  .head { border-bottom: 2px solid #1b1f1d; }
+  .head .lg { width: 96px; padding: 0 12px 10px 0; }
+  .head .lg img { max-width: 90px; max-height: 64px; object-fit: contain; }
+  .firm { padding-bottom: 10px; }
+  .firm h1 { font-size: 18px; margin: 0 0 3px; }
+  .title { text-align: right; padding-bottom: 10px; white-space: nowrap; }
+  .title h2 { font-size: 22px; margin: 0 0 2px; letter-spacing: 1px; }
+  .m { color: #5b625e; font-size: 11px; margin-top: 2px; }
+  .box { margin-top: 12px; border: 1px solid #cfd5d1; border-radius: 6px; padding: 10px 12px; }
+  .label { font-size: 10px; font-weight: bold; color: #5b625e; letter-spacing: .6px; margin-bottom: 4px; }
+  .buyer { font-size: 15px; font-weight: bold; }
+  .items { margin-top: 12px; }
+  .items th { background: #eef1ef; text-align: left; font-size: 11px; padding: 7px 6px; border-bottom: 1px solid #b9c1bc; }
+  .items td { padding: 7px 6px; border-bottom: 1px solid #e3e7e4; vertical-align: top; }
+  .items th.r { text-align: right; }
+  .items .n { width: 28px; color: #5b625e; }
+  .items .q { width: 120px; white-space: nowrap; }
+  .items .rt { width: 105px; white-space: nowrap; }
+  .items .am { width: 110px; white-space: nowrap; }
+  .r { text-align: right; }
+  thead { display: table-header-group; }
+  tr { page-break-inside: avoid; }
+  .sum { margin-top: 6px; color: #5b625e; font-size: 11px; }
+  .totals { width: 280px; margin: 10px 0 0 auto; }
+  .totals td { padding: 3px 6px; }
+  .totals .t td { font-weight: bold; font-size: 14px; border-top: 1px solid #1b1f1d; padding-top: 6px; }
+  .foot { margin-top: 18px; font-size: 10px; color: #6b736e; }
+  </style></head><body>
+  <table class="head"><tr>
+    ${firm.logo ? `<td class="lg"><img src="${esc(firm.logo)}" alt=""></td>` : ''}
+    <td class="firm"><h1>${esc(firm.name)}</h1>${firm.address ? `<div>${esc(firm.address)}</div>` : ''}${place(firm.state, firm.pincode) ? `<div>${esc(place(firm.state, firm.pincode))}</div>` : ''}${firm.gstin ? `<div>GSTIN: ${esc(firm.gstin)}</div>` : ''}</td>
+    <td class="title"><h2>ORDER</h2><div><b>#${order.number}</b></div><div class="m">${esc(formatDate(order.createdAt, true))}</div></td>
+  </tr></table>
+  <div class="box">${block('CUSTOMER', [
+    `<div class="buyer">${esc(orderBuyer(order))}</div>`,
+    customer.firmName?.trim() ? `<div>${esc(customer.name)}</div>` : '',
+    `<div>Mobile: ${esc(orderMobile(order))}</div>`,
+    customer.gstin ? `<div>GSTIN: ${esc(customer.gstin)}</div>` : '',
+    customer.address ? `<div>${esc(customer.address)}</div>` : '',
+    place(customerState, customer.pincode ?? '') ? `<div>${esc(place(customerState, customer.pincode ?? ''))}</div>` : '',
+  ])}</div>
+  <table class="items"><thead><tr><th class="n">#</th><th>Item</th><th class="r q">Quantity</th>${rates ? '<th class="r rt">Rate</th><th class="r am">Amount</th>' : ''}</tr></thead><tbody>${lines}</tbody></table>
+  <div class="sum">${esc(`${order.lines.length} item${order.lines.length === 1 ? '' : 's'} · ${orderUnitsText(order)}`)}</div>
+  ${rates && totals ? `<table class="totals">
+    <tr><td>Amount</td><td class="r">${esc(formatInr(totals.taxable))}</td></tr>
+    <tr><td>GST</td><td class="r">${esc(formatInr(totals.tax))}</td></tr>
+    <tr class="t"><td>Total (approx.)</td><td class="r">${esc(formatInr(totals.total))}</td></tr>
+  </table><div class="foot r">At the rates shown when the order was placed. The bill may differ.</div>` : ''}
+  ${order.note ? `<div class="box">${block('NOTE FROM THE CUSTOMER', [`<div>${esc(order.note)}</div>`])}</div>` : ''}
+  <div class="foot">Order #${order.number}, placed from the catalogue link on ${esc(formatDate(order.createdAt, true))}.${order.editedAt ? ' Quantities were changed after it was placed.' : ''}</div>
   </body></html>`;
 }
 

@@ -1,23 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Image, Pressable, StyleSheet, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Switch, View } from 'react-native';
 import { router, useLocalSearchParams, useNavigation } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
-import { Button, Card, Chip, EmptyState, Field, IconButton, MoneyField, Notice, ScreenHeader, Segmented, SelectField, Sheet, TextBlock } from '@/components/AppUI';
+import { Button, Card, Chip, EmptyState, Field, IconButton, MoneyField, Notice, ScreenHeader, Segmented, SelectField, Sheet, StatusPill, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { useColors } from '@/hooks/useColors';
-import { firmFor, firmOrMain, formatInr, formatQuantity, GST_RATES, productFirms, withoutFirm, packQuantity, rateWithoutTax, rateWithTax, toUqc, uid, UNIT_OPTIONS, type Product, type ProductPack, type VariantOption } from '@/lib/domain';
+import { baseStock, liveStock, stockKey, firmFor, firmOrMain, formatInr, formatQuantity, GST_RATES, productFirms, withoutFirm, packQuantity, rateWithoutTax, rateWithTax, stockLevel, stockOf, toUqc, uid, UNIT_OPTIONS, type Product, type ProductFormPart, type ProductPack, type VariantOption } from '@/lib/domain';
 import { tr, useLanguage } from '@/lib/i18n';
 import { pickProductPhoto } from '@/lib/pick-photo';
 import { usePhoto } from '@/lib/product-photos';
 import { useAppStore } from '@/state/app-store';
+import { useStockMoves } from '@/state/stock';
 
 type DiscountMode = 'none' | 'percent' | 'unit';
 /** One rate for the product, or a rate for each variant (size, colour, pack). */
 type Pricing = 'single' | 'variants';
 /** `packs`: pack key → how many come in it, as typed. */
-type VariantDraft = { id: string; name: string; itemCode: string; ratePaise: number; packs: Record<string, string> };
+type VariantDraft = { id: string; name: string; itemCode: string; ratePaise: number; packs: Record<string, string>; stock: string; minStock: string; purchasePaise: number };
 /** A pack the product comes in (Pack, Box Pack…); `quantity`: a one-rate product's, as typed. */
 type PackDraft = { key: string; name: string; quantity: string };
 type AttributeDraft = { key: string; name: string; value: string };
@@ -42,8 +43,17 @@ type Draft = {
   /** What "Make variants from options" made them from, shown again when more choices are added. */
   options: VariantOption[];
   packs: PackDraft[];
+  /** Stock in hand of a one-rate product, as typed (starts at 0), and its minimum stock (blank: none). */
+  stock: string;
+  minStock: string;
+  /** Purchase rate of a one-rate product; with variants each has its own. */
+  purchasePaise: number;
+  purchaseIncludesTax: boolean;
 };
-type OptionRow = { key: string; name: string; values: string };
+/** `other`: the name is typed, not one of the usual ones (Size, Length, Brand…). */
+type OptionRow = { key: string; name: string; values: string; other: boolean };
+/** A made variant's rate and item code, typed in the maker before it is added. */
+type VariantEntry = { ratePaise: number; itemCode: string };
 
 const MAX_VARIANTS = 50;
 const MAX_ATTRIBUTES = 12;
@@ -58,6 +68,14 @@ const quantityText = (packs: ProductPack[] | undefined, name: string) => {
 };
 /** Digits and one decimal point. */
 const quantityInput = (value: string) => value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1').slice(0, 9);
+/** Stock as typed → a number: blank is 0, and it is never below 0 (the box takes no minus sign). */
+const stockNumber = (text: string) => Math.max(0, Math.round((Number(text) || 0) * 1000) / 1000);
+const badStock = (text: string) => text.trim() !== '' && !(Number(text) >= 0);
+/** The stock typed, highlighted: green "In stock", red "Low stock" (at or below the minimum) or "Out of stock". */
+function LevelPill({ stock, minimum }: { stock: string; minimum: string }) {
+  const level = stockLevel(stockNumber(stock), stockNumber(minimum));
+  return <StatusPill tone={level === 'ok' ? 'green' : 'red'} icon={level === 'ok' ? 'check' : 'alert-triangle'} label={level === 'ok' ? 'In stock' : level === 'low' ? 'Low stock' : 'Out of stock'} />;
+}
 
 function toDraft(product: Product | undefined, service: boolean): Draft {
   const kind = product?.kind ?? (product ? (/^99/.test(product.hsn) ? 'service' : 'goods') : service ? 'service' : 'goods');
@@ -82,13 +100,20 @@ function toDraft(product: Product | undefined, service: boolean): Draft {
     variants: (product?.variants ?? []).map((item) => ({
       id: item.id, name: item.name, itemCode: item.itemCode ?? '', ratePaise: item.unitPricePaise ?? product?.unitPricePaise ?? 0,
       packs: Object.fromEntries(packs.map((pack) => [pack.key, quantityText(item.packs, pack.name)])),
+      stock: formatQuantity(stockOf(item)),
+      minStock: item.minStock ? formatQuantity(item.minStock) : '',
+      purchasePaise: item.purchasePricePaise ?? 0,
     })),
     options: product?.variantOptions ?? [],
     packs,
+    stock: formatQuantity(stockOf(product)),
+    minStock: product?.minStock ? formatQuantity(product.minStock) : '',
+    purchasePaise: product?.purchasePricePaise ?? 0,
+    purchaseIncludesTax: Boolean(product?.purchaseIncludesTax),
   };
 }
 
-const blankVariant = (): VariantDraft => ({ id: uid('v'), name: '', itemCode: '', ratePaise: 0, packs: {} });
+const blankVariant = (): VariantDraft => ({ id: uid('v'), name: '', itemCode: '', ratePaise: 0, packs: {}, stock: '0', minStock: '', purchasePaise: 0 });
 const isFilled = (item: VariantDraft) => Boolean(item.name.trim() || item.itemCode.trim() || item.ratePaise);
 
 /** "1/2 inch, 3/4 inch" → ["1/2 inch", "3/4 inch"], without blanks or repeats. */
@@ -121,13 +146,22 @@ export default function ProductScreen() {
   const language = useLanguage();
   const existing = id ? store.products.find((item) => item.id === id) : undefined;
   const [productId] = useState(() => existing?.id ?? uid('pr_'));
-  const [draft, setDraft] = useState<Draft>(() => toDraft(existing, kind === 'service'));
+  // The stock shown is the stock in hand now: what was entered plus what saved bills moved.
+  const moves = useStockMoves();
+  const [draft, setDraft] = useState<Draft>(() => toDraft(existing && liveStock(existing, moves), kind === 'service'));
+  /** The stock in hand each part opened with, by stockKey: left as it was, the stock entered is kept as saved. */
+  const openedStock = useRef<Record<string, string>>(Object.fromEntries([[productId, draft.stock], ...draft.variants.map((item) => [stockKey(productId, item.id), item.stock])]));
+  const stockToSave = (key: string, typed: string, saved: number | undefined) => (openedStock.current[key] === typed ? saved : baseStock(stockNumber(typed), moves.get(key) ?? 0));
   const initial = useRef(JSON.stringify(draft));
   /** Set once the screen may close without asking: after Save or Delete, or once the user chose Leave. */
   const leaving = useRef(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [making, setMaking] = useState(false);
+  const [formSettings, setFormSettings] = useState(false);
+  // Parts turned off in the form settings are hidden for every product; what a product already has in them is kept.
+  const hiddenParts = new Set(store.business?.productFormHidden ?? []);
+  const shows = (part: ProductFormPart) => !hiddenParts.has(part);
   /** A new photo (data URI), null when removed, undefined when unchanged. */
   const [photo, setPhoto] = useState<string | null | undefined>(undefined);
   const savedPhoto = usePhoto(store.photoScope, existing?.id, existing?.photoAt);
@@ -149,6 +183,10 @@ export default function ProductScreen() {
   const set = <K extends keyof Draft>(key: K, value: Draft[K], errorKey: string = key) => {
     setDraft((current) => ({ ...current, [key]: value }));
     setErrors((current) => (current[errorKey] ? { ...current, [errorKey]: '' } : current));
+  };
+  const setVariantStock = (variantId: string, change: Pick<Partial<VariantDraft>, 'stock' | 'minStock'>) => {
+    setDraft((current) => ({ ...current, variants: current.variants.map((item) => (item.id === variantId ? { ...item, ...change } : item)) }));
+    setErrors((current) => ({ ...current, [`stock-${variantId}`]: '', [`min-${variantId}`]: '' }));
   };
   const setVariant = (variantId: string, change: Partial<VariantDraft>) => {
     setDraft((current) => ({ ...current, variants: current.variants.map((item) => (item.id === variantId ? { ...item, ...change } : item)) }));
@@ -181,17 +219,6 @@ export default function ProductScreen() {
     }
     setDraft((current) => ({ ...current, attributes: [...current.attributes, { key: uid('a'), name: '', value: '' }] }));
   };
-  const addVariant = () => {
-    const open = draft.variants.filter((item) => !item.name.trim() || !item.ratePaise);
-    if (open.length) {
-      const missing = (item: VariantDraft) => (!item.name.trim() && !item.ratePaise ? 'Type its name and rate first.' : !item.name.trim() ? 'Type its name first.' : 'Type its rate first.');
-      setErrors((current) => ({ ...current, ...Object.fromEntries(open.map((item) => [`variant-${item.id}`, missing(item)])) }));
-      dialog.toast(open.length === 1 ? `Fill in Variant ${draft.variants.indexOf(open[0]!) + 1} first.` : 'Fill in the variants above first.', 'danger');
-      return;
-    }
-    setDraft((current) => ({ ...current, variants: [...current.variants, blankVariant()] }));
-    setErrors((current) => ({ ...current, variants: '' }));
-  };
 
   const addPack = () => {
     const open = draft.packs.filter((item) => !item.name.trim());
@@ -217,14 +244,19 @@ export default function ProductScreen() {
     ? `${formatInr(rateWithoutTax(paise, draft.taxRate, true))} + GST ${draft.taxRate}%`
     : `${formatInr(rateWithTax(paise, draft.taxRate))} with GST ${draft.taxRate}%`);
   const rateHint = draft.ratePaise ? gstHint(draft.ratePaise) : 'Optional — fills the rate when you add it to an invoice';
+  const purchaseHint = (paise: number) => (draft.purchaseIncludesTax
+    ? `${formatInr(rateWithoutTax(paise, draft.taxRate, true))} + GST ${draft.taxRate}%`
+    : `${formatInr(rateWithTax(paise, draft.taxRate))} with GST ${draft.taxRate}%`);
   const variantsMode = draft.pricing === 'variants';
 
   // Variants start with two empty rows; going back to one rate asks before dropping filled ones.
   const choosePricing = async (value: Pricing) => {
     if (value === draft.pricing) return;
     if (value === 'variants') {
-      setDraft((current) => ({ ...current, pricing: 'variants', variants: current.variants.length ? current.variants : [blankVariant(), blankVariant()] }));
+      // No empty rows to fill: the variants are made from options (Size: 1/2, 3/4, 1), each with its rate.
+      setDraft((current) => ({ ...current, pricing: 'variants' }));
       setErrors((current) => ({ ...current, variants: '', discount: '' }));
+      if (!draft.variants.some(isFilled)) setMaking(true);
       return;
     }
     const filled = draft.variants.filter(isFilled).length;
@@ -244,11 +276,21 @@ export default function ProductScreen() {
   const unit = draft.unit || 'NOS';
   const withoutRate = filledVariants.filter((item) => !item.ratePaise).length;
   // Blank rows are replaced; pairings already in the list are left as they are.
-  const makeVariants = (options: VariantOption[], names: string[]) => {
-    setDraft((current) => ({ ...current, options, variants: [...current.variants.filter(isFilled), ...names.map((name) => ({ ...blankVariant(), name }))] }));
+  const makeVariants = (options: VariantOption[], names: string[], entries: Record<string, VariantEntry>) => {
+    const made = names.map((name) => {
+      const entry = entries[name.toLowerCase()];
+      return { ...blankVariant(), name, ratePaise: entry?.ratePaise ?? 0, itemCode: entry?.itemCode.trim() ?? '' };
+    });
+    setDraft((current) => ({ ...current, options, variants: [...current.variants.filter(isFilled), ...made] }));
     setErrors((current) => ({ ...current, variants: '' }));
     setMaking(false);
-    dialog.toast(names.length === 1 ? 'Added 1 variant. Type its rate.' : `Added ${names.length} variants. Type each one's rate.`, 'success');
+    const unrated = made.filter((item) => !item.ratePaise).length;
+    dialog.toast(
+      !unrated ? (made.length === 1 ? 'Added 1 variant.' : `Added ${made.length} variants.`)
+        : unrated === made.length ? (made.length === 1 ? 'Added 1 variant. Type its rate.' : `Added ${made.length} variants. Type each one's rate.`)
+          : `Added ${made.length} variants · ${unrated} without a rate.`,
+      'success',
+    );
   };
 
   const save = async () => {
@@ -283,6 +325,12 @@ export default function ProductScreen() {
       else if (!variantsMode && badQuantity(pack.quantity)) next[`pack-${pack.key}`] = 'Enter how many come in it, e.g. 100.';
       packNames.add(key);
       if (variantsMode) for (const item of variants) if (badQuantity(item.packs[pack.key])) next[`packqty-${item.id}`] = 'Enter how many come in each pack, e.g. 100.';
+    }
+    if (!service) {
+      if (!variantsMode && badStock(draft.stock)) next.stock = 'Enter the stock, e.g. 25.';
+      for (const item of variants) if (badStock(item.stock)) next[`stock-${item.id}`] = 'Enter the stock, e.g. 25.';
+      if (!variantsMode && badStock(draft.minStock)) next.minStock = 'Enter the minimum stock, e.g. 10.';
+      for (const item of variants) if (badStock(item.minStock)) next[`min-${item.id}`] = 'Enter the minimum stock, e.g. 10.';
     }
     setErrors(next);
     if (Object.keys(next).length) {
@@ -327,10 +375,14 @@ export default function ProductScreen() {
         variantOptions: variants.length && draft.options.length ? draft.options : undefined,
         variants: variants.length ? variants.map((item) => {
           const itemPacks = packsOf((key) => item.packs[key]);
-          return { id: item.id, name: item.name.trim(), ...(item.itemCode.trim() ? { itemCode: item.itemCode.trim() } : {}), ...(item.ratePaise ? { unitPricePaise: item.ratePaise } : {}), ...(itemPacks.length ? { packs: itemPacks } : {}) };
+          return { id: item.id, name: item.name.trim(), ...(item.itemCode.trim() ? { itemCode: item.itemCode.trim() } : {}), ...(item.ratePaise ? { unitPricePaise: item.ratePaise } : {}), ...(itemPacks.length ? { packs: itemPacks } : {}), ...(item.purchasePaise ? { purchasePricePaise: item.purchasePaise } : {}), ...(service ? {} : { stock: stockToSave(stockKey(productId, item.id), item.stock, existing?.variants?.find((variant) => variant.id === item.id)?.stock), ...(stockNumber(item.minStock) ? { minStock: stockNumber(item.minStock) } : {}) }) };
         }) : undefined,
         packNames: named.length ? named.map((pack) => pack.name) : undefined,
         packs: ownPacks.length ? ownPacks : undefined,
+        stock: service || variantsMode ? undefined : stockToSave(productId, draft.stock, existing?.stock),
+        minStock: service || variantsMode || !stockNumber(draft.minStock) ? undefined : stockNumber(draft.minStock),
+        purchasePricePaise: variantsMode || !draft.purchasePaise ? undefined : draft.purchasePaise,
+        purchaseIncludesTax: draft.purchaseIncludesTax && (variantsMode ? variants.some((item) => item.purchasePaise > 0) : draft.purchasePaise > 0) ? true : undefined,
         photoAt: photoAt || undefined,
       });
       dialog.toast(`${Word} saved`, 'success');
@@ -394,7 +446,7 @@ export default function ProductScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
-      <ScreenHeader title={existing ? `Edit ${Word.toLowerCase()}` : `New ${Word.toLowerCase()}`} subtitle="Synced to your account" onBack={() => void leave()} />
+      <ScreenHeader title={existing ? `Edit ${Word.toLowerCase()}` : `New ${Word.toLowerCase()}`} subtitle="Synced to your account" onBack={() => void leave()} right={store.business ? <IconButton icon="settings" accessibilityLabel="Form settings" onPress={() => setFormSettings(true)} /> : undefined} />
       <KeyboardAwareScrollViewCompat contentContainerStyle={[styles.body, { paddingBottom: 24 }]} keyboardShouldPersistTaps="handled">
         {sharedFirms.length > 1 ? <Notice title={`In ${sharedFirms.length} firms`} body={`${sharedFirms.map(firmName).join(', ')}. It is saved once, so a change here shows in all of them.`} /> : null}
         <Card>
@@ -423,7 +475,7 @@ export default function ProductScreen() {
             <View style={{ flex: 1 }}><SelectField label="Unit" value={draft.unit ? toUqc(draft.unit) : ''} placeholder="NOS – Numbers" options={UNIT_OPTIONS} onSelect={(value) => set('unit', value)} /></View>
           </View>
           <SelectField label="GST rate" value={String(draft.taxRate)} placeholder="18%" options={GST_RATES.map((rate) => ({ value: String(rate), label: `${rate}%` }))} onSelect={(value) => set('taxRate', Number(value))} />
-          <View style={{ gap: 7 }}>
+          {shows('variants') || variantsMode ? <View style={{ gap: 7 }}>
             <TextBlock size={13} weight="semibold">Pricing</TextBlock>
             <Segmented options={[{ value: 'single', label: 'One rate' }, { value: 'variants', label: 'Variants' }]} value={draft.pricing} onChange={(value) => void choosePricing(value)} />
             <TextBlock size={12} color={colors.mutedForeground}>
@@ -431,9 +483,16 @@ export default function ProductScreen() {
                 ? (service ? 'Add each plan or package with its own rate. Each one is picked on its own when you make an invoice.' : 'Add each size, brand, weight or pack with its own rate. Each one is picked on its own when you make an invoice.')
                 : (service ? 'Has plans or packages at different rates? Choose Variants.' : 'Rate changes with size, length, brand or weight? Choose Variants.')}
             </TextBlock>
-          </View>
+          </View> : null}
           {variantsMode ? null : <MoneyField label="Sale rate per unit" paise={draft.ratePaise} onChange={(value) => set('ratePaise', value)} hint={rateHint} />}
           <Segmented options={[{ value: 'without', label: 'Without GST' }, { value: 'with', label: 'With GST' }]} value={draft.rateIncludesTax ? 'with' : 'without'} onChange={(value) => set('rateIncludesTax', value === 'with')} />
+          {shows('purchase') ? <View style={{ gap: 7 }}>
+            {variantsMode
+              ? <TextBlock size={13} weight="semibold">Purchase rate</TextBlock>
+              : <MoneyField label="Purchase rate per unit" paise={draft.purchasePaise} onChange={(value) => set('purchasePaise', value)} hint={draft.purchasePaise ? purchaseHint(draft.purchasePaise) : 'Optional — what you buy it at. Fills the rate on a purchase bill.'} />}
+            <Segmented options={[{ value: 'without', label: 'Without GST' }, { value: 'with', label: 'With GST' }]} value={draft.purchaseIncludesTax ? 'with' : 'without'} onChange={(value) => set('purchaseIncludesTax', value === 'with')} />
+            <TextBlock size={12} color={colors.mutedForeground}>{variantsMode ? 'Type each variant\'s purchase rate below. It is never shown in your catalogue.' : 'The purchase rate is never shown in your catalogue.'}</TextBlock>
+          </View> : null}
           {variantsMode ? <>
             {filledVariants.length ? <TextBlock size={12} weight="semibold" color={withoutRate ? colors.warningForeground : colors.mutedForeground}>
               {withoutRate ? `${filledVariants.length} ${filledVariants.length === 1 ? 'variant' : 'variants'} · ${withoutRate} without a rate` : filledVariants.length === 1 ? '1 variant' : `${filledVariants.length} variants`}
@@ -450,11 +509,11 @@ export default function ProductScreen() {
                   <View style={{ flex: 1 }}><Field label="Item code" value={item.itemCode} onChangeText={(value) => setVariant(item.id, { itemCode: value.replace(/\s+/g, ' ').toUpperCase() })} autoCapitalize="characters" maxLength={40} placeholder="Optional" /></View>
                 </View>
                 {item.ratePaise ? <TextBlock size={12} color={colors.mutedForeground}>{gstHint(item.ratePaise)}</TextBlock> : null}
+                {shows('purchase') ? <MoneyField label={draft.purchaseIncludesTax ? 'Purchase rate with GST' : 'Purchase rate'} paise={item.purchasePaise} onChange={(value) => setVariant(item.id, { purchasePaise: value })} hint={item.purchasePaise ? purchaseHint(item.purchasePaise) : undefined} /> : null}
               </View>
             ))}
             {errors.variants ? <TextBlock size={12} color={colors.dangerForeground}>{errors.variants}</TextBlock> : null}
-            {draft.variants.length < MAX_VARIANTS ? <Button title="Add a variant" icon="plus" variant="outline" size="sm" onPress={addVariant} testID="product-add-variant" /> : null}
-            <Button title="Make variants from options" icon="layers" variant="outline" size="sm" onPress={() => setMaking(true)} testID="product-make-variants" />
+            <Button title="Make variants from options" icon="layers" variant={draft.variants.length ? 'outline' : undefined} size="sm" onPress={() => setMaking(true)} testID="product-make-variants" />
             <TextBlock size={12} color={colors.mutedForeground}>{service ? 'Type the plans and durations once: every pairing is added, each with its own rate.' : 'Type the sizes, lengths, brands or classes once: every pairing is added, each with its own rate.'}</TextBlock>
           </> : null}
           <View style={{ gap: 7 }}>
@@ -466,7 +525,35 @@ export default function ProductScreen() {
           </View>
         </Card>
 
-        {service ? null : (
+        {service || !shows('stock') ? null : (
+          <Card>
+            <TextBlock size={15} weight="bold">Stock</TextBlock>
+            <TextBlock size={12} color={colors.mutedForeground}>{`How many ${unit} you have now. Sales invoices and delivery challans take it out, purchase bills bring it in. It never goes below 0, and at or below the minimum stock it shows as Low stock.`}</TextBlock>
+            {!variantsMode ? <>
+              <View style={styles.row}>
+                <View style={{ flex: 1 }}><Field label={`Stock in hand (${unit})`} value={draft.stock} onChangeText={(value) => set('stock', quantityInput(value))} error={errors.stock} keyboardType="decimal-pad" maxLength={9} placeholder="0" selectTextOnFocus testID="product-stock" /></View>
+                <View style={{ flex: 1 }}><Field label="Minimum stock" value={draft.minStock} onChangeText={(value) => set('minStock', quantityInput(value))} error={errors.minStock} keyboardType="decimal-pad" maxLength={9} placeholder="Optional" selectTextOnFocus testID="product-min-stock" /></View>
+              </View>
+              <LevelPill stock={draft.stock} minimum={draft.minStock} />
+            </> : filledVariants.length ? <>
+              {filledVariants.map((item, index) => (
+                <View key={item.id} style={{ gap: 4 }}>
+                  <View style={styles.levelRow}>
+                    <TextBlock size={14} weight="semibold" style={{ flex: 1 }}>{item.name.trim() || `Variant ${index + 1}`}</TextBlock>
+                    <LevelPill stock={item.stock} minimum={item.minStock} />
+                  </View>
+                  <View style={styles.row}>
+                    <View style={{ flex: 1 }}><Field label="Stock" value={item.stock} onChangeText={(value) => setVariantStock(item.id, { stock: quantityInput(value) })} error={errors[`stock-${item.id}`]} keyboardType="decimal-pad" maxLength={9} placeholder="0" selectTextOnFocus testID={`product-variant-stock-${index}`} /></View>
+                    <View style={{ flex: 1 }}><Field label="Minimum stock" value={item.minStock} onChangeText={(value) => setVariantStock(item.id, { minStock: quantityInput(value) })} error={errors[`min-${item.id}`]} keyboardType="decimal-pad" maxLength={9} placeholder="Optional" selectTextOnFocus testID={`product-variant-min-${index}`} /></View>
+                  </View>
+                </View>
+              ))}
+              <TextBlock size={13} weight="semibold">{`Total stock: ${formatQuantity(filledVariants.reduce((sum, item) => sum + stockNumber(item.stock), 0))} ${unit}`}</TextBlock>
+            </> : <TextBlock size={12} color={colors.mutedForeground}>Make your variants above, then type the stock of each one.</TextBlock>}
+          </Card>
+        )}
+
+        {service || !shows('packing') ? null : (
           <Card>
             <TextBlock size={15} weight="bold">Packing</TextBlock>
             <TextBlock size={12} color={colors.mutedForeground}>{`How many ${unit} come in a pack, box pack or bag. Shown in your catalogue.`}</TextBlock>
@@ -499,17 +586,17 @@ export default function ProductScreen() {
           </Card>
         )}
 
-        <Card>
+        {shows('category') ? <Card>
           <TextBlock size={15} weight="bold">Category</TextBlock>
           <Field label="Category" value={draft.category} onChangeText={(value) => set('category', value)} autoCapitalize="words" maxLength={60} placeholder="Optional, e.g. Paints" testID="product-category" />
           <Suggestions options={categories} value={draft.category} onPick={(value) => set('category', value)} />
-          {draft.category.trim() ? <>
+          {draft.category.trim() && shows('subCategory') ? <>
             <Field label="Sub category" value={draft.subCategory} onChangeText={(value) => set('subCategory', value)} autoCapitalize="words" maxLength={60} placeholder="Optional, e.g. Interior" testID="product-subcategory" />
             <Suggestions options={subCategories} value={draft.subCategory} onPick={(value) => set('subCategory', value)} />
           </> : null}
-        </Card>
+        </Card> : null}
 
-        <Card>
+        {shows('details') ? <Card>
           <TextBlock size={15} weight="bold">Description and details</TextBlock>
           <Field label="Description" value={draft.description} onChangeText={(value) => set('description', value)} multiline maxLength={500} placeholder="Optional — shown in your catalogue" testID="product-description" />
           {draft.attributes.map((item) => (
@@ -523,15 +610,17 @@ export default function ProductScreen() {
             </View>
           ))}
           {draft.attributes.length < MAX_ATTRIBUTES ? <Button title="Add a detail (brand, size, material…)" icon="plus" variant="outline" size="sm" onPress={addDetail} testID="product-add-detail" /> : null}
-        </Card>
+        </Card> : null}
 
         <TextBlock size={11} color={colors.mutedForeground}>Editing saved details never changes invoices or bills you already created.</TextBlock>
       </KeyboardAwareScrollViewCompat>
+      <FormSettings visible={formSettings} onClose={() => setFormSettings(false)} service={service} />
       <VariantMaker
         visible={making}
         onClose={() => setMaking(false)}
         service={service}
         saved={draft.options}
+        withTax={draft.rateIncludesTax}
         taken={new Set(filledVariants.map((item) => item.name.trim().toLowerCase()))}
         room={MAX_VARIANTS - filledVariants.length}
         onMake={makeVariants}
@@ -548,7 +637,7 @@ const OPTION_NAMES = ['Size', 'Length', 'Brand', 'Class', 'Weight', 'Colour', 'P
 const SERVICE_OPTION_NAMES = ['Plan', 'Duration'];
 /** Example choices for an option, by its name. */
 const EXAMPLES: Record<string, string> = {
-  size: 'e.g. 1/2 inch, 3/4 inch, 1 inch',
+  size: 'e.g. 1/2, 3/4, 1',
   length: 'e.g. 3 mtr, 6 mtr',
   brand: 'e.g. Brand A, Brand B',
   class: 'e.g. Class B, Class C',
@@ -558,47 +647,124 @@ const EXAMPLES: Record<string, string> = {
   plan: 'e.g. Basic, Premium',
   duration: 'e.g. Monthly, Yearly',
 };
+/** Choices one tap fills in, for an option by its name. */
+const QUICK_CHOICES: Record<string, string> = { size: '1/2, 3/4, 1' };
 
 /**
  * Makes a variant for every pairing of the choices typed for up to 3 options (Size × Length,
- * Brand × Class, Weight…). Each one's rate is typed afterwards: no rate is worked out from another.
- * Pairings already in the list are skipped, so more choices can be added later.
+ * Brand × Class, Weight…). The option's name is picked (Size first), or typed under Other.
+ * Once there are choices, each new variant's rate and item code are typed here: no rate is worked
+ * out from another. Pairings already in the list are skipped, so more choices can be added later.
  */
-function VariantMaker({ visible, onClose, service, saved, taken, room, onMake }: {
+const FORM_PARTS: { part: ProductFormPart; title: string; detail: string; serviceDetail?: string; goodsOnly?: boolean }[] = [
+  { part: 'stock', title: 'Stock', detail: 'Stock in hand and minimum stock', goodsOnly: true },
+  { part: 'purchase', title: 'Purchase rate', detail: 'What you buy it at, with or without GST' },
+  { part: 'category', title: 'Category', detail: 'Groups your list and catalogue' },
+  { part: 'subCategory', title: 'Sub category', detail: 'A group inside the category' },
+  { part: 'packing', title: 'Packing', detail: 'Pack, box pack or bag', goodsOnly: true },
+  { part: 'details', title: 'Description and details', detail: 'Description, brand, size, material…' },
+  { part: 'variants', title: 'Variants', detail: 'Size, length, brand or weight, each with its own rate', serviceDetail: 'Plans or packages, each with its own rate' },
+];
+
+/** The gear on the product form: turns parts of the form on or off for every product, synced to the account.
+ * A service has no stock or packing, so those two switches are not offered for it. */
+function FormSettings({ visible, onClose, service }: { visible: boolean; onClose: () => void; service: boolean }) {
+  const store = useAppStore();
+  const colors = useColors();
+  const business = store.business;
+  const hidden = business?.productFormHidden ?? [];
+  const toggle = (part: ProductFormPart, on: boolean) => {
+    if (!business) return;
+    const next = on ? hidden.filter((other) => other !== part) : [...new Set([...hidden, part])];
+    void store.saveBusiness({ ...business, productFormHidden: next });
+  };
+  return (
+    <Sheet visible={visible} onClose={onClose} title="Form settings" subtitle="Choose what this form shows. A part you turn off is hidden for every product; what is already saved in it is kept.">
+      <View style={{ paddingHorizontal: 18 }}>
+        {FORM_PARTS.filter((item) => !(service && item.goodsOnly)).map((item) => {
+          const needsCategory = item.part === 'subCategory' && hidden.includes('category');
+          const on = !hidden.includes(item.part) && !needsCategory;
+          return (
+            <View key={item.part} style={[styles.settingRow, { borderColor: colors.border }]}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <TextBlock size={14} weight="semibold" color={needsCategory ? colors.mutedForeground : undefined}>{item.title}</TextBlock>
+                <TextBlock size={12} color={colors.mutedForeground}>{needsCategory ? 'Turn on Category to use it.' : (service && item.serviceDetail) || item.detail}</TextBlock>
+              </View>
+              <Switch value={on} disabled={needsCategory} onValueChange={(value) => toggle(item.part, value)} trackColor={{ false: colors.border, true: colors.primary }} thumbColor="#ffffff" accessibilityLabel={item.title} testID={`form-part-${item.part}`} />
+            </View>
+          );
+        })}
+      </View>
+    </Sheet>
+  );
+}
+
+function VariantMaker({ visible, onClose, service, saved, withTax, taken, room, onMake }: {
   visible: boolean;
   onClose: () => void;
   service: boolean;
   saved: VariantOption[];
+  /** Rates are typed with GST. */
+  withTax: boolean;
   /** Names already in the list, in lower case. */
   taken: Set<string>;
   /** How many more variants fit. */
   room: number;
-  onMake: (options: VariantOption[], names: string[]) => void;
+  onMake: (options: VariantOption[], names: string[], entries: Record<string, VariantEntry>) => void;
 }) {
   const colors = useColors();
   const language = useLanguage();
+  const known = service ? SERVICE_OPTION_NAMES : OPTION_NAMES;
+  const label = (name: string) => tr(name, language);
+  /** `typed` is this usual name, in English or as the app shows it. */
+  const matches = (typed: string, name: string) => {
+    const text = typed.trim().toLowerCase();
+    return Boolean(text) && (text === name.toLowerCase() || text === label(name).toLowerCase());
+  };
+  /** A new option row, named with the first usual name no other row has: Size, then Length… */
+  const freeRow = (names: string[]): OptionRow => {
+    const name = known.find((item) => !names.some((other) => matches(other, item)));
+    return { key: uid('o'), name: name ? label(name) : '', values: '', other: !name };
+  };
   const [rows, setRows] = useState<OptionRow[]>([]);
+  const [entries, setEntries] = useState<Record<string, VariantEntry>>({});
   useEffect(() => {
     if (!visible) return;
-    const start = saved.map((item) => ({ key: uid('o'), name: item.name, values: item.values.join(', ') }));
-    while (start.length < 2) start.push({ key: uid('o'), name: '', values: '' });
+    const start = saved.map((item) => ({ key: uid('o'), name: item.name, values: item.values.join(', '), other: !known.some((name) => matches(item.name, name)) }));
+    if (!start.length) start.push(freeRow([]));
     setRows(start);
+    setEntries({});
     // Filled in each time the sheet opens, from what the variants were last made from.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
   const setRow = (key: string, change: Partial<OptionRow>) => setRows((current) => current.map((row) => (row.key === key ? { ...row, ...change } : row)));
+  const setEntry = (name: string, change: Partial<VariantEntry>) => setEntries((current) => {
+    const key = name.toLowerCase();
+    const before = current[key] ?? { ratePaise: 0, itemCode: '' };
+    return { ...current, [key]: { ...before, ...change } };
+  });
 
   const choices = rows.map((row) => splitChoices(row.values));
   const used = rows.map((row, index) => ({ name: row.name.trim(), values: choices[index] })).filter((item) => item.values.length);
   const names = used.length ? pairings(used.map((item) => item.values)) : [];
   const fresh = names.filter((name) => !taken.has(name.toLowerCase()));
   const tooMany = fresh.length > room;
-  const suggestions = (service ? SERVICE_OPTION_NAMES : OPTION_NAMES).map((name) => tr(name, language));
-  const example = (name: string) => {
+  /** An Other option with choices but no name yet. */
+  const unnamed = rows.some((row, index) => row.other && !row.name.trim() && choices[index].length);
+  const keyOf = (name: string) => {
     const typed = name.trim().toLowerCase();
-    const known = Object.keys(EXAMPLES).find((key) => key === typed || tr(key.charAt(0).toUpperCase() + key.slice(1), language).toLowerCase() === typed);
-    return known ? EXAMPLES[known] : service ? 'e.g. Basic, Premium' : 'e.g. Small, Medium, Large';
+    return Object.keys(EXAMPLES).find((key) => key === typed || tr(key.charAt(0).toUpperCase() + key.slice(1), language).toLowerCase() === typed);
   };
+  const example = (name: string) => {
+    const key = keyOf(name);
+    return key ? EXAMPLES[key] : service ? 'e.g. Basic, Premium' : 'e.g. Small, Medium, Large';
+  };
+  const quick = (row: OptionRow) => {
+    const key = row.other ? undefined : keyOf(row.name);
+    return key ? QUICK_CHOICES[key] : undefined;
+  };
+  const showRates = fresh.length > 0 && !tooMany;
+  const unrated = showRates ? fresh.filter((name) => !(entries[name.toLowerCase()]?.ratePaise > 0)).length : 0;
   const summary = !names.length ? ''
     : tooMany ? `That makes ${fresh.length} new variants, but only ${room} more fit. A product can have up to ${MAX_VARIANTS}.`
       : !fresh.length ? 'All of these are already in the list.'
@@ -612,7 +778,7 @@ function VariantMaker({ visible, onClose, service, saved, taken, room, onMake }:
       title="Make variants from options"
       subtitle="Every pairing of the choices becomes a variant. You type each rate yourself."
       tall
-      footer={<Button title={!fresh.length || tooMany ? 'Make variants' : fresh.length === 1 ? 'Make 1 variant' : `Make ${fresh.length} variants`} icon="check" disabled={!fresh.length || tooMany} onPress={() => onMake(used, fresh)} testID="variant-maker-make" />}
+      footer={<Button title={!fresh.length || tooMany ? 'Make variants' : fresh.length === 1 ? 'Make 1 variant' : `Make ${fresh.length} variants`} icon="check" disabled={!fresh.length || tooMany || unnamed} onPress={() => onMake(used, fresh, entries)} testID="variant-maker-make" />}
     >
       <View style={{ paddingHorizontal: 18, gap: 12 }}>
         {rows.map((row, index) => (
@@ -621,23 +787,49 @@ function VariantMaker({ visible, onClose, service, saved, taken, room, onMake }:
               <TextBlock size={13} weight="bold" style={{ flex: 1 }}>{`Option ${index + 1}`}</TextBlock>
               {rows.length > 1 ? <IconButton icon="x" accessibilityLabel={`Remove option ${index + 1}`} onPress={() => setRows((current) => current.filter((other) => other.key !== row.key))} /> : null}
             </View>
-            <Field label="Option name" value={row.name} onChangeText={(value) => setRow(row.key, { name: value })} autoCapitalize="words" maxLength={30} placeholder={(service ? ['e.g. Plan', 'e.g. Duration'] : ['e.g. Size', 'e.g. Length', 'e.g. Brand'])[index] ?? 'e.g. Size'} />
-            {row.name.trim() ? null : (
-              <View style={styles.chips}>
-                {suggestions.filter((name) => !rows.some((other) => other.name.trim().toLowerCase() === name.toLowerCase())).map((name) => (
-                  <Chip key={name} label={name} selected={false} onPress={() => setRow(row.key, { name })} />
+            <View style={{ gap: 8 }}>
+              <TextBlock size={13} weight="semibold">Option name</TextBlock>
+              <View style={styles.optionChips}>
+                {known.filter((name) => (!row.other && matches(row.name, name)) || !rows.some((other) => other.key !== row.key && !other.other && matches(other.name, name))).map((name) => (
+                  <Chip key={name} label={label(name)} selected={!row.other && matches(row.name, name)} onPress={() => setRow(row.key, { name: label(name), other: false })} />
                 ))}
+                <Chip label={label('Other')} selected={row.other} onPress={() => { if (!row.other) setRow(row.key, { name: '', other: true }); }} />
               </View>
-            )}
-            <Field label="Choices" value={row.values} onChangeText={(value) => setRow(row.key, { values: value })} maxLength={400} placeholder={example(row.name)} hint={choices[index].length === 1 ? '1 choice' : choices[index].length ? `${choices[index].length} choices` : 'Separate them with commas.'} />
+              {row.other ? <Field label="Name of this option" value={row.name} onChangeText={(value) => setRow(row.key, { name: value })} autoCapitalize="words" maxLength={30} placeholder="e.g. Grade, Thickness" autoFocus={!row.name} error={row.other && !row.name.trim() && choices[index].length ? 'Type the name of this option.' : undefined} testID={`variant-option-name-${index}`} /> : null}
+            </View>
+            <Field label="Choices" value={row.values} onChangeText={(value) => setRow(row.key, { values: value })} maxLength={400} placeholder={example(row.other ? '' : row.name)} hint={choices[index].length === 1 ? '1 choice' : choices[index].length ? `${choices[index].length} choices` : 'Separate them with commas.'} testID={`variant-option-choices-${index}`} />
+            {!row.values.trim() && quick(row) ? (
+              <View style={styles.chips}>
+                <Chip label={quick(row) as string} selected={false} onPress={() => setRow(row.key, { values: quick(row) as string })} />
+              </View>
+            ) : null}
           </View>
         ))}
-        {rows.length < MAX_OPTIONS ? <Button title="Add another option" icon="plus" variant="outline" size="sm" onPress={() => setRows((current) => [...current, { key: uid('o'), name: '', values: '' }])} /> : null}
+        {rows.length < MAX_OPTIONS ? <Button title="Add another option" icon="plus" variant="outline" size="sm" onPress={() => setRows((current) => [...current, freeRow(current.filter((row) => !row.other).map((row) => row.name))])} /> : null}
         {names.length ? (
           <View style={[styles.preview, { backgroundColor: colors.muted }]}>
             <TextBlock size={13} weight="semibold" color={tooMany ? colors.dangerForeground : undefined}>{summary}</TextBlock>
-            {fresh.length && !tooMany ? <TextBlock size={12} color={colors.mutedForeground}>{fresh.slice(0, 8).join('   ·   ')}</TextBlock> : null}
-            {fresh.length > 8 && !tooMany ? <TextBlock size={12} color={colors.mutedForeground}>{`+ ${fresh.length - 8} more`}</TextBlock> : null}
+          </View>
+        ) : null}
+        {showRates ? (
+          <View style={{ gap: 10 }}>
+            <View style={{ gap: 3 }}>
+              <TextBlock size={15} weight="bold">Rate and item code of each variant</TextBlock>
+              <TextBlock size={12} color={colors.mutedForeground}>{withTax ? 'Type each rate with GST. The item code is optional.' : 'Type each rate without GST. The item code is optional.'}</TextBlock>
+            </View>
+            {fresh.map((name, index) => {
+              const entry = entries[name.toLowerCase()];
+              return (
+                <View key={name.toLowerCase()} style={[styles.variant, { borderColor: colors.border }]}>
+                  <TextBlock size={14} weight="semibold">{name}</TextBlock>
+                  <View style={styles.row}>
+                    <View style={{ flex: 1 }}><MoneyField label={withTax ? 'Rate with GST' : 'Rate'} paise={entry?.ratePaise ?? 0} onChange={(value) => setEntry(name, { ratePaise: value })} /></View>
+                    <View style={{ flex: 1 }}><Field label="Item code" value={entry?.itemCode ?? ''} onChangeText={(value) => setEntry(name, { itemCode: value.replace(/\s+/g, ' ').toUpperCase() })} autoCapitalize="characters" maxLength={40} placeholder="Optional" testID={`variant-maker-code-${index}`} /></View>
+                  </View>
+                </View>
+              );
+            })}
+            {unrated ? <TextBlock size={12} color={colors.warningForeground}>{unrated === 1 ? '1 variant without a rate. You can type it later too.' : `${unrated} variants without a rate. You can type them later too.`}</TextBlock> : null}
           </View>
         ) : null}
       </View>
@@ -666,6 +858,9 @@ const styles = StyleSheet.create({
   photoImage: { width: '100%', height: '100%' },
   variant: { borderWidth: 1, borderRadius: 12, padding: 12, gap: 10 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: -4 },
+  optionChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  levelRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  settingRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   preview: { borderRadius: 12, padding: 12, gap: 6 },
   footer: { flexDirection: 'row', gap: 10, paddingHorizontal: 18, paddingTop: 12, borderTopWidth: 1 },
 });
