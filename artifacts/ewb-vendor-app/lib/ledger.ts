@@ -138,8 +138,11 @@ export function periodRange(period: Period, now = today()): { from: string; to: 
 
 export const inPeriod = (date: string, range: { from: string; to: string }) => date >= range.from && date <= range.to;
 
-/** A party is the same business by GSTIN, else by name. */
-export const partyKey = (name?: string, gstin?: string) => (gstin?.trim() ? gstin.trim().toUpperCase() : `name:${(name ?? '').trim().toLowerCase()}`);
+/** A party is the same business by GSTIN, else by name ("URP", an unregistered person, is no GSTIN: many parties have it). */
+export const partyKey = (name?: string, gstin?: string) => {
+  const id = (gstin ?? '').trim().toUpperCase();
+  return id && id !== 'URP' ? id : `name:${(name ?? '').trim().toLowerCase()}`;
+};
 
 /**
  * Credit note: money back to the buyer (sales) or from the seller (purchase). Delivery challans and
@@ -261,10 +264,11 @@ export function partyStatementForRange(invoices: Invoice[], entries: Entry[], ke
   return { name: statement.name, gstin: statement.gstin, opening, rows: upTo.filter((row) => row.date >= range.from), balance: upTo.length ? upTo[upTo.length - 1]!.balance : 0 };
 }
 
-/** What is still unpaid on an invoice or purchase bill after the payments made against it. */
-export function amountDue(invoice: Invoice, entries: Entry[]) {
+/** What is still unpaid on an invoice or purchase bill after the payments and the credit notes (from `invoices`) made against it. */
+export function amountDue(invoice: Invoice, entries: Entry[], invoices: Invoice[]) {
+  const returned = invoices.filter((note) => note.refInvoiceId === invoice.id && !note.unsaved && note.status !== 'draft' && ledgerSign(note) < 0).reduce((sum, note) => sum + invoiceTotals(note).total, 0);
   const paid = entries.filter((entry) => entry.invoiceId === invoice.id && (entry.kind === 'receipt' || entry.kind === 'payment')).reduce((sum, entry) => sum + entry.amountPaise, 0);
-  return Math.max(0, invoiceTotals(invoice).total - paid);
+  return Math.max(0, invoiceTotals(invoice).total - returned - paid);
 }
 
 /** "₹1,12,100 Dr" / "₹31,718 Cr" for a running balance. */

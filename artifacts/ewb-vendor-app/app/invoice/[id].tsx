@@ -31,6 +31,7 @@ import { useColors } from '@/hooks/useColors';
 import { useGstinVerify } from '@/hooks/useGstinVerify';
 import { useTransporterLookup } from '@/hooks/useTransporterLookup';
 import { useDeleteInvoice } from '@/hooks/useDeleteInvoice';
+import { useAskStock } from '@/hooks/useAskStock';
 import {
   expectedSupplyType,
   financialYear,
@@ -100,6 +101,7 @@ export default function InvoiceEditorScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const store = useAppStore();
+  const askStock = useAskStock();
   const banks = store.business?.bankAccounts ?? [];
   const dialog = useDialog();
   const deleteInvoice = useDeleteInvoice();
@@ -153,6 +155,8 @@ export default function InvoiceEditorScreen() {
   const stored = store.invoices.find((item) => item.id === id);
   useEffect(() => {
     if (stored && invoice && stored.status === 'ewb_generated' && invoice.status !== 'ewb_generated') setInvoice(stored);
+    // Its e-way bill was cancelled meanwhile: it can be edited again.
+    else if (stored && invoice && stored.status !== 'ewb_generated' && invoice.status === 'ewb_generated') setInvoice(stored);
     // An e-invoice made on the e-invoice screen or another device: the invoice is now fixed.
     else if (stored && invoice && einvoiceLocks(stored) && !invoice.einvoice?.irn) setInvoice(stored);
     // A test e-invoice made, or an e-invoice cancelled, there: take that over and keep the rest of this copy
@@ -166,9 +170,17 @@ export default function InvoiceEditorScreen() {
   const latest = useRef<Invoice | null>(null);
   latest.current = invoice;
   const discarded = useRef(false);
+  /** Changed by the user and not saved yet (the autosave below waits for a pause). */
+  const edited = useRef(false);
   useEffect(() => navigation.addListener('beforeRemove', (event) => {
     const current = latest.current;
-    if (!current?.unsaved || discarded.current) return;
+    if (!current || discarded.current) return;
+    if (!current.unsaved) {
+      // Leaving a saved invoice right after a change: it is saved now, not lost with the pending autosave.
+      if (edited.current && current.status !== 'ewb_generated' && !einvoiceLocks(current)) void store.saveInvoice(current);
+      edited.current = false;
+      return;
+    }
     const discard = () => {
       discarded.current = true;
       void store.removeInvoice(current.id).then(() => navigation.dispatch(event.data.action));
@@ -192,6 +204,7 @@ export default function InvoiceEditorScreen() {
     setSaveState('saving');
     const timer = setTimeout(() => {
       if (discarded.current) return;
+      edited.current = false;
       void store.saveInvoice(invoice).then(() => setSaveState('saved'));
     }, 700);
     return () => clearTimeout(timer);
@@ -256,7 +269,9 @@ export default function InvoiceEditorScreen() {
     if (!invoice) return;
     const result = await dialog.prompt({
       title: 'Make an invoice from this challan',
-      message: 'A new invoice with the same party, goods and transport, the next number of that series and today’s date. The challan stays as it is. Its goods already left your stock with the challan, so the invoice does not take them out again.',
+      message: invoice.keepStock
+        ? 'A new invoice with the same party, goods and transport, the next number of that series and today’s date. The challan stays as it is. It did not change your stock: you are asked about it when you save the invoice.'
+        : 'A new invoice with the same party, goods and transport, the next number of that series and today’s date. The challan stays as it is. Its goods already left your stock with the challan, so the invoice does not take them out again.',
       choices: ['Tax invoice', 'Bill of supply'],
       confirmLabel: 'Make invoice',
     });
@@ -274,6 +289,7 @@ export default function InvoiceEditorScreen() {
       challanType: undefined,
       challanDesc: undefined,
       fromChallanId: invoice.id,
+      keepStock: undefined,
       lines: noTax ? invoice.lines.map((line) => ({ ...line, taxRate: 0, rateWithTaxPaise: undefined })) : invoice.lines,
       charges: noTax ? invoice.charges?.map((charge) => ({ ...charge, taxRate: 0 })) : invoice.charges,
       ewbId: undefined,
@@ -342,6 +358,7 @@ export default function InvoiceEditorScreen() {
   const totals = invoice ? invoiceTotals(invoice) : null;
 
   const patch = (changes: Partial<Invoice>) => {
+    edited.current = true;
     setInvoice((current) => {
       if (!current) return current;
       const next = { ...current, ...changes, updatedAt: new Date().toISOString() };
@@ -405,6 +422,8 @@ export default function InvoiceEditorScreen() {
     const current = sideOf(invoice, partySide);
     const details = await verify(current.gstin);
     if (!details) return;
+    // Another party was chosen while the GST network answered: these details are not theirs.
+    if (!latest.current || sideOf(latest.current, partySide).gstin.trim().toUpperCase() !== current.gstin.trim().toUpperCase()) return;
     patch(toSide(partySide, {
       name: businessNameOf(details) || current.name,
       gstin: current.gstin,
@@ -501,7 +520,7 @@ export default function InvoiceEditorScreen() {
     setBuyerError({});
     const details = await verify(newBuyer.gstin);
     if (!details) return;
-    setNewBuyer((current) => current && {
+    setNewBuyer((current) => current && current.gstin.trim().toUpperCase() !== newBuyer.gstin.trim().toUpperCase() ? current : current && {
       ...current,
       name: businessNameOf(details) || current.name,
       address: details.address || current.address,
@@ -536,8 +555,9 @@ export default function InvoiceEditorScreen() {
   const rememberDetails = async (saved: Invoice) => {
     // A registered party is matched by GSTIN only: another branch of the same name is a new party.
     const party = sideOf(saved, partySideOf(saved));
-    const partyGstin = party.gstin.trim().toUpperCase();
-    const knownParty = store.parties.find((item) => (partyGstin ? item.gstin.toUpperCase() === partyGstin : !item.gstin && item.name.trim().toLowerCase() === party.name.trim().toLowerCase()));
+    // "URP" (unregistered) is not a GSTIN: many parties have it, so they are matched by name.
+    const partyGstin = party.gstin.trim().toUpperCase() === 'URP' ? '' : party.gstin.trim().toUpperCase();
+    const knownParty = store.parties.find((item) => (partyGstin ? item.gstin.toUpperCase() === partyGstin : (!item.gstin || item.gstin.trim().toUpperCase() === 'URP') && item.name.trim().toLowerCase() === party.name.trim().toLowerCase()));
     // A bill made from a catalogue order (Customer orders → Convert): the customer's mobile goes with the party.
     const phone = store.orders.find((order) => order.invoiceId === saved.id)?.customer.mobile ?? '';
     if (!knownParty && party.name.trim()) await store.saveParty({ name: party.name.trim(), gstin: partyGstin, address: party.address, state: party.state, pincode: party.pincode, phone });
@@ -597,9 +617,13 @@ export default function InvoiceEditorScreen() {
       showProblems(problems, `Fix ${problems.length} item${problems.length === 1 ? '' : 's'} highlighted in red`);
       return;
     }
-    const saved: Invoice = { ...checked, status: 'ready', unsaved: false, updatedAt: new Date().toISOString(), extraction: checked.extraction ? { ...checked.extraction, confirmed: true } : undefined };
+    // The goods leave the stock with this invoice, or not: the user says so before it is saved.
+    const answered = await askStock([checked]);
+    if (!answered) return;
+    const saved: Invoice = { ...answered[0]!, status: 'ready', unsaved: false, updatedAt: new Date().toISOString(), extraction: checked.extraction ? { ...checked.extraction, confirmed: true } : undefined };
     setInvoice(saved);
     latest.current = saved;
+    edited.current = false;
     await store.saveInvoice(saved);
     // Reusing the number of an invoice whose e-way bill was cancelled replaces that invoice:
     // it goes back to draft, so it no longer counts in sales, outstanding and reports next to this one.
@@ -677,9 +701,14 @@ export default function InvoiceEditorScreen() {
       showProblems(problems, transportOnly ? 'Add the transport details to generate the e-way bill' : `Fix ${problems.length} item${problems.length === 1 ? '' : 's'} highlighted in red`);
       return;
     }
-    const ready: Invoice = { ...checked, status: 'ready', ewbRequired: true, unsaved: false, updatedAt: new Date().toISOString(), extraction: checked.extraction ? { ...checked.extraction, confirmed: true } : undefined };
+    // Going straight to the e-way bill saves the invoice too, so the stock question comes here as well
+    // (not for one saved already: it was answered then).
+    const asked = from || (viewOnly && !checked.unsaved && checked.status !== 'draft') ? [checked] : await askStock([checked]);
+    if (!asked) return;
+    const ready: Invoice = { ...asked[0]!, status: 'ready', ewbRequired: true, unsaved: false, updatedAt: new Date().toISOString(), extraction: checked.extraction ? { ...checked.extraction, confirmed: true } : undefined };
     setInvoice(ready);
     latest.current = ready;
+    edited.current = false;
     await store.saveInvoice(ready);
     await rememberDetails(ready);
     setPreviewing(false);
@@ -746,9 +775,9 @@ export default function InvoiceEditorScreen() {
           />
         ) : null}
         {challanBilled ? (
-          <Notice tone="success" title={`Billed in ${challanBilled.invoiceNumber || 'an invoice'}`} body="An invoice was made from this challan. Its goods left your stock once, with the challan." action="Open invoice" onAction={() => router.push(`/invoice/${challanBilled.id}`)} />
+          <Notice tone="success" title={`Billed in ${challanBilled.invoiceNumber || 'an invoice'}`} body={invoice.keepStock ? 'An invoice was made from this challan.' : 'An invoice was made from this challan. Its goods left your stock once, with the challan.'} action="Open invoice" onAction={() => router.push(`/invoice/${challanBilled.id}`)} />
         ) : savedChallan ? (
-          <Notice title="Bill these goods" body="Make a tax invoice from this challan. Its goods already left your stock with the challan, so the invoice does not take them out again." action="Make invoice" onAction={() => void invoiceChallan()} />
+          <Notice title="Bill these goods" body={invoice.keepStock ? 'Make a tax invoice from this challan. The challan did not change your stock.' : 'Make a tax invoice from this challan. Its goods already left your stock with the challan, so the invoice does not take them out again.'} action="Make invoice" onAction={() => void invoiceChallan()} />
         ) : null}
         <InvoicePreview invoice={withInvoiceStyle(invoice, store.business)} signature={signature} />
       </ScrollView>

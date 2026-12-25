@@ -28,6 +28,8 @@ type PromptOptions = {
   title: string;
   message?: string;
   choices?: string[];
+  /** The choice marked when it opens; the first one if left out. */
+  defaultChoice?: string;
   inputLabel?: string;
   placeholder?: string;
   defaultValue?: string;
@@ -111,7 +113,7 @@ function DialogHost({ request, onDone }: { request: Request; onDone: () => void 
   const scale = useRef(new Animated.Value(0.94)).current;
   // Visible from the first frame; only the scale animates.
   const opacity = useRef(new Animated.Value(1)).current;
-  const [choice, setChoice] = useState(request.kind === 'prompt' ? request.options.choices?.[0] ?? '' : '');
+  const [choice, setChoice] = useState(request.kind === 'prompt' ? request.options.defaultChoice ?? request.options.choices?.[0] ?? '' : '');
   const [text, setText] = useState(request.kind === 'prompt' ? request.options.defaultValue ?? '' : '');
   const [error, setError] = useState('');
   const tone = request.options.tone ?? 'default';

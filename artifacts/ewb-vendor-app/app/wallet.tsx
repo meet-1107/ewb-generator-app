@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as WebBrowser from 'expo-web-browser';
 import Constants from 'expo-constants';
-import { router } from 'expo-router';
+import { router, useNavigation } from 'expo-router';
 import { ActivityIndicator, AppState, Linking, Platform, Pressable, RefreshControl, Share, StyleSheet, TextInput, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -84,10 +84,16 @@ export default function WalletScreen() {
   const play = pricing?.playBilling ?? null;
   const playStore = usePlayBilling(play, logStep);
 
+  const navigation = useNavigation();
   /** Paid: straight to Home, which shows the new balance and what was added. */
   const paid = (credits: number, balance: number | undefined) => {
     store.setWalletBalance(balance);
     void store.refreshWallet();
+    // The user went on to another screen while the payment was confirmed: they stay there.
+    if (!navigation.isFocused()) {
+      dialog.toast(`${credits} credits added`, 'success');
+      return;
+    }
     markCreditsConfirmed(credits);
     router.dismissTo({ pathname: '/(tabs)', params: { credited: String(credits) } });
   };
@@ -319,8 +325,13 @@ export default function WalletScreen() {
                 strong
               />
             </>
+          ) : wallet ? (
+            <>
+              <Divider />
+              <KeyValue label="Verify a party GSTIN" value="Free" strong />
+            </>
           ) : null}
-          <TextBlock size={11} color={colors.mutedForeground}>Credits are taken only when the action succeeds. If the government portal rejects it, they are refunded automatically. A GSTIN verified before is always free.</TextBlock>
+          <TextBlock size={11} color={colors.mutedForeground}>Credits are taken only when the action succeeds. If the government portal rejects it, they are refunded automatically.</TextBlock>
         </Card>
 
         <Card style={{ padding: 0, gap: 0 }}>

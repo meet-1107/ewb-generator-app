@@ -81,13 +81,17 @@ export default function SupportScreen() {
     setSending(true);
     sendingRef.current = true;
     // Shown at once; the server's copy (with the assistant's answer) replaces it.
-    setChat((current) => ({ ...(current ?? { status: 'open', unread: 0, topics: [] }), messages: [...(current?.messages ?? []), { id: `local-${Date.now()}`, at: new Date().toISOString(), from: 'user', text: body }] }));
+    const localId = `local-${Date.now()}`;
+    setChat((current) => ({ ...(current ?? { status: 'open', unread: 0, topics: [] }), messages: [...(current?.messages ?? []), { id: localId, at: new Date().toISOString(), from: 'user', text: body }] }));
     setText('');
     try {
       setChat(await api.sendSupportMessage(body, chosen));
       setTopic(undefined);
     } catch (error) {
+      // Not sent: it goes back to the box to try again, and must not stay in the chat as if it was.
       setText(body);
+      setChat((current) => (current ? { ...current, messages: current.messages.filter((item) => item.id !== localId) } : current));
+      sendingRef.current = false;
       await load();
       dialog.toast((error as Error).message || 'Message not sent. Try again.', 'danger');
     } finally {

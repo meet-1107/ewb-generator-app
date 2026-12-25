@@ -144,7 +144,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
                     <TextBlock size={14} weight="semibold">Cloud sync</TextBlock>
                     <TextBlock size={12} color={colors.mutedForeground}>{store.syncState === 'syncing' ? 'Syncing now…' : store.online === false ? 'Offline — saved on this phone' : store.lastSyncAt ? `Last synced ${relativeTime(store.lastSyncAt)}` : 'Not synced yet'}</TextBlock>
                   </View>
-                  <Button title="Sync" size="sm" variant="outline" icon="refresh-cw" onPress={() => void store.syncNow().then(() => dialog.toast('Sync complete', 'success'))} loading={store.syncState === 'syncing'} />
+                  <Button title="Sync" size="sm" variant="outline" icon="refresh-cw" onPress={() => void store.syncNow().then((done) => dialog.toast(done ? 'Sync complete' : 'Could not back up now. Check the internet and try again.', done ? 'success' : 'danger'))} loading={store.syncState === 'syncing'} />
                 </View>
                 <Divider />
                 <View style={styles.row}>

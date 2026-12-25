@@ -568,7 +568,7 @@ export function Skeleton({ height = 16, width = '100%', radius = 8 }: { height?:
 }
 
 /** Bottom sheet built on Modal so it works on iOS, Android and web. */
-export function Sheet({ visible, onClose, title, subtitle, children, footer, scroll = true, tall = false, image }: { visible: boolean; onClose: () => void; title: string; subtitle?: string; children: ReactNode; footer?: ReactNode; scroll?: boolean; tall?: boolean; image?: string | null }) {
+export function Sheet({ visible, onClose, title, subtitle, children, footer, scroll = true, tall = false, image, onEndReached }: { visible: boolean; onClose: () => void; title: string; subtitle?: string; children: ReactNode; footer?: ReactNode; scroll?: boolean; tall?: boolean; image?: string | null; /** Scrolled near the end: time to load more of a long list. */ onEndReached?: () => void }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   return (
@@ -586,7 +586,7 @@ export function Sheet({ visible, onClose, title, subtitle, children, footer, scr
             </View>
             <IconButton icon="x" onPress={onClose} accessibilityLabel="Close" />
           </View>
-          {scroll ? <ScrollView keyboardShouldPersistTaps="handled" style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 6 }}>{children}</ScrollView> : children}
+          {scroll ? <ScrollView keyboardShouldPersistTaps="handled" style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 6 }} onScroll={onEndReached ? (event) => { if (nearEnd(event.nativeEvent)) onEndReached(); } : undefined} scrollEventThrottle={onEndReached ? 100 : undefined}>{children}</ScrollView> : children}
           {footer ? <View style={{ paddingHorizontal: 18, paddingTop: 10 }}>{footer}</View> : null}
         </View>
       </KeyboardAvoidingViewCompat>

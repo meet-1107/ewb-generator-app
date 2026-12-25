@@ -10,6 +10,7 @@ import { useColors } from '@/hooks/useColors';
 import { useGstinVerify } from '@/hooks/useGstinVerify';
 import { useTransporterLookup } from '@/hooks/useTransporterLookup';
 import { nearEnd, useLoadMore } from '@/hooks/useLoadMore';
+import { useClosedGroups } from '@/state/closed-groups';
 import { baseStock, liveStock, stockKey, businessNameOf, byGroup, firmFor, firmOrMain, productsOfFirm, formatInr, formatQuantity, groupKey, isServiceProduct, packingText, stockLevel, isLowStock, productLowStock, productStock, stockOf, rateWithoutTax, rateWithTax, partyRoles, partyGstinLine, partyOwnerName, GST_RATES, gstinProblem, STATES, stateForGstin, transporterIdProblem, UNIT_OPTIONS, toUqc, VEHICLE_PATTERN, type Party, type Product, type Transporter } from '@/lib/domain';
 import { usePhoto } from '@/lib/product-photos';
 import { api } from '@/lib/api';
@@ -39,6 +40,7 @@ const TABS: Partial<Record<Kind, { label: string; singular: string; empty: strin
 };
 
 type Draft = Record<string, unknown>;
+const NOTHING_HIDDEN: ReadonlySet<string> = new Set();
 /** "98765 43210", "+91 98765 43210", "098765 43210" → "9876543210"; '' when it is not an Indian mobile. */
 const mobileOf = (value: unknown) => {
   const digits = String(value ?? '').replace(/\D/g, '');
@@ -88,7 +90,9 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
     if (!draft) return;
     const details = await verify(String(draft.gstin ?? ''));
     if (!details) return;
-    setDraft((current) => current ? {
+    // Another party was opened, or the GSTIN changed, while the GST network answered: these details are not theirs.
+    const asked = String(draft.gstin ?? '').trim().toUpperCase();
+    setDraft((current) => current && String(current.gstin ?? '').trim().toUpperCase() === asked ? {
       ...current,
       name: businessNameOf(details) || current.name,
       address: details.address || current.address,
@@ -123,17 +127,27 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
       : kind === 'products' ? isServiceProduct(item as Product) === (which === 1) : true);
   }, [kind, store.invoices]);
   const counts = useMemo(() => (tabs ?? []).map((_, which) => items.filter((item) => inSide(item, which)).length), [tabs, items, inSide]);
+  // Sorted once, and each one's text made once: with thousands saved, doing both on every letter typed is slow.
+  const sorted = useMemo(() => items.filter((item) => inSide(item, side)).sort((a, b) => (kind === 'products' ? byGroup(a as Product, b as Product) : a.name.localeCompare(b.name))), [items, inSide, side, kind]);
+  const texts = useRef(new WeakMap<object, string>());
   const filtered = useMemo(() => {
     // Every word typed must appear, in any order: "pipe 6 mtr" finds a pipe with a 6 mtr variant.
     const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    return [...items].sort((a, b) => (kind === 'products' ? byGroup(a as Product, b as Product) : a.name.localeCompare(b.name))).filter((item) => {
-      if (!inSide(item, side)) return false;
-      const text = JSON.stringify(item).toLowerCase();
+    if (!words.length) return sorted;
+    return sorted.filter((item) => {
+      let text = texts.current.get(item);
+      if (text === undefined) texts.current.set(item, (text = JSON.stringify(item).toLowerCase()));
       return words.every((word) => text.includes(word));
     });
-  }, [items, query, inSide, side, kind]);
+  }, [sorted, query]);
   // Saved products sit under their category and sub category, once any of them has one.
   const grouped = kind === 'products' && filtered.some((item) => groupKey((item as Product).category));
+  const groups = useMemo(() => (grouped ? productGroups(filtered as Product[], side === 1) : []), [grouped, filtered, side]);
+  // A search looks inside hidden categories too.
+  const { closed, setClosed } = useClosedGroups(store.photoScope);
+  const searching = Boolean(query.trim());
+  const hiddenGroups = searching ? NOTHING_HIDDEN : closed;
+  const listed = grouped ? openCount(groups, hiddenGroups) : filtered.length;
   const openProduct = (product: Product) => (product.variants?.length ? setViewing(product.id) : router.push({ pathname: '/product', params: { id: product.id } }));
 
   const blank = (): Draft => (kind === 'parties'
@@ -225,7 +239,7 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <ScreenHeader back={!tab} title={meta.title} subtitle={kind === 'products' && manyFirms && firmName ? `${firmName} · ${items.length} saved` : `${items.length} saved · synced to your account`} right={tab ? <AccountButton /> : undefined} />
-      <KeyboardAwareScrollViewCompat contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + (tab ? 180 : 100) }]} keyboardShouldPersistTaps="handled" onScroll={(event) => { if (nearEnd(event.nativeEvent)) list.more(filtered.length); }} scrollEventThrottle={120}>
+      <KeyboardAwareScrollViewCompat contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + (tab ? 180 : 100) }]} keyboardShouldPersistTaps="handled" onScroll={(event) => { if (nearEnd(event.nativeEvent)) list.more(listed); }} scrollEventThrottle={120}>
         {tabs ? <Segmented options={tabs.map((tab, which) => ({ value: String(which), label: `${tab.label} · ${counts[which]}` }))} value={String(side)} onChange={(value) => { setSide(Number(value)); setQuery(''); list.reset(); }} /> : null}
         {kind === 'products' && counts[side] ? (
           <Card style={{ padding: 0, gap: 0 }}>
@@ -234,7 +248,7 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
         ) : null}
         {items.length > 5 ? <SearchBar value={query} onChangeText={(value) => { setQuery(value); list.reset(); }} placeholder={`Search ${label.toLowerCase()}`} /> : null}
         {filtered.length && grouped ? (
-          <ProductGroups all={filtered as Product[]} shown={list.limit} render={(product) => <ProductRow product={product} icon={icon} scope={store.photoScope} grouped onPress={() => openProduct(product)} onStock={() => setStocking(product.id)} />} />
+          <ProductGroups groups={groups} shown={list.limit} closed={hiddenGroups} onToggle={searching ? undefined : setClosed} render={(product) => <ProductRow product={product} icon={icon} scope={store.photoScope} grouped onPress={() => openProduct(product)} onStock={() => setStocking(product.id)} />} />
         ) : filtered.length ? (
           <Card style={{ padding: 0, gap: 0 }}>
             {filtered.slice(0, list.limit).map((item, index) => (
@@ -253,7 +267,7 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
             ))}
           </Card>
         ) : null}
-        {filtered.length ? <LoadMore remaining={filtered.length - list.limit} loading={list.loading} onPress={() => list.more(filtered.length)} noun={`more ${label.toLowerCase()}`} /> : (
+        {filtered.length ? <LoadMore remaining={listed - list.limit} loading={list.loading} onPress={() => list.more(listed)} noun={`more ${label.toLowerCase()}`} /> : (
           <Card><EmptyState icon={icon} title={query ? 'No matches' : `No ${label.toLowerCase()} yet`} body={query ? 'Try another search.' : tabs?.[side]?.empty ?? meta.empty} action={!query ? <Button title={`Add ${singular}`} icon="plus" onPress={add} /> : undefined} /></Card>
         )}
       </KeyboardAwareScrollViewCompat>
@@ -371,55 +385,121 @@ const styles = StyleSheet.create({
   rates: { borderWidth: 1, borderRadius: 12, overflow: 'hidden' },
   stockRow: { flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10 },
   stockButton: { flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 7 },
-  groupHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4 },
-  subHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 9 },
+  groupHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4, minHeight: 36 },
+  groupClosed: { borderWidth: 1, borderRadius: 14, paddingHorizontal: 14, minHeight: 48 },
+  groupAll: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-end', paddingHorizontal: 4 },
+  subHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 9, minHeight: 44 },
   rateRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 11 },
 });
 
-/** Saved products under a heading per category, then per sub category, each with how many it holds. */
-function ProductGroups({ all, shown, render }: { all: Product[]; shown: number; render: (product: Product) => React.ReactNode }) {
-  const colors = useColors();
-  const count = (category: string, sub?: string) => all.filter((item) => groupKey(item.category) === category && (sub === undefined || groupKey(item.subCategory) === sub)).length;
-  type Sub = { key: string; name: string; items: Product[] };
-  const groups: { key: string; name: string; subs: Sub[] }[] = [];
-  for (const product of all.slice(0, shown)) {
-    const key = groupKey(product.category);
-    const subKey = groupKey(product.subCategory);
+type ProductSub = { id: string; name: string; items: Product[]; /** Has its own heading (the only one, without a name, has none). */ headed: boolean };
+type ProductGroup = { id: string; name: string; subs: ProductSub[] };
+
+/** Products (already in `byGroup` order) under their category, then sub category. The ids keep goods and services apart. */
+function productGroups(all: Product[], service: boolean): ProductGroup[] {
+  const groups: ProductGroup[] = [];
+  for (const product of all) {
+    const id = `${service ? 's' : 'g'}:${groupKey(product.category)}`;
+    const subId = `${id}›${groupKey(product.subCategory)}`;
     let group = groups[groups.length - 1];
-    if (!group || group.key !== key) groups.push((group = { key, name: product.category?.trim() ?? '', subs: [] }));
+    if (!group || group.id !== id) groups.push((group = { id, name: product.category?.trim() ?? '', subs: [] }));
     let sub = group.subs[group.subs.length - 1];
-    if (!sub || sub.key !== subKey) group.subs.push((sub = { key: subKey, name: product.subCategory?.trim() ?? '', items: [] }));
+    if (!sub || sub.id !== subId) group.subs.push((sub = { id: subId, name: product.subCategory?.trim() ?? '', items: [], headed: false }));
     sub.items.push(product);
   }
+  for (const group of groups) for (const sub of group.subs) sub.headed = Boolean(sub.name) || group.subs.length > 1;
+  return groups;
+}
+/** Hidden with its own heading (one without a heading cannot be hidden by itself, so it never stays hidden). */
+const subHidden = (sub: ProductSub, closed: ReadonlySet<string>) => sub.headed && closed.has(sub.id);
+/** How many products show: those of hidden categories and sub categories do not. */
+const openCount = (groups: ProductGroup[], closed: ReadonlySet<string>) => groups.reduce((sum, group) => sum + (closed.has(group.id) ? 0
+  : group.subs.reduce((inGroup, sub) => inGroup + (subHidden(sub, closed) ? 0 : sub.items.length), 0)), 0);
+
+/**
+ * Saved products under a heading per category, then per sub category, each with how many it holds. Tapping a heading
+ * hides or shows its products. `shown`: how many products to draw now (the rest as the list is scrolled).
+ */
+function ProductGroups({ groups, shown, closed, onToggle, render }: { groups: ProductGroup[]; shown: number; closed: ReadonlySet<string>; /** Absent while searching: everything found shows. */ onToggle?: (ids: string[], hide: boolean) => void; render: (product: Product) => React.ReactNode }) {
+  const colors = useColors();
+  // Drawn from the top down to the last product that fits; hidden groups take only their heading.
+  let room = shown;
+  const drawn: { group: ProductGroup; hidden: boolean; subs: { sub: ProductSub; hidden: boolean; items: Product[] }[] }[] = [];
+  for (const group of groups) {
+    const hidden = closed.has(group.id);
+    const subs: { sub: ProductSub; hidden: boolean; items: Product[] }[] = [];
+    let full = false;
+    if (!hidden) {
+      for (const sub of group.subs) {
+        const subClosed = subHidden(sub, closed);
+        if (!subClosed && room <= 0) { full = true; break; }
+        const items = subClosed ? [] : sub.items.slice(0, room);
+        room -= items.length;
+        subs.push({ sub, hidden: subClosed, items });
+      }
+    }
+    if (hidden || subs.length) drawn.push({ group, hidden, subs });
+    if (full) break;
+  }
+  const allHidden = groups.every((group) => closed.has(group.id));
+  const total = (items: Product[]) => <TextBlock size={12} weight="semibold" color={colors.mutedForeground}>{String(items.length)}</TextBlock>;
+  /** Low stock inside a hidden group still shows, on its heading. */
+  const low = (items: Product[]) => {
+    const count = items.filter((product) => !isServiceProduct(product) && productLowStock(product)).length;
+    return count ? (
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+        <Feather name="alert-triangle" size={12} color={colors.dangerForeground} />
+        <TextBlock size={12} weight="semibold" color={colors.dangerForeground}>{`${count} low stock`}</TextBlock>
+      </View>
+    ) : null;
+  };
+  const arrow = (hidden: boolean) => (onToggle ? <Feather name={hidden ? 'chevron-right' : 'chevron-down'} size={18} color={colors.mutedForeground} /> : null);
   return (
     <View style={{ gap: 16 }}>
-      {groups.map((group) => (
-        <View key={group.key || '-'} style={{ gap: 8 }}>
-          <View style={styles.groupHead}>
-            <Feather name="folder" size={14} color={colors.mutedForeground} />
-            <TextBlock size={13} weight="bold" color={colors.mutedForeground} numberOfLines={1} style={{ flex: 1, textTransform: 'uppercase', letterSpacing: 0.5 }}>{group.name || 'No category'}</TextBlock>
-            <TextBlock size={12} weight="semibold" color={colors.mutedForeground}>{String(count(group.key))}</TextBlock>
-          </View>
-          <Card style={{ padding: 0, gap: 0, overflow: 'hidden' }}>
-            {group.subs.map((sub, at) => (
-              <React.Fragment key={sub.key || '-'}>
-                {sub.key || group.subs.length > 1 ? (
-                  <View style={[styles.subHead, { backgroundColor: colors.muted }, at ? { borderTopWidth: 1, borderColor: colors.border } : null]}>
-                    <TextBlock size={13} weight="semibold" numberOfLines={1} style={{ flex: 1 }}>{sub.name || 'No sub category'}</TextBlock>
-                    <TextBlock size={12} color={colors.mutedForeground}>{String(count(group.key, sub.key))}</TextBlock>
-                  </View>
-                ) : null}
-                {sub.items.map((product, index) => (
-                  <React.Fragment key={product.id}>
-                    {index ? <Divider inset={64} /> : null}
-                    {render(product)}
+      {onToggle && groups.length > 1 ? (
+        <Pressable onPress={() => onToggle(groups.map((group) => group.id), !allHidden)} hitSlop={8} accessibilityRole="button" testID="product-groups-all" style={styles.groupAll}>
+          <Feather name={allHidden ? 'eye' : 'eye-off'} size={14} color={colors.primary} />
+          <TextBlock size={13} weight="semibold" color={colors.primary}>{allHidden ? 'Show all categories' : 'Hide all categories'}</TextBlock>
+        </Pressable>
+      ) : null}
+      {drawn.map(({ group, hidden, subs }) => {
+        const items = group.subs.flatMap((sub) => sub.items);
+        return (
+          <View key={group.id} style={{ gap: 8 }}>
+            <Pressable onPress={onToggle ? () => onToggle([group.id], !hidden) : undefined} disabled={!onToggle} accessibilityRole="button" accessibilityState={{ expanded: !hidden }} testID={`product-group-${group.id}`}
+              style={[styles.groupHead, hidden ? [styles.groupClosed, { backgroundColor: colors.card, borderColor: colors.border }] : null]}>
+              <Feather name="folder" size={14} color={colors.mutedForeground} />
+              <TextBlock size={13} weight="bold" color={colors.mutedForeground} numberOfLines={1} style={{ flex: 1, textTransform: 'uppercase', letterSpacing: 0.5 }}>{group.name || 'No category'}</TextBlock>
+              {hidden ? low(items) : null}
+              {total(items)}
+              {arrow(hidden)}
+            </Pressable>
+            {hidden ? null : (
+              <Card style={{ padding: 0, gap: 0, overflow: 'hidden' }}>
+                {subs.map(({ sub, hidden: subClosed, items: visible }, at) => (
+                  <React.Fragment key={sub.id}>
+                    {sub.headed ? (
+                      <Pressable onPress={onToggle ? () => onToggle([sub.id], !subClosed) : undefined} disabled={!onToggle} accessibilityRole="button" accessibilityState={{ expanded: !subClosed }} testID={`product-sub-${sub.id}`}
+                        style={[styles.subHead, { backgroundColor: colors.muted }, at ? { borderTopWidth: 1, borderColor: colors.border } : null]}>
+                        <TextBlock size={13} weight="semibold" numberOfLines={1} style={{ flex: 1 }}>{sub.name || 'No sub category'}</TextBlock>
+                        {subClosed ? low(sub.items) : null}
+                        {total(sub.items)}
+                        {arrow(subClosed)}
+                      </Pressable>
+                    ) : null}
+                    {visible.map((product, index) => (
+                      <React.Fragment key={product.id}>
+                        {index ? <Divider inset={64} /> : null}
+                        {render(product)}
+                      </React.Fragment>
+                    ))}
                   </React.Fragment>
                 ))}
-              </React.Fragment>
-            ))}
-          </Card>
-        </View>
-      ))}
+              </Card>
+            )}
+          </View>
+        );
+      })}
     </View>
   );
 }

@@ -7,6 +7,7 @@ import { Button, Card, Divider, Notice, ScreenHeader, StatusPill, TextBlock } fr
 import { useDialog } from '@/components/Dialog';
 import { EwbLoginGuide } from '@/components/EwbLoginGuide';
 import { useColors } from '@/hooks/useColors';
+import { useAskStock } from '@/hooks/useAskStock';
 import { useCredits } from '@/hooks/useCredits';
 import { api, ApiError } from '@/lib/api';
 import { formatInr, invoiceIssues, invoiceTotals, releasedInvoiceIds, toEwbInput, transportIssues, uid, type Invoice } from '@/lib/domain';
@@ -28,6 +29,7 @@ export default function BulkEwbScreen() {
   const insets = useSafeAreaInsets();
   const store = useAppStore();
   const dialog = useDialog();
+  const askStock = useAskStock();
   const credits = useCredits();
   const provider = store.config?.ewbProvider ?? null;
   const [rows, setRows] = useState<Record<string, RowState>>({});
@@ -99,9 +101,13 @@ export default function BulkEwbScreen() {
       icon: 'send',
     });
     if (!ok) return;
+    // Drafts among them are saved as invoices here: their goods leave the stock, or not, as the user says.
+    const drafts = await askStock(ready.filter((invoice) => invoice.unsaved || invoice.status === 'draft'));
+    if (!drafts) return;
     setRunning(true);
     stop.current = false;
-    for (const invoice of ready) {
+    for (const chosenInvoice of ready) {
+      const invoice = drafts.find((draft) => draft.id === chosenInvoice.id) ?? chosenInvoice;
       if (stop.current) break;
       setRow(invoice.id, { kind: 'working' });
       // Same key per invoice as the single flow, so a retry never makes a duplicate bill.

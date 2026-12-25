@@ -37,7 +37,8 @@ export default function BusinessSetupScreen() {
   const verifyGstin = async (gstin = form.gstin) => {
     const details = await verify(gstin);
     if (!details) return;
-    setForm((current) => ({
+    // The GSTIN was changed while the GST network answered: these are the old one's details.
+    setForm((current) => (current.gstin.trim().toUpperCase() !== gstin.trim().toUpperCase() ? current : {
       ...current,
       name: businessNameOf(details) || current.name,
       address: details.address || current.address,

@@ -1,9 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, Linking, Pressable, StyleSheet, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Animated, BackHandler, Easing, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Button, Field, Notice, SelectField, TextBlock } from '@/components/AppUI';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { CredentialProgress } from '@/components/CredentialProgress';
@@ -68,6 +68,19 @@ export default function EwbSetupScreen() {
       Animated.timing(fade, { toValue: 1, duration: 180, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
     });
   };
+
+  // Android's Back goes to the previous step, like the arrow at the top; on the first step it leaves.
+  const goRef = useRef(go);
+  goRef.current = go;
+  const canStepBack = step > 0 && step < DONE;
+  useFocusEffect(useCallback(() => {
+    if (!canStepBack) return;
+    const handler = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (!saving) goRef.current(step - 1);
+      return true;
+    });
+    return () => handler.remove();
+  }, [canStepBack, saving, step]));
 
   const leave = () => {
     if (first || !router.canGoBack()) router.dismissTo('/(tabs)');

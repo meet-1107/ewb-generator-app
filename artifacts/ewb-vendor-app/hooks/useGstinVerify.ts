@@ -8,8 +8,8 @@ import { useAppStore } from '@/state/app-store';
 /**
  * Verifies a GSTIN on the server (one gstinapi.in lookup per GSTIN, then
  * served from the server's saved copy) and returns the registered details.
- * A GSTIN never looked up before is free for the account's first ones; after
- * that it costs a credit, asked here first, and an empty wallet offers Add credits.
+ * Free, unless the server sets a limit: a new GSTIN past it costs a credit,
+ * asked here first, and an empty wallet offers Add credits.
  */
 export function useGstinVerify() {
   const dialog = useDialog();
@@ -44,7 +44,7 @@ export function useGstinVerify() {
       }
       const { gstin: details, stale, charged, freeLeft } = result;
       if (charged) void store.refreshWallet();
-      const paidNote = charged ? ` · ${charged} credit${charged === 1 ? '' : 's'} used` : freeLeft !== undefined && freeLeft <= 5 ? ` · ${freeLeft} free verification${freeLeft === 1 ? '' : 's'} left` : '';
+      const paidNote = charged ? ` · ${charged} credit${charged === 1 ? '' : 's'} used` : typeof freeLeft === 'number' && freeLeft <= 5 ? ` · ${freeLeft} free verification${freeLeft === 1 ? '' : 's'} left` : '';
       if (details.status.toLowerCase() !== 'active') {
         await dialog.alert({ title: `GSTIN is ${details.status}`, message: `${details.legalName} is not active on the GST network${details.cancellationDate ? ` (cancelled ${details.cancellationDate})` : ''}. E-way bills may be rejected.`, tone: 'warning' });
       } else if (stale) {

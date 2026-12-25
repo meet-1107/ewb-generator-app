@@ -32,7 +32,7 @@ export default function AccountBook({ mode }: { mode: 'bank' | 'cash' }) {
   const [period, setPeriod] = useState<Period>('fy');
   const fy = useFinancialYear();
   const [draft, setDraft] = useState<EntryDraft | null>(null);
-  const [opening, setOpening] = useState<{ id?: string; createdAt?: string; amountPaise: number; date: string } | null>(null);
+  const [opening, setOpening] = useState<{ id?: string; createdAt?: string; /** The bank it belongs to, when an existing one is opened. */ account?: string; amountPaise: number; date: string } | null>(null);
   const list = useLoadMore(PAGE);
 
   const entries = useMemo(() => scopedEntries(store.entries, store.activeGstin), [store.entries, store.activeGstin]);
@@ -94,14 +94,14 @@ export default function AccountBook({ mode }: { mode: 'bank' | 'cash' }) {
   };
 
   const open = (entry: Entry) => {
-    if (entry.kind === 'opening') return setOpening({ id: entry.id, createdAt: entry.createdAt, amountPaise: entry.amountPaise, date: entry.date });
+    if (entry.kind === 'opening') return setOpening({ id: entry.id, createdAt: entry.createdAt, account: entry.account, amountPaise: entry.amountPaise, date: entry.date });
     if (entry.kind === 'expense') return router.push({ pathname: '/expenses', params: { edit: entry.id } });
     setDraft(draftFromEntry(entry));
   };
 
   const saveOpening = async () => {
     if (!opening) return;
-    await store.saveEntry({ id: opening.id, createdAt: opening.createdAt, kind: 'opening', account, amountPaise: opening.amountPaise, date: opening.date, gstin: store.activeGstin || undefined });
+    await store.saveEntry({ id: opening.id, createdAt: opening.createdAt, kind: 'opening', account: opening.account ?? account, amountPaise: opening.amountPaise, date: opening.date, gstin: store.activeGstin || undefined });
     setOpening(null);
     dialog.toast('Opening balance saved', 'success');
   };

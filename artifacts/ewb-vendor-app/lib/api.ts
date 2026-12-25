@@ -301,7 +301,8 @@ export const api = {
   subscription: () => request<{ subscription: Subscription; plan: Plan; plans: Plan[]; plansAreSamples: boolean; billingMode: string }>('/subscription'),
   changePlan: (planId: string) => request<{ subscription: Subscription; plan: Plan }>('/subscription/change', { body: { planId } }),
   sync: (since: string | undefined, collections: Record<string, SyncEnvelope[]>) =>
-    request<{ serverTime: string; changes: Record<string, SyncEnvelope[]> }>('/sync', { body: { since, collections }, timeoutMs: 30_000 }),
+    request<{ serverTime: string; changes: Record<string, SyncEnvelope[]> }>('/sync', // The first sync brings the whole account, photos too: slow internet needs longer than 30 seconds for it.
+      { body: { since, collections }, timeoutMs: since ? 60_000 : 180_000 }),
 };
 
 /** Support inbox (EXPO_PUBLIC_SUPPORT_EMAIL overrides it). */

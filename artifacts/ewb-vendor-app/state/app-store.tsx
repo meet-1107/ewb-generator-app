@@ -30,7 +30,10 @@ import { api, ApiError, setApiIdentity, type Plan, type ServiceConfig, type Subs
 import type { Entry } from '@/lib/ledger';
 import type { CatalogueOrder } from '@/lib/orders';
 import { restoreBackup as restoreInto, type BackupFile } from '@/lib/backup';
+import { isTooBigToRead, readLocal, removeLocal, writeLocal } from '@/lib/local-store';
+import { laterThan, syncBatches } from '@/lib/sync-batches';
 import { useAuth } from '@/state/auth';
+import { clearClosedGroups } from '@/state/closed-groups';
 
 /**
  * Local-first workspace store. Drafts and saved details persist on the device
@@ -118,8 +121,8 @@ type StoreValue = Omit<Persisted, 'tombstones' | 'photoQueue'> & {
   syncNow: () => Promise<boolean>;
   clearLocalData: () => Promise<void>;
   exportData: () => string;
-  /** Restores a backup file into the account (lib/backup): resolves to how many records came back. */
-  restoreBackup: (file: BackupFile) => Promise<number>;
+  /** Restores a backup file into the account (lib/backup): how many records came back, and whether they reached the account yet. */
+  restoreBackup: (file: BackupFile) => Promise<{ restored: number; uploaded: boolean }>;
 };
 
 /**
@@ -217,6 +220,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const syncing = useRef(false);
   /** The saved data could not be read: nothing is written back, so it is not wiped. */
   const persistBlocked = useRef(false);
+  /** It never can be (a row past Android's limit): once the account has downloaded in full, saving starts again. */
+  const unreadable = useRef(false);
   /** Changes on sign-out / account switch: a sync started before must not write into the new state. */
   const generation = useRef(0);
 
@@ -227,7 +232,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     const target = pendingScope.current;
     if (!target) return;
     pendingScope.current = null;
-    AsyncStorage.setItem(`${STORE_PREFIX}${target}`, JSON.stringify(dataRef.current))
+    writeLocal(`${STORE_PREFIX}${target}`, JSON.stringify(dataRef.current))
       .then(() => setStorageError(''))
       .catch(() => setStorageError('Could not save changes on this device. Check available storage.'));
   }, []);
@@ -263,9 +268,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     // The previous account's balance must not show (or be used in credit prompts) for this one.
     setWallet(null);
     persistBlocked.current = false;
+    unreadable.current = false;
     generation.current += 1;
     if (!scope) return;
-    AsyncStorage.getItem(`${STORE_PREFIX}${scope}`)
+    readLocal(`${STORE_PREFIX}${scope}`)
       .then((stored) => {
         if (!active) return;
         if (stored) {
@@ -279,9 +285,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         }
         setHydratedScope(scope);
       })
-      .catch(() => {
+      .catch((error) => {
         if (active) {
           persistBlocked.current = true;
+          unreadable.current = isTooBigToRead(error);
           setStorageError('Could not read saved details from this device. Restart the app; your synced data is safe in your account.');
           setHydratedScope(scope);
         }
@@ -343,10 +350,24 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       const photoScope = scopeRef.current;
       const sentPhotos = photoScope ? await photosToSend(photoScope, current.photoQueue ?? {}) : { records: [], missing: [] };
       if (sentPhotos.records.length) (collections.photos ??= []).push(...sentPhotos.records);
-      const result = await api.sync(since, collections);
+      // A big upload goes in several requests. Only the last one asks for the changes made elsewhere: the
+      // earlier ones ask from now on, so the whole account does not come back with each.
+      const batches = syncBatches(collections);
+      const last = batches.pop()!;
+      for (const batch of batches) {
+        await api.sync(new Date().toISOString(), batch);
+        if (startedIn !== generation.current) { setSyncState('idle'); return false; }
+      }
+      const result = await api.sync(since, last);
       setOnline(true);
       // Signed out or switched account meanwhile: this answer belongs to the old state.
       if (startedIn !== generation.current) { setSyncState('idle'); return false; }
+      if (unreadable.current && !since) {
+        // Everything on the account is here again: save it, in place of the copy this phone could not read.
+        unreadable.current = false;
+        persistBlocked.current = false;
+        setStorageError('');
+      }
       update((state) => {
         // Deletes made while this sync was in flight were not sent: keep them for the next sync.
         const pending: Persisted['tombstones'] = {};
@@ -505,7 +526,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   // Debounced background sync after local edits.
   const latest = (items: { updatedAt?: string }[]) => items.reduce((max, item) => ((item.updatedAt ?? '') > max ? item.updatedAt ?? '' : max), '');
-  const syncKey = `${data.invoices.length}:${data.invoices[0]?.updatedAt}:${data.parties.length}:${latest(data.parties)}:${data.products.length}:${latest(data.products)}:${data.transporters.length}:${latest(data.transporters)}:${data.entries.length}:${data.entries[0]?.updatedAt}:${data.business?.updatedAt}:${Object.keys(data.tombstones).length}`;
+  const syncKey = `${data.invoices.length}:${data.invoices[0]?.updatedAt}:${data.parties.length}:${latest(data.parties)}:${data.products.length}:${latest(data.products)}:${data.transporters.length}:${latest(data.transporters)}:${data.entries.length}:${data.entries[0]?.updatedAt}:${data.business?.updatedAt}:${latest(data.orders)}:${Object.keys(data.photoQueue ?? {}).length}:${Object.keys(data.tombstones).length}`;
   useEffect(() => {
     if (!ready) return;
     const timer = setTimeout(() => void syncNow(), 2500);
@@ -515,17 +536,25 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const actor = previewMode ? 'local-preview' : user?.uid ?? 'unknown';
 
   const saveBusiness = useCallback(async (next: Business) => {
-    update((state) => ({
-      ...state,
-      business: { ...next, updatedAt: new Date().toISOString() },
-      activeGstin: state.activeGstin || next.defaultGstin || next.gstin || '',
-    }));
+    const now = new Date().toISOString();
+    update((state) => {
+      // Products without a firm of their own are in the main firm. When another of the user's firms becomes
+      // the main one they stay where they are, so they get the old one's GSTIN first.
+      const main = state.business?.gstin?.trim().toUpperCase();
+      const moved = main && main !== next.gstin?.trim().toUpperCase() && (next.gstRegistrations ?? []).some((item) => item.gstin.trim().toUpperCase() === main);
+      return {
+        ...state,
+        business: { ...next, updatedAt: laterThan(now, state.lastPushAt, state.business?.updatedAt) },
+        products: moved ? state.products.map((product) => (product.firms?.length ? product : { ...product, firms: [main], updatedAt: laterThan(now, state.lastPushAt, product.updatedAt) })) : state.products,
+        activeGstin: state.activeGstin || next.defaultGstin || next.gstin || '',
+      };
+    });
   }, [update]);
 
   const saveInvoice = useCallback(async (next: Invoice) => {
     update((state) => {
       const previous = state.invoices.find((item) => item.id === next.id);
-      if (!previous) return { ...state, invoices: [{ ...next, createdBy: next.createdBy ?? actor, updatedBy: actor }, ...state.invoices] };
+      if (!previous) return { ...state, invoices: [{ ...next, updatedAt: laterThan(next.updatedAt, state.lastPushAt), createdBy: next.createdBy ?? actor, updatedBy: actor }, ...state.invoices] };
       // A generated bill's invoice is immutable; ignore late writes from a stale editor.
       if (previous.status === 'ewb_generated' && next.status !== 'ewb_generated') return state;
       const strip = ({ updatedAt: _u, createdBy: _c, updatedBy: _b, revisionHistory: _h, ...rest }: Invoice) => rest;
@@ -534,29 +563,35 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       const { revisionHistory: oldHistory, ...snapshot } = previous;
       // Drafts change on every keystroke (autosave): no copies for them; a finished invoice keeps its last 3 versions.
       const revisionHistory = changed && previous.status !== 'draft' ? [...(oldHistory ?? []), snapshot].slice(-3) : (oldHistory ?? []).slice(-3);
-      const merged = { ...next, createdBy: previous.createdBy ?? actor, updatedBy: actor, revisionHistory };
+      const merged = { ...next, updatedAt: changed ? laterThan(next.updatedAt, state.lastPushAt, previous.updatedAt) : next.updatedAt, createdBy: previous.createdBy ?? actor, updatedBy: actor, revisionHistory };
       return { ...state, invoices: [merged, ...state.invoices.filter((item) => item.id !== next.id)] };
     });
   }, [actor, update]);
 
-  const tombstone = (state: Persisted, collection: string, id: string): Persisted['tombstones'] => ({
+  /** A deletion must be newer than the record's last copy (`was`), or the next sync would bring that back. */
+  const tombstone = (state: Persisted, collection: string, id: string, was?: string): Persisted['tombstones'] => ({
     ...state.tombstones,
-    [collection]: { ...state.tombstones[collection], [id]: new Date().toISOString() },
+    [collection]: { ...state.tombstones[collection], [id]: laterThan(new Date().toISOString(), was) },
   });
 
   const removeInvoice = useCallback(async (invoiceId: string) => {
-    update((state) => ({ ...state, invoices: state.invoices.filter((item) => item.id !== invoiceId), tombstones: tombstone(state, 'invoices', invoiceId) }));
+    update((state) => ({ ...state, invoices: state.invoices.filter((item) => item.id !== invoiceId), tombstones: tombstone(state, 'invoices', invoiceId, state.invoices.find((item) => item.id === invoiceId)?.updatedAt) }));
   }, [update]);
 
   function upsertFactory<K extends 'parties' | 'products' | 'transporters'>(key: K) {
     return async (item: Omit<Persisted[K][number], 'id' | 'updatedAt'> & { id?: string }) => {
-      const saved = { ...item, id: item.id ?? uid(`${key.slice(0, 2)}_`), updatedAt: new Date().toISOString() } as Persisted[K][number];
+      const current = dataRef.current;
+      const was = item.id ? (current[key] as Persisted[K][number][]).find((existing) => existing.id === item.id)?.updatedAt : undefined;
+      const saved = { ...item, id: item.id ?? uid(`${key.slice(0, 2)}_`), updatedAt: laterThan(new Date().toISOString(), current.lastPushAt, was) } as Persisted[K][number];
       update((state) => ({ ...state, [key]: [saved, ...(state[key] as Persisted[K][number][]).filter((existing) => existing.id !== saved.id)] }));
       return saved;
     };
   }
   function removeFactory(key: 'parties' | 'products' | 'transporters') {
-    return async (id: string) => update((state) => ({ ...state, [key]: (state[key] as { id: string }[]).filter((item) => item.id !== id), tombstones: tombstone(state, key, id) }));
+    return async (id: string) => update((state) => {
+      const list = state[key] as { id: string; updatedAt: string }[];
+      return { ...state, [key]: list.filter((item) => item.id !== id), tombstones: tombstone(state, key, id, list.find((item) => item.id === id)?.updatedAt) };
+    });
   }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const saveParty = useCallback(upsertFactory('parties'), [update]) as StoreValue['saveParty'];
@@ -570,26 +605,27 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const removeProductRecord = useCallback(removeFactory('products'), [update]);
   // The product's photo goes with it, here and on the account.
   const removeProduct = useCallback(async (id: string) => {
-    const hadPhoto = Boolean(dataRef.current.products.find((item) => item.id === id)?.photoAt);
+    const photoAt = dataRef.current.products.find((item) => item.id === id)?.photoAt;
     await removeProductRecord(id);
-    if (!hadPhoto) return;
+    if (!photoAt) return;
     if (scope) await deletePhoto(scope, id);
     update((state) => {
       const { [id]: _sent, ...photoQueue } = state.photoQueue ?? {};
-      return { ...state, photoQueue, tombstones: tombstone(state, 'photos', id) };
+      return { ...state, photoQueue, tombstones: tombstone(state, 'photos', id, photoAt) };
     });
   }, [removeProductRecord, scope, update]);
   const saveProductPhoto = useCallback(async (productId: string, uri: string | null) => {
     if (!scope) return undefined;
+    const was = dataRef.current.products.find((item) => item.id === productId)?.photoAt;
     if (!uri) {
       await deletePhoto(scope, productId);
       update((state) => {
         const { [productId]: _sent, ...photoQueue } = state.photoQueue ?? {};
-        return { ...state, photoQueue, tombstones: tombstone(state, 'photos', productId) };
+        return { ...state, photoQueue, tombstones: tombstone(state, 'photos', productId, was) };
       });
       return undefined;
     }
-    const at = new Date().toISOString();
+    const at = laterThan(new Date().toISOString(), was);
     await writePhoto(scope, productId, { at, uri });
     update((state) => {
       // A removal of an earlier photo, not yet sent, is replaced by this one.
@@ -603,34 +639,29 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   const saveEntry = useCallback(async (item: Omit<Entry, 'id' | 'createdAt' | 'updatedAt'> & { id?: string; createdAt?: string }) => {
     const now = new Date().toISOString();
-    const saved: Entry = { ...item, id: item.id ?? uid('en_'), createdAt: item.createdAt ?? now, updatedAt: now };
+    const current = dataRef.current;
+    const was = item.id ? current.entries.find((existing) => existing.id === item.id)?.updatedAt : undefined;
+    const saved: Entry = { ...item, id: item.id ?? uid('en_'), createdAt: item.createdAt ?? now, updatedAt: laterThan(now, current.lastPushAt, was) };
     update((state) => ({ ...state, entries: [saved, ...state.entries.filter((existing) => existing.id !== saved.id)] }));
     return saved;
   }, [update]);
 
   const removeEntry = useCallback(async (id: string) => {
-    update((state) => ({ ...state, entries: state.entries.filter((item) => item.id !== id), tombstones: tombstone(state, 'entries', id) }));
+    update((state) => ({ ...state, entries: state.entries.filter((item) => item.id !== id), tombstones: tombstone(state, 'entries', id, state.entries.find((item) => item.id === id)?.updatedAt) }));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [update]);
 
   // The server stamped the order when it came in: a change made here must be newer than that
   // even on a phone whose clock runs behind, or the next sync would bring the old copy back.
   const saveOrder = useCallback(async (order: CatalogueOrder) => {
-    const now = Date.now();
-    const after = Date.parse(order.updatedAt) + 1;
-    const saved: CatalogueOrder = { ...order, updatedAt: new Date(Number.isNaN(after) ? now : Math.max(now, after)).toISOString() };
+    const saved: CatalogueOrder = { ...order, updatedAt: laterThan(new Date().toISOString(), dataRef.current.lastPushAt, order.updatedAt) };
     update((state) => ({ ...state, orders: [saved, ...state.orders.filter((existing) => existing.id !== saved.id)] }));
     return saved;
   }, [update]);
 
-  // Like a change, the deletion must be newer than the server's copy, or the next sync would bring it back.
   const removeOrder = useCallback(async (id: string) => {
-    update((state) => {
-      const order = state.orders.find((item) => item.id === id);
-      const after = order ? Date.parse(order.updatedAt) + 1 : Number.NaN;
-      const at = new Date(Number.isNaN(after) ? Date.now() : Math.max(Date.now(), after)).toISOString();
-      return { ...state, orders: state.orders.filter((item) => item.id !== id), tombstones: { ...state.tombstones, orders: { ...state.tombstones.orders, [id]: at } } };
-    });
+    update((state) => ({ ...state, orders: state.orders.filter((item) => item.id !== id), tombstones: tombstone(state, 'orders', id, state.orders.find((item) => item.id === id)?.updatedAt) }));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [update]);
 
   const setActiveGstin = useCallback(async (gstin: string) => update((state) => ({ ...state, activeGstin: gstin })), [update]);
@@ -650,8 +681,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     generation.current += 1;
     pendingScope.current = null;
     if (scope) {
-      await AsyncStorage.removeItem(`${STORE_PREFIX}${scope}`);
+      await removeLocal(`${STORE_PREFIX}${scope}`);
       await clearPhotos(scope).catch(() => undefined);
+      await clearClosedGroups(scope);
     }
     setData(EMPTY);
   }, [scope]);
@@ -665,15 +697,14 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     if (!workspaceId) throw new Error('Sign in to restore a backup.');
     // The account's latest first, so an older copy in the file never replaces a newer one only the server has.
     if (!(await syncNow())) throw new Error('Could not reach your account. Connect to the internet and try again.');
-    const now = new Date().toISOString();
     const before = dataRef.current;
+    const now = laterThan(new Date().toISOString(), before.lastPushAt);
     const { restored } = restoreInto(before, file, now);
-    if (!restored) return 0;
+    if (!restored) return { restored, uploaded: true };
     update((state) => restoreInto(state, file, now).next);
     // Once the screen has the restored data, send it to the account.
     for (let wait = 0; wait < 40 && dataRef.current === before; wait += 1) await new Promise((resolve) => setTimeout(resolve, 50));
-    await syncNow();
-    return restored;
+    return { restored, uploaded: await syncNow() };
   }, [workspaceId, syncNow, update]);
 
   const value = useMemo<StoreValue>(() => ({

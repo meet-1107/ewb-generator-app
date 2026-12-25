@@ -1,11 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Share, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Button, Card, Checkbox, Chip, ChipRow, EmptyState, Notice, ScreenHeader, Segmented, Sheet, TextBlock } from '@/components/AppUI';
+import { Button, Card, Checkbox, Chip, ChipRow, EmptyState, LoadMore, Notice, ScreenHeader, Segmented, Sheet, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { HtmlPreview } from '@/components/HtmlPreview';
 import { useColors } from '@/hooks/useColors';
+import { useLoadMore } from '@/hooks/useLoadMore';
 import { businessAccent, businessForGstin, byGroup, logoFor, productsOfFirm, formatDate, groupKey, isServiceProduct, today, type Product } from '@/lib/domain';
 import { catalogueHtml, previewHtml, shareHtmlAsPdf } from '@/lib/documents';
 import { readPhoto } from '@/lib/product-photos';
@@ -90,7 +91,11 @@ export default function CatalogueScreen() {
   const firmGstin = (firm?.gstin ?? '').trim().toUpperCase();
   const link = linkState && linkState.gstin === firmGstin ? linkState.link : undefined;
   const setLink = (next: CatalogueLink | null) => setLinkState({ gstin: firmGstin, link: next });
+  // Made again only after "Choose products" closes: with many products, doing it on every tick is slow.
+  const lastHtml = useRef('');
+  const picks = useLoadMore(60);
   const html = useMemo(() => {
+    if (choosing) return lastHtml.current;
     if (!firm || !photos || !chosen.length) return '';
     return catalogueHtml(chosen, {
       firm: { name: firm.name, address: firm.address, state: firm.state, pincode: firm.pincode ?? '', gstin: firm.gstin, phone: firm.phone },
@@ -101,7 +106,8 @@ export default function CatalogueScreen() {
       date: formatDate(today()),
       services,
     });
-  }, [firm?.name, firm?.address, firm?.state, firm?.pincode, firm?.gstin, firm?.phone, business, photos, chosen, rates, services]);
+  }, [firm?.name, firm?.address, firm?.state, firm?.pincode, firm?.gstin, firm?.phone, business, photos, chosen, rates, services, choosing]);
+  lastHtml.current = html;
 
   const share = async () => {
     if (!html || !firm) return;
@@ -250,11 +256,12 @@ export default function CatalogueScreen() {
         title={chooseTitle}
         subtitle="Ticked ones go in the catalogue. Your choice is saved."
         tall={all.length > 6}
+        onEndReached={() => picks.more(all.length)}
         footer={<Button title="Done" icon="check" onPress={() => setChoosing(false)} testID="catalogue-choose-done" />}
       >
         <View style={{ paddingHorizontal: 18, gap: 2 }}>
         {included.length < all.length ? <Button title="Tick all" icon="check-square" variant="outline" size="sm" onPress={tickAll} /> : null}
-        {all.map((product, index) => {
+        {all.slice(0, picks.limit).map((product, index) => {
           const group = groupKey(product.category) ? product.category!.trim() : 'No category';
           const previous = index ? all[index - 1]! : null;
           const heading = !previous || groupKey(previous.category) !== groupKey(product.category);
@@ -265,6 +272,7 @@ export default function CatalogueScreen() {
             </React.Fragment>
           );
         })}
+        <LoadMore remaining={all.length - picks.limit} loading={picks.loading} onPress={() => picks.more(all.length)} noun="more products" />
         </View>
       </Sheet>
     </View>

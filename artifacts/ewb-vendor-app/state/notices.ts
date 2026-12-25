@@ -89,7 +89,8 @@ export function openNotice(target: PushData | Notice) {
   if (id) void markNoticesRead([id]);
   if (target.route === 'ewb' && target.targetId) router.push({ pathname: '/ewb/[id]', params: { id: target.targetId } });
   else if (target.route === 'support') router.push('/support');
-  else if (target.route === 'home') router.push('/');
+  // Back to the tabs already open (push would open a second copy of them).
+  else if (target.route === 'home') router.dismissTo('/(tabs)');
   else if (target.route === 'setup') router.push('/ewb-login');
   else if (target.route === 'invoice') router.push('/invoice/new');
   else if (target.route === 'order') router.push(target.targetId ? { pathname: '/order/[id]', params: { id: target.targetId } } : '/my-orders');

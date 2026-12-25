@@ -44,6 +44,8 @@ export type Invoice = {
   challanDesc?: string;
   /** An invoice made from this delivery challan: the challan already moved the stock, so this one does not. */
   fromChallanId?: string;
+  /** Saved with "No, keep my stock as it is": its goods are not taken out of stock (stockMoves). Absent: they are. */
+  keepStock?: boolean;
   /**
    * Credit / debit note: the invoice (on a purchase, the bill) it is issued against. `refInvoiceId` when it
    * was picked from the app's invoices; number and date as filled from it or typed by the user.
@@ -732,23 +734,40 @@ export const stockKey = (productId: string, variantId?: string) => (variantId ? 
 
 const STOCK_SALE: Record<string, number> = { 'credit note': 1, 'debit note': 0, 'proforma invoice': 0 };
 const STOCK_PURCHASE: Record<string, number> = { 'credit note': -1, 'debit note': 0, 'proforma invoice': 0, 'delivery challan': 0 };
+const stockKind = (invoice: Pick<Invoice, 'documentType'>) => (invoice.documentType || 'Tax invoice').trim().toLowerCase();
+const movesStock = (invoice: Invoice) => !invoice.unsaved && invoice.status !== 'draft' && !invoice.keepStock;
+/** A saved delivery challan that took its goods out of stock. */
+const isStockChallan = (invoice: Invoice) => movesStock(invoice) && !isPurchase(invoice) && stockKind(invoice) === 'delivery challan';
+
+/**
+ * Whether saving this sale takes goods out of stock, so the app asks first: a tax invoice, bill of supply or
+ * delivery challan with a quantity of a saved product (not a service), unless its challan already took them out.
+ */
+export function takesStock(invoice: Invoice, products: Product[], invoices: Invoice[]) {
+  if (isPurchase(invoice) || (STOCK_SALE[stockKind(invoice)] ?? -1) >= 0) return false;
+  if (invoice.fromChallanId && invoices.some((other) => other.id === invoice.fromChallanId && isStockChallan(other))) return false;
+  const goods = new Set(products.filter((product) => !isServiceProduct(product)).map((product) => product.id));
+  return invoice.lines.some((line) => Boolean(line.productId && goods.has(line.productId)) && Number(line.quantity) > 0);
+}
 
 /**
  * What saved bills did to the stock of the products picked on them, by stockKey: a sale (tax invoice, bill of
  * supply, delivery challan) takes its quantity out, a purchase bill brings it in, and a credit note brings a sale's
  * goods back (on a purchase, sends them back). Drafts, proforma invoices and debit notes move nothing, nor does an
- * invoice made from a delivery challan while the challan is saved: the challan took the goods out. A bill that is
- * deleted or edited moves the stock back by itself, and lines typed without picking a product never count.
+ * invoice made from a delivery challan while the challan is saved: the challan took the goods out. A sale saved with
+ * `keepStock` moves nothing either, nor does a credit note picked against it. A bill that is deleted or edited moves
+ * the stock back by itself, and lines typed without picking a product never count.
  */
 export function stockMoves(invoices: Invoice[]): Map<string, number> {
-  const kind = (invoice: Invoice) => (invoice.documentType || 'Tax invoice').trim().toLowerCase();
-  const counts = (invoice: Invoice) => !invoice.unsaved && invoice.status !== 'draft';
-  const challans = new Set(invoices.filter((invoice) => counts(invoice) && !isPurchase(invoice) && kind(invoice) === 'delivery challan').map((invoice) => invoice.id));
+  const challans = new Set(invoices.filter(isStockChallan).map((invoice) => invoice.id));
+  const kept = new Set(invoices.filter((invoice) => invoice.keepStock).map((invoice) => invoice.id));
   const moves = new Map<string, number>();
   for (const invoice of invoices) {
-    if (!counts(invoice) || (invoice.fromChallanId && challans.has(invoice.fromChallanId))) continue;
-    const direction = isPurchase(invoice) ? STOCK_PURCHASE[kind(invoice)] ?? 1 : STOCK_SALE[kind(invoice)] ?? -1;
+    if (!movesStock(invoice) || (invoice.fromChallanId && challans.has(invoice.fromChallanId))) continue;
+    const direction = isPurchase(invoice) ? STOCK_PURCHASE[stockKind(invoice)] ?? 1 : STOCK_SALE[stockKind(invoice)] ?? -1;
     if (!direction) continue;
+    // Goods returned against an invoice that left the stock alone do not add to it.
+    if (stockKind(invoice) === 'credit note' && invoice.refInvoiceId && kept.has(invoice.refInvoiceId)) continue;
     for (const line of invoice.lines) {
       const quantity = Number(line.quantity);
       if (!line.productId || !(quantity > 0)) continue;
@@ -1273,9 +1292,26 @@ function latestOfSeries(counted: Invoice[]) {
   return [...(made.length ? made : counted)].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
 }
 
-/** Series of an invoice number: everything except its last run of digits ("INV-05" and "inv-12" share one). */
-function seriesOf(invoiceNumber: string) {
-  const match = NUMBERED.exec(invoiceNumber.trim());
+/** A number that ends in its financial year: "001/26-27", "INV-12/2026-27". */
+const YEAR_LAST = /^(.*?)(\d+)(\D+(\d{2}|\d{4})[-/_](\d{2}|\d{4})\D*)$/;
+
+/**
+ * An invoice number as [all, before, counter, after]. The counter is the last run of digits, except when the
+ * number ends in the invoice's own financial year ("001/26-27" in FY 2026-27): then it is the digits before that.
+ */
+function numberParts({ invoiceNumber, invoiceDate }: Pick<Invoice, 'invoiceNumber' | 'invoiceDate'>) {
+  const number = invoiceNumber.trim();
+  const yearLast = YEAR_LAST.exec(number);
+  if (yearLast && /^\d{4}-\d{2}/.test(invoiceDate)) {
+    const start = Number(financialYear(invoiceDate).from.slice(0, 4));
+    if (Number(yearLast[4]) % 100 === start % 100 && Number(yearLast[5]) % 100 === (start + 1) % 100) return yearLast;
+  }
+  return NUMBERED.exec(number);
+}
+
+/** Series of an invoice number: everything except its counter ("INV-05" and "inv-12" share one). */
+function seriesOf(invoice: Pick<Invoice, 'invoiceNumber' | 'invoiceDate'>) {
+  const match = numberParts(invoice);
   return match ? `${match[1]!.toLowerCase()}#${match[3]!.toLowerCase()}` : null;
 }
 
@@ -1309,8 +1345,8 @@ export function invoiceSeriesProblem(invoice: Invoice, others: Invoice[], releas
   const counted = ofFinancialYear(others.filter((other) => other.id !== invoice.id && !isPurchase(other) && sameDocumentType(other, invoice.documentType) && !other.unsaved && !released.has(other.id) && other.invoiceNumber.trim() && sameSeller(other, invoice.sellerGstin)), invoice.invoiceDate);
   const latest = latestOfSeries(counted);
   if (!latest || !invoice.invoiceNumber.trim()) return null;
-  const expected = seriesOf(latest.invoiceNumber);
-  if (!expected || seriesOf(invoice.invoiceNumber) === expected) return null;
+  const expected = seriesOf(latest);
+  if (!expected || seriesOf(invoice) === expected) return null;
   const next = nextInvoiceNumber(counted, new Set(), invoice.invoiceDate);
   const type = invoice.documentType.toLowerCase();
   return { next, latest: latest.invoiceNumber, message: `Number does not follow your last ${type} ${latest.invoiceNumber}. The next number is ${next}.` };
@@ -1349,12 +1385,12 @@ function withFinancialYear(text: string, start: number) {
 }
 
 /**
- * First number of a new financial year in the series of `number`: the counter back to 1
+ * First number of a new financial year in the series of `last`: the counter back to 1
  * (INV-250 → INV-001, GR/12 → GR/1: zero-padded numbers and ones of 3+ digits keep their
  * width), and a year written in it moved to the new one (FY25-26/305 → FY26-27/001).
  */
-export function restartedNumber(number: string, start: number) {
-  const match = NUMBERED.exec(number.trim());
+export function restartedNumber(last: Pick<Invoice, 'invoiceNumber' | 'invoiceDate'>, start: number) {
+  const match = numberParts(last);
   if (!match) return '';
   const [, prefix, digits, suffix] = match as unknown as [string, string, string, string];
   const width = digits.startsWith('0') || digits.length >= 3 ? digits.length : 1;
@@ -1372,15 +1408,15 @@ export function nextInvoiceNumber(invoices: Invoice[], released: Set<string> = n
     const fy = financialYear(date);
     const earlier = usable.filter((invoice) => invoice.invoiceDate < fy.from);
     const previous = latestOfSeries(earlier.length ? earlier : usable);
-    return previous ? restartedNumber(previous.invoiceNumber, Number(fy.from.slice(0, 4))) : '';
+    return previous ? restartedNumber(previous, Number(fy.from.slice(0, 4))) : '';
   }
   const latest = latestOfSeries(counted);
-  const match = latest ? NUMBERED.exec(latest.invoiceNumber.trim()) : null;
+  const match = latest ? numberParts(latest) : null;
   if (!match) return '';
   const [, prefix, digits, suffix] = match as unknown as [string, string, string, string];
   let max = 0;
   for (const invoice of counted) {
-    const other = NUMBERED.exec(invoice.invoiceNumber.trim());
+    const other = numberParts(invoice);
     if (other && other[1]!.toLowerCase() === prefix.toLowerCase() && other[3]!.toLowerCase() === suffix.toLowerCase()) max = Math.max(max, Number(other[2]));
   }
   return `${prefix}${String(max + 1).padStart(digits.length, '0')}${suffix}`;

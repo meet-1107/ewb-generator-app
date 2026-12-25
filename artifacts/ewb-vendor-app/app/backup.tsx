@@ -36,7 +36,9 @@ export default function BackupScreen() {
       : store.online === false
         ? { tone: 'amber', label: 'Offline: saved on this phone, backs up when online' }
         : store.lastSyncAt
-          ? { tone: 'green', label: 'Backed up to your account' }
+          ? store.syncState === 'error'
+            ? { tone: 'amber', label: 'The last backup did not finish. Tap Back up now.' }
+            : { tone: 'green', label: 'Backed up to your account' }
           : { tone: 'amber', label: 'Not backed up yet' };
 
   const backUp = async () => {
@@ -82,7 +84,11 @@ export default function BackupScreen() {
       if (otherFirm) lines.push(tr('This backup is from another firm than the one in this account. Its records will be added to this account.'));
       const ok = await dialog.confirm({ title: 'Restore this backup?', message: lines.join('\n\n'), confirmLabel: 'Restore', icon: 'rotate-ccw', tone: otherFirm ? 'warning' : 'default' });
       if (!ok) return;
-      const restored = await store.restoreBackup(file);
+      const { restored, uploaded } = await store.restoreBackup(file);
+      if (!uploaded) {
+        await dialog.alert({ title: `Restored ${restored} records from the backup`, message: 'They are saved on this phone, but not on your account yet. Check the internet and tap Back up now. Do not sign out before that.', tone: 'warning' });
+        return;
+      }
       dialog.toast(restored ? `Restored ${restored} records from the backup` : 'Everything in this backup is already in your account', 'success');
     } catch (error) {
       const message = error instanceof BackupError || error instanceof Error ? error.message : '';
