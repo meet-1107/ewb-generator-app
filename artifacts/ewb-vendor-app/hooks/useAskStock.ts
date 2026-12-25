@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { useDialog } from '@/components/Dialog';
 import { takesStock, type Invoice } from '@/lib/domain';
 import { useAppStore } from '@/state/app-store';
+import { useStockOn } from '@/state/stock';
 
 const TAKE_OUT = 'Yes, take out of stock';
 const KEEP = 'No, keep my stock as it is';
@@ -13,9 +14,10 @@ const KEEP = 'No, keep my stock as it is';
  */
 export function useAskStock() {
   const dialog = useDialog();
-  const { business, products, invoices } = useAppStore();
+  const { products, invoices } = useAppStore();
+  const stockOn = useStockOn();
   return useCallback(async (sales: Invoice[]): Promise<Invoice[] | null> => {
-    if (business?.productFormHidden?.includes('stock')) return sales;
+    if (!stockOn) return sales;
     const affected = new Set(sales.filter((invoice) => takesStock(invoice, products, invoices)).map((invoice) => invoice.id));
     let keep = false;
     if (affected.size) {
@@ -30,5 +32,5 @@ export function useAskStock() {
       keep = answer.choice === KEEP;
     }
     return sales.map((invoice) => ({ ...invoice, keepStock: (affected.has(invoice.id) && keep) || undefined }));
-  }, [business, dialog, invoices, products]);
+  }, [dialog, invoices, products, stockOn]);
 }

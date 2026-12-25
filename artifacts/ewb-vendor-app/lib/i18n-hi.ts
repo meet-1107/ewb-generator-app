@@ -2490,6 +2490,8 @@ export const HI: Record<string, string> = {
   "No, keep my stock as it is": "नहीं, स्टॉक जैसा है वैसा रखें",
   "A new invoice with the same party, goods and transport, the next number of that series and today’s date. The challan stays as it is. It did not change your stock: you are asked about it when you save the invoice.": "उसी पार्टी, माल और ट्रांसपोर्ट के साथ नया इनवॉइस, उस सीरीज़ के अगले नंबर और आज की तारीख के साथ। चालान जैसा है वैसा रहेगा। चालान से आपका स्टॉक नहीं बदला था: इनवॉइस सेव करते समय स्टॉक के बारे में पूछा जाएगा।",
   "An invoice was made from this challan.": "इस चालान से इनवॉइस बन चुका है।",
+  "A new invoice with the same party, goods and transport, the next number of that series and today’s date. The challan stays as it is.": "उसी पार्टी, माल और ट्रांसपोर्ट के साथ नया इनवॉइस, उस सीरीज़ का अगला नंबर और आज की तारीख। चालान वैसा ही रहेगा।",
+  "Make a tax invoice from this challan.": "इस चालान से टैक्स इनवॉइस बनाएँ।",
   "Make a tax invoice from this challan. The challan did not change your stock.": "इस चालान से टैक्स इनवॉइस बनाएँ। चालान से आपका स्टॉक नहीं बदला था।",
   "Verify a party GSTIN": "पार्टी का GSTIN वेरिफ़ाई करें",
   "Credits are taken only when the action succeeds. If the government portal rejects it, they are refunded automatically.": "क्रेडिट तभी कटते हैं जब काम सफल हो। अगर सरकारी पोर्टल मना कर दे, तो क्रेडिट अपने आप वापस हो जाते हैं।",

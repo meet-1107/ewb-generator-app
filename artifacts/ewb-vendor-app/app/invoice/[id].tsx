@@ -32,6 +32,7 @@ import { useGstinVerify } from '@/hooks/useGstinVerify';
 import { useTransporterLookup } from '@/hooks/useTransporterLookup';
 import { useDeleteInvoice } from '@/hooks/useDeleteInvoice';
 import { useAskStock } from '@/hooks/useAskStock';
+import { useStockOn } from '@/state/stock';
 import {
   expectedSupplyType,
   financialYear,
@@ -102,6 +103,7 @@ export default function InvoiceEditorScreen() {
   const insets = useSafeAreaInsets();
   const store = useAppStore();
   const askStock = useAskStock();
+  const stockOn = useStockOn();
   const banks = store.business?.bankAccounts ?? [];
   const dialog = useDialog();
   const deleteInvoice = useDeleteInvoice();
@@ -269,7 +271,9 @@ export default function InvoiceEditorScreen() {
     if (!invoice) return;
     const result = await dialog.prompt({
       title: 'Make an invoice from this challan',
-      message: invoice.keepStock
+      message: !stockOn
+        ? 'A new invoice with the same party, goods and transport, the next number of that series and today’s date. The challan stays as it is.'
+        : invoice.keepStock
         ? 'A new invoice with the same party, goods and transport, the next number of that series and today’s date. The challan stays as it is. It did not change your stock: you are asked about it when you save the invoice.'
         : 'A new invoice with the same party, goods and transport, the next number of that series and today’s date. The challan stays as it is. Its goods already left your stock with the challan, so the invoice does not take them out again.',
       choices: ['Tax invoice', 'Bill of supply'],
@@ -775,9 +779,9 @@ export default function InvoiceEditorScreen() {
           />
         ) : null}
         {challanBilled ? (
-          <Notice tone="success" title={`Billed in ${challanBilled.invoiceNumber || 'an invoice'}`} body={invoice.keepStock ? 'An invoice was made from this challan.' : 'An invoice was made from this challan. Its goods left your stock once, with the challan.'} action="Open invoice" onAction={() => router.push(`/invoice/${challanBilled.id}`)} />
+          <Notice tone="success" title={`Billed in ${challanBilled.invoiceNumber || 'an invoice'}`} body={invoice.keepStock || !stockOn ? 'An invoice was made from this challan.' : 'An invoice was made from this challan. Its goods left your stock once, with the challan.'} action="Open invoice" onAction={() => router.push(`/invoice/${challanBilled.id}`)} />
         ) : savedChallan ? (
-          <Notice title="Bill these goods" body={invoice.keepStock ? 'Make a tax invoice from this challan. The challan did not change your stock.' : 'Make a tax invoice from this challan. Its goods already left your stock with the challan, so the invoice does not take them out again.'} action="Make invoice" onAction={() => void invoiceChallan()} />
+          <Notice title="Bill these goods" body={!stockOn ? 'Make a tax invoice from this challan.' : invoice.keepStock ? 'Make a tax invoice from this challan. The challan did not change your stock.' : 'Make a tax invoice from this challan. Its goods already left your stock with the challan, so the invoice does not take them out again.'} action="Make invoice" onAction={() => void invoiceChallan()} />
         ) : null}
         <InvoicePreview invoice={withInvoiceStyle(invoice, store.business)} signature={signature} />
       </ScrollView>
