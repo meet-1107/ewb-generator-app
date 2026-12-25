@@ -9,14 +9,18 @@ import type { Wallet, WalletAction, WalletEntry, Workspace } from "./store";
  * user anything and two parallel calls cannot overspend the balance.
  *
  * Costs default to generate 5, Part-B 5, consolidate 5, cancel 5, extend 5 and a
- * GSTIN lookup past the free ones 1; override with CREDIT_COSTS_JSON, e.g. {"generate":5,"extend":5}.
+ * GSTIN lookup 1 (only once GSTIN_FREE_LOOKUPS sets a limit); override with CREDIT_COSTS_JSON, e.g. {"generate":5,"extend":5}.
  */
 
 const defaults: Record<WalletAction, number> = { generate: 5, part_b: 5, consolidate: 5, cancel: 5, extend: 5, gst_verify: 1, einvoice: 5, einvoice_cancel: 5 };
 
-/** New GSTIN lookups on the GST network an account gets free (GSTIN_FREE_LOOKUPS, default 20); each later one costs gst_verify credits. */
-const freeLookups = Number(process.env["GSTIN_FREE_LOOKUPS"] ?? 20);
-export const FREE_GST_LOOKUPS = Number.isFinite(freeLookups) && freeLookups >= 0 ? Math.floor(freeLookups) : 20;
+/**
+ * New GSTIN lookups on the GST network an account gets free: no limit, so none ever costs credits. Setting
+ * GSTIN_FREE_LOOKUPS brings a limit back; each lookup past it then costs gst_verify credits.
+ */
+const freeLookups = process.env["GSTIN_FREE_LOOKUPS"]?.trim() ? Number(process.env["GSTIN_FREE_LOOKUPS"]) : Infinity;
+export const FREE_GST_LOOKUPS = freeLookups >= 0 ? Math.floor(freeLookups) : Infinity;
+export const gstLookupsLimited = Number.isFinite(FREE_GST_LOOKUPS);
 
 export const creditCosts: Record<WalletAction, number> = {
   ...defaults,
@@ -177,7 +181,8 @@ export function walletSummary(workspace: Workspace) {
     balance: workspace.wallet.balance,
     costs: creditCosts,
     counts: { generate: count("generate"), part_b: count("part_b"), consolidate: count("consolidate"), cancel: count("cancel"), extend: count("extend"), gst_verify: count("gst_verify") },
-    gstLookups: { free: FREE_GST_LOOKUPS, used: Object.keys(workspace.gstLookups ?? {}).length },
+    // Only while a limit is set: the app shows how many free lookups are left.
+    ...(gstLookupsLimited ? { gstLookups: { free: FREE_GST_LOOKUPS, used: Object.keys(workspace.gstLookups ?? {}).length } } : {}),
     creditsUsed: charged.reduce((sum, entry) => sum - entry.credits, trimmed?.creditsUsed ?? 0),
     // The first page only; the rest loads as the user taps Show more.
     ledger: visible(workspace).slice(-HISTORY_PAGE).reverse().map(labelled),

@@ -241,9 +241,9 @@ publicCatalogueRouter.get("/c/:token/photo/:productId", rateLimit({ windowMs: 60
 
 /**
  * The customer's GSTIN → their registered name, address, state and PIN. A GSTIN already in the registry is
- * free. A new one counts as the seller's lookup, as if looked up in the app: free while the account has free
- * lookups, then one credit, and only LOOKUPS_PER_DAY a day per link; when none is left the customer types
- * the details. A failed lookup costs nothing.
+ * free. A new one counts as the seller's lookup, as if looked up in the app (free, unless GSTIN_FREE_LOOKUPS
+ * sets a limit), and only LOOKUPS_PER_DAY a day per link, since anyone with the link can ask; when none is
+ * left the customer types the details. A failed lookup costs nothing.
  */
 publicCatalogueRouter.post("/c/:token/gstin", rateLimit({ windowMs: 60 * 60_000, max: 30 }), async (req, res) => {
   const token = String(req.params["token"]);

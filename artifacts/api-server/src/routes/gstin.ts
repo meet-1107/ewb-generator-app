@@ -4,7 +4,7 @@ import { isKnownGstin, verifyGstin } from "../lib/gstin-registry";
 import { gstinProblem } from "../lib/validation";
 import { rateLimit } from "../lib/rate-limit";
 import { withWorkspace } from "../lib/store";
-import { creditCosts, FREE_GST_LOOKUPS, holdCredits, refundCredits, settleCredits } from "../lib/wallet";
+import { creditCosts, FREE_GST_LOOKUPS, gstLookupsLimited, holdCredits, refundCredits, settleCredits } from "../lib/wallet";
 
 const router: IRouter = Router();
 
@@ -13,11 +13,11 @@ const router: IRouter = Router();
  * from gstinapi.in once and then served from the shared registry; the check
  * digit is validated first so typos never reach the API.
  *
- * A GSTIN already in the registry (looked up by any account) is always free.
- * Only a GSTIN never looked up before costs a paid lookup: each account gets
- * FREE_GST_LOOKUPS of those free, then each costs gst_verify credits. Those
- * are charged only with `pay: true` (the app asks first), so a lookup the app
- * starts by itself never spends credits unasked. A failed lookup costs nothing.
+ * Lookups are free, however many parties an account adds. Only when
+ * GSTIN_FREE_LOOKUPS sets a limit does a GSTIN never looked up before (by any
+ * account) cost gst_verify credits past it: charged only with `pay: true` (the
+ * app asks first), so a lookup the app starts by itself never spends credits
+ * unasked. A failed lookup costs nothing.
  */
 router.post("/gstin/verify", rateLimit({ windowMs: 60 * 60_000, max: 100, by: "workspace" }), async (req, res) => {
   const gstin = String(req.body?.gstin ?? "").trim().toUpperCase();
@@ -68,7 +68,7 @@ router.post("/gstin/verify", rateLimit({ windowMs: 60 * 60_000, max: 100, by: "w
     if (cached) await undo("Already verified: no charge");
     else if (plan.kind === "paid") await withWorkspace(req.workspaceId, (workspace) => settleCredits(workspace, plan.kind === "paid" ? plan.entryId : null, { targetId: gstin }));
     const charged = !cached && plan.kind === "paid" ? cost : 0;
-    return res.json({ gstin: record, cached, stale: Boolean(stale), charged, ...(plan.kind === "free" && plan.counted && !cached ? { freeLeft: plan.freeLeft } : {}) });
+    return res.json({ gstin: record, cached, stale: Boolean(stale), charged, ...(gstLookupsLimited && plan.kind === "free" && plan.counted && !cached ? { freeLeft: plan.freeLeft } : {}) });
   } catch (error) {
     await undo("Verification failed: refunded").catch(() => undefined);
     if (error instanceof GstinApiError) {
