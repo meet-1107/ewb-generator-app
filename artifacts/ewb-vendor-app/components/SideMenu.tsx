@@ -3,6 +3,7 @@ import { Animated, Easing, Linking, Modal, Pressable, ScrollView, StyleSheet, us
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Constants from 'expo-constants';
 import { Button, Divider, Field, IconButton, ListRow, Segmented, SelectField, Sheet, TextBlock } from '@/components/AppUI';
+import { BusinessKindFields } from '@/components/BusinessKind';
 import { useDialog } from '@/components/Dialog';
 import { router } from 'expo-router';
 import { useColors } from '@/hooks/useColors';
@@ -10,7 +11,8 @@ import { usePlan } from '@/hooks/usePlan';
 import { useGstRegistrations } from '@/hooks/useGstRegistrations';
 import { useSupportUnread } from '@/state/support';
 import { SUPPORT_EMAIL } from '@/lib/api';
-import { firmFor, relativeTime, STATES, type Business } from '@/lib/domain';
+import { BUSINESS_CATEGORIES, BUSINESS_TYPES, cleanBusinessKind, firmFor, relativeTime, STATES, type Business } from '@/lib/domain';
+import { tr, useLanguage } from '@/lib/i18n';
 import { planLine } from '@/lib/plan';
 import { useAppStore } from '@/state/app-store';
 import { useAuth } from '@/state/auth';
@@ -26,6 +28,7 @@ type EditMode = 'profile' | 'contact';
  */
 export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () => void }) {
   const colors = useColors();
+  const language = useLanguage();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const auth = useAuth();
@@ -69,7 +72,14 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
     if (form.email && !/^\S+@\S+\.\S+$/.test(form.email.trim())) problems.email = 'Enter a valid email.';
     setErrors(problems);
     if (Object.keys(problems).length) return;
-    await store.saveBusiness({ ...business, ...form, name: form.name.trim(), email: form.email.trim() });
+    await store.saveBusiness({
+      ...business,
+      ...form,
+      name: form.name.trim(),
+      email: form.email.trim(),
+      businessType: cleanBusinessKind(form.businessType, BUSINESS_TYPES),
+      businessCategory: cleanBusinessKind(form.businessCategory, BUSINESS_CATEGORIES),
+    });
     setEditing(null);
     dialog.toast(editing === 'contact' ? 'Business email saved' : 'Business profile saved. Existing invoices and bills are unchanged.', 'success');
   };
@@ -96,6 +106,8 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
           <ScrollView contentContainerStyle={{ gap: 14, paddingBottom: 12 }} showsVerticalScrollIndicator={false}>
             <Section title="Business profile" action="Edit" onAction={() => edit('profile')}>
               <ListRow icon="briefcase" title={business?.name || 'Not set'} detail={[business?.address, business?.state, business?.pincode].filter(Boolean).join(', ') || 'Add your address'} onPress={() => edit('profile')} testID="menu-profile" />
+              <Divider inset={64} />
+              <ListRow icon="tag" title="Business type and category" detail={[business?.businessType, business?.businessCategory].filter(Boolean).map((kind) => tr(kind!, language)).join(' · ') || 'Not added · tap to add'} onPress={() => edit('profile')} testID="menu-business-kind" />
               <Divider inset={64} />
               <ListRow icon="at-sign" title="Business email" detail={business?.email || 'Not added · tap to add'} onPress={() => edit('contact')} testID="menu-business-contact" />
             </Section>
@@ -186,6 +198,8 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
                   <View style={{ flex: 1.3 }}><SelectField label="State" value={form.state} placeholder="Choose" options={stateOptions} onSelect={(value) => setForm({ ...form, state: value })} /></View>
                   <View style={{ flex: 1 }}><Field label="PIN code" value={form.pincode ?? ''} onChangeText={(value) => setForm({ ...form, pincode: value.replace(/\D/g, '').slice(0, 6) })} keyboardType="number-pad" error={errors.pincode} /></View>
                 </View>
+                {/* The key: a fresh pair each time the sheet opens, showing what is saved. */}
+                <BusinessKindFields key={String(editing)} value={form} onChange={(kind) => setForm((current) => (current ? { ...current, ...kind } : current))} />
               </>
             )}
           </View>

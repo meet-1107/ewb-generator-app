@@ -3,6 +3,7 @@ import { ActivityIndicator, Animated, Image, Pressable, StyleSheet, Text, TextIn
 import { Feather } from '@expo/vector-icons';
 import Svg, { Defs, LinearGradient as SvgGradient, Path, Stop } from 'react-native-svg';
 import { TextBlock } from '@/components/AppUI';
+import { IndiaMap } from '@/components/IndiaMap';
 import { tr, useLanguage } from '@/lib/i18n';
 
 /**
@@ -57,27 +58,36 @@ export function AuthWaves({ height }: { height: number }) {
   );
 }
 
-/** Logo, name, the big word and the truck picture. */
-export function AuthHero({ title, subtitle, size }: { title: string; subtitle: string; size: number }) {
+/** Where the map starts, in the design's own measure, and where the words beside the logo start, on the screen. */
+const MAP_LEFT = 628;
+const BRAND_TEXT_LEFT = 108;
+
+/** Logo, name, the big word, the truck picture and the map of India above it. `talk`: the map's card says who does what. */
+export function AuthHero({ title, subtitle, size, talk = false }: { title: string; subtitle: string; size: number; talk?: boolean }) {
   const language = useLanguage();
   const scale = authScale(useWindowDimensions().width);
+  const wordsWidth = MAP_LEFT * scale - BRAND_TEXT_LEFT;
   return (
     <View style={{ minHeight: 474 * scale, justifyContent: 'space-between', gap: 14 }}>
       <Image
         source={require('@/assets/images/welcome-truck.webp')}
-        style={{ position: 'absolute', left: 330 * scale - SIDE, top: 5 * scale, width: 557 * scale, height: 560 * scale }}
+        style={{ position: 'absolute', left: 430 * scale - SIDE, top: 106 * scale, width: 457 * scale, height: 459 * scale }}
         resizeMode="stretch"
         accessibilityIgnoresInvertColors
       />
-      <View style={styles.brand}>
+      <View style={{ position: 'absolute', left: MAP_LEFT * scale - SIDE, top: 12 * scale }}>
+        <IndiaMap width={256 * scale} card={talk ? { x: 52 * scale, y: 194 * scale } : undefined} />
+      </View>
+      <View style={styles.brand} pointerEvents="none">
         <Image source={require('@/assets/images/icon.png')} style={styles.logo} accessibilityIgnoresInvertColors />
         <View style={styles.brandRule} />
-        <View style={{ gap: 1, flexShrink: 1 }}>
-          <Text style={styles.brandName} maxFontSizeMultiplier={1.15}>EwayEasy</Text>
-          <Text style={styles.brandLine} maxFontSizeMultiplier={1.15}>{tr('Complete Business Solution', language)}</Text>
+        {/* Ends before the map: a longer line runs on below instead of over it. */}
+        <View style={{ gap: 1, width: wordsWidth }}>
+          <Text style={styles.brandName} maxFontSizeMultiplier={1} numberOfLines={1} adjustsFontSizeToFit>EwayEasy</Text>
+          <Text style={[styles.brandLine, { fontSize: Math.max(10.5, Math.min(12, wordsWidth / 13.8)) }]} maxFontSizeMultiplier={1.15}>{tr('Complete Business Solution', language)}</Text>
         </View>
       </View>
-      <View style={{ gap: 6, paddingBottom: 8 }}>
+      <View style={{ gap: 6, paddingBottom: 8 }} pointerEvents="none">
         <View style={{ alignSelf: 'flex-start', maxWidth: '78%' }}>
           <TextBlock size={size} weight="bold" color={AUTH.green} accessibilityRole="header" style={{ lineHeight: size * 1.22, letterSpacing: -0.6 }}>{title}</TextBlock>
           <Svg width="100%" height={10} viewBox="0 0 428 34" preserveAspectRatio="none" pointerEvents="none">

@@ -204,10 +204,11 @@ export default function LoginScreen() {
     );
   }
 
-  const ABOUT = 'We provide Eway Bill, GST Invoice, e-Invoice, Product Catalogue and Customer Order Management.';
+  // A non-breaking hyphen in "e-Invoice": the word stays on one line.
+  const ABOUT = 'We provide Eway Bill, GST Invoice, e‑Invoice, Product Catalogue and Customer Order Management.';
   const { title, size, subtitle, action } = {
     register: { title: 'Welcome', size: 38, subtitle: ABOUT, action: 'Send verification code' },
-    'sign-in': { title: 'Welcome back', size: 30, subtitle: ABOUT, action: 'Sign in' },
+    'sign-in': { title: 'Welcome back', size: 25, subtitle: ABOUT, action: 'Sign in' },
     code: { title: 'Verify your email', size: 26, subtitle: `Enter the code we sent to ${email.trim().toLowerCase()}`, action: 'Verify and create account' },
     reset: { title: 'Reset your password', size: 26, subtitle: "We'll email you a link to choose a new password.", action: 'Send reset link' },
   }[mode];
@@ -234,7 +235,7 @@ export default function LoginScreen() {
       >
         <AuthCorner />
         <View style={[styles.body, { paddingTop: top, gap }]}>
-          <AuthHero title={title} size={size} subtitle={subtitle} />
+          <AuthHero title={title} size={screen.width < 350 ? Math.round(size * 0.84) : size} subtitle={subtitle} talk={mode === 'register' || mode === 'sign-in'} />
           {auth.sessionExpired && !auth.user && mode === 'sign-in' && !message ? <AuthNote tone="info" text="Please sign in again. Your password or account changed, so this device was signed out." /> : null}
           {auth.user && !auth.user.verified && (mode === 'sign-in' || mode === 'register') && !message ? <AuthNote tone="warning" text="This account's email is not verified yet." action="Verify email" onAction={() => void finishPending()} /> : null}
           {localPreview ? <AuthButton title="Open local preview" onPress={auth.enterPreview} testID="preview-entry" /> : null}

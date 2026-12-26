@@ -46,6 +46,9 @@ export type UserIndex = {
   createdAt: string;
   businessName: string | null;
   gstin: string | null;
+  /** Chosen on the business form; missing on rows not rewritten since it was added, null while not chosen. */
+  businessType?: string | null;
+  businessCategory?: string | null;
   balance: number;
   ewbTotal: number;
   ewbCancelled: number;
@@ -192,6 +195,8 @@ export function indexOf(workspace: Workspace): UserIndex {
     createdAt: workspace.createdAt,
     businessName: workspace.profile?.businessName ?? null,
     gstin: workspace.profile?.gstin ?? null,
+    businessType: workspace.profile?.businessType ?? null,
+    businessCategory: workspace.profile?.businessCategory ?? null,
     balance: workspace.wallet.balance,
     ewbTotal: counts.ewbs,
     ewbCancelled: counts.ewbsCancelled,

@@ -260,9 +260,29 @@ export function signatureHtml(signature: Signature | undefined, color = '#1b2420
 /** Parts of the product form that its settings (the gear) can turn off. */
 export type ProductFormPart = 'stock' | 'purchase' | 'category' | 'subCategory' | 'packing' | 'details' | 'variants';
 
+/** The business form asks what kind of business it is, then what it deals in. Both may also be the owner's own words. */
+export const BUSINESS_TYPES: readonly string[] = ['Retail', 'Wholesale', 'Manufacturing', 'Trading', 'Distribution', 'Service', 'Construction', 'E-commerce', 'Agriculture', 'Food & Hospitality'];
+export const OTHER_BUSINESS_TYPE = 'Other';
+export const BUSINESS_CATEGORIES: readonly string[] = [
+  'Textile & Garments', 'Hardware & Plumbing', 'Electrical & Electronics', 'Automobile & Spare Parts', 'Medical & Pharmacy', 'Furniture & Interior', 'Jewellery', 'FMCG',
+  'Packaging & Printing', 'Chemical & Industrial Supplies', 'Transport & Logistics', 'Professional Services',
+];
+export const OTHER_BUSINESS_CATEGORY = 'Other Business';
+/** Longest type or category a user can write. */
+export const MAX_BUSINESS_KIND = 40;
+
+/** A type or category as it is saved: one from the list when the words match it, else the user's own. */
+export function cleanBusinessKind(value: string | undefined, list: readonly string[]): string {
+  const words = (value ?? '').trim().replace(/\s+/g, ' ').slice(0, MAX_BUSINESS_KIND).trim();
+  return list.find((item) => item.toLowerCase() === words.toLowerCase()) ?? words;
+}
+
 export type Business = {
   name: string;
   gstin: string;
+  /** Retail, Wholesale…, and Textile & Garments, Hardware & Plumbing…: `BUSINESS_TYPES`, `BUSINESS_CATEGORIES` or the user's own words. */
+  businessType?: string;
+  businessCategory?: string;
   state: string;
   address: string;
   pincode?: string;

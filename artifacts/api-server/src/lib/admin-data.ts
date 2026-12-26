@@ -3,6 +3,7 @@ import { metricsReady } from "./admin-counters";
 import { listWorkspaceIds, peekWorkspace, queryLogs, queryUserIndex, readDoc, type CreditPurchase, type EwbRecord, type LogRecord, type WalletEntry, type Workspace } from "./store";
 import { planFactsOf, planStateOf, type PlanFacts } from "./plan-facts";
 import { planCounts, subscriptionRows } from "./admin-plans";
+import { businessKindOf } from "./business-profile";
 import { suspendedAccounts } from "./suspensions";
 import { clientMixOf, clientsOf, type ClientKind, type ClientMix } from "./clients";
 
@@ -30,6 +31,8 @@ export type UserRow = PlanFacts & {
   hasWorkspace: boolean;
   businessName: string | null;
   gstin: string | null;
+  businessType: string | null;
+  businessCategory: string | null;
   balance: number;
   heldCredits: number;
   purchasedCredits: number;
@@ -176,6 +179,7 @@ export function rowFor(uid: string, account: DirectoryUser | undefined, workspac
       hasWorkspace: Boolean(workspace),
       businessName: business?.name ?? null,
       gstin: business?.gstin ?? null,
+      ...businessKindOf(business),
       balance: workspace?.wallet.balance ?? 0,
       heldCredits: -sum((entry) => entry.status === "held"),
       purchasedCredits: sum((entry) => entry.kind === "topup" && entry.status === "credited"),

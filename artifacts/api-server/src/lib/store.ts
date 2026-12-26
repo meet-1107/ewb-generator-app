@@ -325,8 +325,8 @@ export type Workspace = {
   nudges?: string[];
   /** Counts for the admin panel (lib/metrics.ts). */
   counts?: AccountCounts;
-  /** Business name and GSTIN, copied from the synced business profile for the user index. */
-  profile?: { businessName: string | null; gstin: string | null };
+  /** Business name, GSTIN, type and category, copied from the synced business profile for the user index. */
+  profile?: import("./business-profile").IndexProfile;
   /** FCM registration tokens of the user's devices, with when each was last seen. */
   pushTokens?: Record<string, { platform: string; updatedAt: string }>;
   /** The user asked to delete the account (routes/account.ts); support deletes it within 7 days. */

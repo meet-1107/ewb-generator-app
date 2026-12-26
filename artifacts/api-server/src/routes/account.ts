@@ -13,6 +13,7 @@ import { creditCosts } from "../lib/wallet";
 import { distanceConfigured } from "../lib/distance";
 import { consentOf, LEGAL_VERSION, recordConsent } from "../lib/legal";
 import { directory } from "../lib/admin-directory";
+import { indexProfileOf } from "../lib/business-profile";
 import { logger } from "../lib/logger";
 import { clientOfPlatform } from "../lib/clients";
 import { currentContext } from "../lib/context";
@@ -129,8 +130,7 @@ router.post("/sync", async (req, res) => {
         if (!existing || existing.updatedAt < record.updatedAt) {
           if (name === "invoices") countInvoice(workspace, existing, record, serverTime);
           if (name === "business" && record.id === "profile" && !record.deleted) {
-            const profile = record.data as { name?: string; gstin?: string } | undefined;
-            workspace.profile = { businessName: profile?.name?.trim() || null, gstin: profile?.gstin?.trim().toUpperCase() || null };
+            workspace.profile = indexProfileOf(record.data);
           }
           target[record.id] = { ...record, receivedAt: serverTime };
         }

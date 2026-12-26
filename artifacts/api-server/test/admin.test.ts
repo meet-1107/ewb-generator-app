@@ -409,6 +409,33 @@ describe("admin panel API", () => {
     await setMetricsReady(false, "test");
   });
 
+  it("shows the business type and category each user chose, or wrote, on the business form", async () => {
+    const saveBusiness = (kind: Record<string, unknown>, at: string) => call("POST", "/sync", T.b(), { collections: { business: [{ id: "profile", updatedAt: at, data: { name: "Bharat Stores", gstin: "", state: "Gujarat", ...kind } }] } });
+    const rowOf = async (uid: string, who = T.boss()) => (await call("GET", `/admin/users?q=${uid}&fresh=1`, who)).body.items[0];
+    assert.equal((await saveBusiness({ businessType: "Retail", businessCategory: "Textile & Garments" }, "2026-01-01T00:00:00.000Z")).status, 200);
+    const row = await rowOf("custbbb1");
+    assert.deepEqual([row.businessName, row.businessType, row.businessCategory], ["Bharat Stores", "Retail", "Textile & Garments"]);
+    const other = await rowOf("custaaa1");
+    assert.deepEqual([other.businessType, other.businessCategory], [null, null], "not chosen yet");
+    assert.deepEqual((await call("GET", "/admin/users?q=garments&fresh=1", T.boss())).body.items.map((item: any) => item.uid), ["custbbb1"], "found by category");
+
+    // Their own words: spaces tidied, never too long, and harmless in a spreadsheet.
+    assert.equal((await saveBusiness({ businessType: "=1+1  repairs", businessCategory: "x".repeat(200) }, "2026-01-02T00:00:00.000Z")).status, 200);
+    const detail = (await call("GET", "/admin/users/custbbb1?fresh=1", T.boss())).body.user;
+    assert.deepEqual([detail.businessType, detail.businessCategory.length], ["=1+1 repairs", 40]);
+    const [heads, ...lines] = (await call("GET", "/admin/export/users?fresh=1", T.fin())).text.split("\r\n");
+    assert.match(heads!, /,business,businessType,businessCategory,gstin,/);
+    assert.ok(lines.some((line) => line.includes(",'=1+1 repairs,")), "a formula is not run");
+    const { queryUserIndex } = await import("../src/lib/store");
+    const index = await queryUserIndex({ where: { field: "uid", op: "==", value: "custbbb1" }, orderBy: "uid", direction: "asc", limit: 1 });
+    assert.equal(index.rows[0]!.businessType, "=1+1 repairs", "the user index keeps it too");
+
+    // Something odd in the record is left out instead of breaking the list.
+    assert.equal((await saveBusiness({ businessType: { a: 1 }, businessCategory: 5 }, "2026-01-03T00:00:00.000Z")).status, 200);
+    const odd = await rowOf("custbbb1", T.tec());
+    assert.deepEqual([odd.businessType, odd.businessCategory], [null, null]);
+  });
+
   it("never returns server secrets", async () => {
     for (const route of ["/admin/health", "/admin/overview", "/admin/users/custaaa1", "/admin/api-usage", "/admin/payments"]) {
       const result = await call("GET", route, T.boss());

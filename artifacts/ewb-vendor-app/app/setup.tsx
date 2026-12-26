@@ -4,11 +4,12 @@ import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { Button, Card, Checkbox, Field, Heading, Notice, ProgressSteps, SelectField, StatusPill, TextBlock } from '@/components/AppUI';
+import { BusinessKindFields } from '@/components/BusinessKind';
 import { useAppStore } from '@/state/app-store';
 import { useAuth } from '@/state/auth';
 import { useColors } from '@/hooks/useColors';
 import { useGstinVerify } from '@/hooks/useGstinVerify';
-import { businessNameOf, gstinProblem, STATES, stateForGstin, validMobile, type Business } from '@/lib/domain';
+import { BUSINESS_CATEGORIES, BUSINESS_TYPES, businessNameOf, cleanBusinessKind, gstinProblem, STATES, stateForGstin, validMobile, type Business } from '@/lib/domain';
 
 const stateOptions = STATES.map((state) => ({ value: state.name, label: state.name, detail: `State code ${state.code}` }));
 
@@ -94,6 +95,8 @@ export default function BusinessSetupScreen() {
       await store.saveBusiness({
         ...form,
         name: form.name.trim(),
+        businessType: cleanBusinessKind(form.businessType, BUSINESS_TYPES),
+        businessCategory: cleanBusinessKind(form.businessCategory, BUSINESS_CATEGORIES),
         gstin,
         defaultGstin: gstin,
         verified: unregistered ? undefined : form.verified,
@@ -146,6 +149,7 @@ export default function BusinessSetupScreen() {
         ) : null}
         <Field label="Business name" required value={form.name} onChangeText={change('name')} placeholder="Your company / trade name" autoCapitalize="words" error={errors.name} testID="setup-name" />
         <SelectField label="State / union territory" required value={form.state} placeholder="Choose state" options={stateOptions} onSelect={change('state')} error={errors.state} />
+        <BusinessKindFields value={form} onChange={(kind) => setForm((current) => ({ ...current, ...kind }))} />
       </Card>
       <Card>
         <TextBlock size={15} weight="semibold">Address & contact</TextBlock>

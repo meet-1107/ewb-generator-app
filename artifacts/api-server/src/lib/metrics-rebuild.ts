@@ -1,3 +1,4 @@
+import { indexProfileOf } from "./business-profile";
 import { emptyCounts, istDay, type AccountCounts, type StatKey, type StatTotals } from "./metrics";
 import { clearStats, peekWorkspace, withWorkspace, workspaceIdPage, writeStats, type Workspace } from "./store";
 
@@ -87,11 +88,11 @@ export async function rebuildPage({ after, limit = 40, reset = false }: { after?
       merge(`${day}_0`, fields);
       merge("total_0", fields);
     }
-    const business = workspace.sync["business"]?.["profile"]?.data as { name?: string; gstin?: string } | undefined;
+    const business = workspace.sync["business"]?.["profile"]?.data;
     // Setting the counts writes the account's user index (store hook), with no live counter bump.
     await withWorkspace(id, (current) => {
       current.counts = counts;
-      current.profile = { businessName: business?.name?.trim() || null, gstin: business?.gstin?.trim().toUpperCase() || null };
+      current.profile = indexProfileOf(business);
     });
   }
   await writeStats(page, { merge: true });
