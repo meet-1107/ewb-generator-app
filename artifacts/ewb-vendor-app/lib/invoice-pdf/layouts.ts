@@ -86,7 +86,18 @@ type Spec = {
 
 const qty = (value: number) => (Number.isInteger(value) ? String(value) : value.toFixed(3).replace(/0+$/, ''));
 const amountOf = (line: InvoiceLine) => line.taxablePaise + lineTax(line);
-const halfTax = (line: InvoiceLine) => Math.round(lineTax(line) / 2);
+/**
+ * Each line's CGST: half its GST, where the odd paisa goes to CGST and SGST in turn. Always giving it to CGST made
+ * the column add up to more than the bill's CGST.
+ */
+const cgstOf = (lines: InvoiceLine[]) => {
+  let tax = 0;
+  return new Map(lines.map((line) => {
+    const before = Math.round(tax / 2);
+    tax += lineTax(line);
+    return [line, Math.round(tax / 2) - before] as const;
+  }));
+};
 const sumOf = (value: (line: InvoiceLine) => number) => (lines: InvoiceLine[]) => num(lines.reduce((sum, line) => sum + value(line), 0));
 /** Quantities add up only when every product is in the same unit. */
 const sumQty = (lines: InvoiceLine[]) => {
@@ -123,7 +134,10 @@ const services = (c: Ctx): Col[] => {
 };
 
 /** Landscape: CGST and SGST (or IGST) of every product in their own columns. */
-const wide = (c: Ctx): Col[] => [
+const wide = (c: Ctx): Col[] => {
+  const cgst = cgstOf(c.lines);
+  const halfTax = (line: InvoiceLine) => cgst.get(line) ?? Math.round(lineTax(line) / 2);
+  return [
   col.n(), col.desc('Item'), col.hsn(), col.qty(), col.rate(), ...(c.discounted ? [col.disc()] : []), col.taxable(),
   ...(c.intra
     ? [
@@ -137,7 +151,8 @@ const wide = (c: Ctx): Col[] => [
       { head: 'IGST', align: 'r', text: (line: InvoiceLine) => num(lineTax(line)), sum: sumOf(lineTax) } as Col,
     ]),
   col.amount(),
-];
+  ];
+};
 
 // ---------- Pieces shared by the layouts ----------
 

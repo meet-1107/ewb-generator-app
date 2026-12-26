@@ -26,7 +26,8 @@ import {
   type Product,
   type Transporter,
 } from '@/lib/domain';
-import { api, ApiError, setApiIdentity, type Plan, type ServiceConfig, type Subscription, type SyncEnvelope, type WalletSummary } from '@/lib/api';
+import { api, ApiError, setApiIdentity, type ServiceConfig, type SyncEnvelope } from '@/lib/api';
+import type { PlanInfo } from '@/lib/plan';
 import type { Entry } from '@/lib/ledger';
 import type { CatalogueOrder } from '@/lib/orders';
 import { restoreBackup as restoreInto, type BackupFile } from '@/lib/backup';
@@ -66,9 +67,11 @@ type Persisted = {
   tombstones: Record<string, Record<string, string>>;
   /** Product photos changed on this phone and not yet sent: product id → when (lib/product-photos). */
   photoQueue?: Record<string, string>;
+  /** The subscription plan as the server last said (lib/plan); null until it was loaded once. */
+  plan?: PlanInfo | null;
 };
 
-type StoreValue = Omit<Persisted, 'tombstones' | 'photoQueue'> & {
+type StoreValue = Omit<Persisted, 'tombstones' | 'photoQueue' | 'plan'> & {
   isHydrated: boolean;
   /**
    * The account's own details are known: a business on this device, or one sync with
@@ -82,7 +85,8 @@ type StoreValue = Omit<Persisted, 'tombstones' | 'photoQueue'> & {
   online: boolean | null;
   syncState: SyncState;
   config: ServiceConfig | null;
-  subscription: { subscription: Subscription; plan: Plan; plans: Plan[]; plansAreSamples: boolean; billingMode: string } | null;
+  /** The subscription plan and what is used of it; null until loaded once. */
+  plan: PlanInfo | null;
   saveBusiness: (business: Business) => Promise<void>;
   setActiveGstin: (gstin: string) => Promise<void>;
   saveInvoice: (invoice: Invoice) => Promise<void>;
@@ -111,12 +115,9 @@ type StoreValue = Omit<Persisted, 'tombstones' | 'photoQueue'> & {
   refreshEwbs: (options?: { full?: boolean }) => Promise<void>;
   setGstCache: (key: string, snapshots: GstSnapshot[]) => void;
   refreshServices: () => Promise<void>;
-  refreshSubscription: () => Promise<void>;
-  /** Credit wallet (balance, costs, history); null until loaded. */
-  wallet: WalletSummary | null;
-  refreshWallet: () => Promise<void>;
-  /** Applies a balance returned by an action without refetching the whole wallet. */
-  setWalletBalance: (balance: number | undefined) => void;
+  refreshPlan: () => Promise<PlanInfo | null>;
+  /** Applies the plan a purchase returned. */
+  setPlan: (plan: PlanInfo) => void;
   /** Resolves true once local changes are saved to the account. */
   syncNow: () => Promise<boolean>;
   clearLocalData: () => Promise<void>;
@@ -163,6 +164,7 @@ const EMPTY: Persisted = {
   lastSyncAt: null,
   tombstones: {},
   photoQueue: {},
+  plan: null,
 };
 
 async function deviceWorkspaceId() {
@@ -211,8 +213,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [online, setOnline] = useState<boolean | null>(null);
   const [syncState, setSyncState] = useState<SyncState>('idle');
   const [config, setConfig] = useState<ServiceConfig | null>(null);
-  const [subscription, setSubscription] = useState<StoreValue['subscription']>(null);
-  const [wallet, setWallet] = useState<WalletSummary | null>(null);
   const dataRef = useRef(data);
   dataRef.current = data;
   const scopeRef = useRef(scope);
@@ -264,9 +264,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     setData(EMPTY);
     setHydratedScope(null);
     setStorageError('');
-    setSubscription(null);
-    // The previous account's balance must not show (or be used in credit prompts) for this one.
-    setWallet(null);
     persistBlocked.current = false;
     unreadable.current = false;
     generation.current += 1;
@@ -460,32 +457,22 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     }
   }, [handleError]);
 
-  const refreshSubscription = useCallback(async () => {
-    if (!workspaceId) return;
-    try {
-      setSubscription(await api.subscription());
-      setOnline(true);
-    } catch (error) {
-      handleError(error);
-    }
-  }, [handleError, workspaceId]);
+  const setPlan = useCallback((plan: PlanInfo) => update((state) => ({ ...state, plan })), [update]);
 
-  const refreshWallet = useCallback(async () => {
-    if (!workspaceId) return;
+  const refreshPlan = useCallback(async () => {
+    if (!workspaceId) return null;
     const started = generation.current;
     try {
-      const wallet = await api.wallet();
-      if (generation.current !== started) return;
-      setWallet(wallet);
+      const plan = await api.plan();
+      if (generation.current !== started) return null;
+      setPlan(plan);
       setOnline(true);
+      return plan;
     } catch (error) {
       handleError(error);
+      return null;
     }
-  }, [handleError, workspaceId]);
-
-  const setWalletBalance = useCallback((balance: number | undefined) => {
-    if (typeof balance === 'number') setWallet((current) => (current ? { ...current, balance } : current));
-  }, []);
+  }, [handleError, setPlan, workspaceId]);
 
   // Initial online work once hydrated with an identity.
   const ready = Boolean(scope && hydratedScope === scope && workspaceId);
@@ -502,11 +489,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     if (!ready) return;
     countOpen();
     void refreshServices();
-    void refreshSubscription();
-    void refreshWallet();
     // Only the bills changed since the last list; pull to refresh fetches them all.
     void refreshEwbs().catch(() => undefined);
-    void syncNow();
+    // The plan after the sync: the trial starts with the first call, and the parties and products saved before it do
+    // not count, so the account must have them all by then.
+    void syncNow().then(refreshPlan);
     let backgroundAt = 0;
     let refreshedAt = Date.now();
     const subscriptionHandle = AppState.addEventListener('change', (state) => {
@@ -518,11 +505,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         if (Date.now() - refreshedAt < 30_000) return;
         refreshedAt = Date.now();
         void refreshEwbs().catch(() => undefined);
-        void syncNow();
+        void syncNow().then(refreshPlan);
       }
     });
     return () => subscriptionHandle.remove();
-  }, [ready, countOpen, refreshEwbs, refreshServices, refreshSubscription, refreshWallet, syncNow]);
+  }, [ready, countOpen, refreshEwbs, refreshPlan, refreshServices, syncNow]);
 
   // Debounced background sync after local edits.
   const latest = (items: { updatedAt?: string }[]) => items.reduce((max, item) => ((item.updatedAt ?? '') > max ? item.updatedAt ?? '' : max), '');
@@ -689,7 +676,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, [scope]);
 
   const exportData = useCallback(() => {
-    const { tombstones: _t, gstCache: _g, photoQueue: _p, ...rest } = dataRef.current;
+    const { tombstones: _t, gstCache: _g, photoQueue: _p, plan: _plan, ...rest } = dataRef.current;
     return JSON.stringify({ exportedAt: new Date().toISOString(), schema: 'ewb-vendor-export/1', ...rest });
   }, []);
 
@@ -728,7 +715,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     online,
     syncState,
     config,
-    subscription,
+    plan: data.plan ?? null,
     saveBusiness,
     setActiveGstin,
     saveInvoice,
@@ -749,15 +736,13 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     refreshEwbs,
     setGstCache,
     refreshServices,
-    refreshSubscription,
-    wallet,
-    refreshWallet,
-    setWalletBalance,
+    refreshPlan,
+    setPlan,
     syncNow,
     clearLocalData,
     exportData,
     restoreBackup,
-  }), [data, scope, hydratedScope, previewMode, storageError, workspaceId, online, syncState, config, subscription, wallet, saveBusiness, setActiveGstin, saveInvoice, removeInvoice, saveParty, removeParty, saveProduct, removeProduct, saveProductPhoto, saveTransporter, removeTransporter, saveEntry, removeEntry, saveOrder, removeOrder, upsertEwb, refreshEwbs, setGstCache, refreshServices, refreshSubscription, refreshWallet, setWalletBalance, syncNow, clearLocalData, exportData, restoreBackup]);
+  }), [data, scope, hydratedScope, previewMode, storageError, workspaceId, online, syncState, config, saveBusiness, setActiveGstin, saveInvoice, removeInvoice, saveParty, removeParty, saveProduct, removeProduct, saveProductPhoto, saveTransporter, removeTransporter, saveEntry, removeEntry, saveOrder, removeOrder, upsertEwb, refreshEwbs, setGstCache, refreshServices, refreshPlan, setPlan, syncNow, clearLocalData, exportData, restoreBackup]);
 
   const [holder] = useState(() => createHolder(value));
   // Screens drawn in this same pass read the new value; the others are told after it is on screen.

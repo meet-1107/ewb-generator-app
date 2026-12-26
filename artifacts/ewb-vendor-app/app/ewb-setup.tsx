@@ -49,7 +49,6 @@ export default function EwbSetupScreen() {
   const [saving, setSaving] = useState(false);
   const [savedOk, setSavedOk] = useState(false);
   const [error, setError] = useState('');
-  const [credits, setCredits] = useState(0);
   /** A username that can never work: shown instead of spending a portal check on it. */
   const [stop, setStop] = useState<UsernameProblem | null>(null);
   const shareSteps = () => shareWithCa(gstin, store.business?.name);
@@ -90,7 +89,7 @@ export default function EwbSetupScreen() {
   const skip = async () => {
     const ok = await dialog.confirm({
       title: 'Skip for now?',
-      message: 'You can do this any time from Account → Wallet → E-way bill portal login. It is needed before your first e-way bill.',
+      message: 'You can do this any time from Account → API logins. It is needed before your first e-way bill.',
       confirmLabel: 'Skip',
       cancelLabel: 'Continue setup',
       icon: 'skip-forward',
@@ -114,9 +113,6 @@ export default function EwbSetupScreen() {
     try {
       const result = await saveEwbLogin(gstin, user, password);
       setSavedOk(true);
-      if (result.balance !== undefined) store.setWalletBalance(result.balance);
-      void store.refreshWallet();
-      setCredits(result.welcomeCredits ?? 0);
       // Saved without a check (3 checks per GSTIN every 15 minutes): tell the user before moving on.
       if (!result.checked) await dialog.alert({ title: result.rateLimited ? 'Saved, not verified yet' : 'Saved, not checked yet', message: result.message || 'Your login is saved and will be checked on your first e-way bill.', tone: 'warning' });
       await new Promise((resolve) => setTimeout(resolve, 900));
@@ -179,7 +175,6 @@ export default function EwbSetupScreen() {
                 {[
                   { icon: 'clock' as const, text: 'Takes about 5 minutes' },
                   { icon: 'image' as const, text: 'Simple steps with pictures' },
-                  { icon: 'gift' as const, text: 'Get 5 free credits when your login is verified' },
                   { icon: 'lock' as const, text: 'Your password is stored encrypted' },
                 ].map((item) => (
                   <View key={item.text} style={styles.benefit}>
@@ -255,11 +250,11 @@ export default function EwbSetupScreen() {
           {step === DONE ? (
             <View style={{ alignItems: 'center', gap: 14, paddingTop: 30 }}>
               <View style={[styles.doneRing, { backgroundColor: colors.successBackground }]}>
-                <Feather name={credits ? 'gift' : 'check'} size={44} color={colors.successForeground} />
+                <Feather name="check" size={44} color={colors.successForeground} />
               </View>
-              <TextBlock size={24} weight="bold" style={{ textAlign: 'center' }}>{credits ? `${credits} free credits added!` : 'You are all set!'}</TextBlock>
+              <TextBlock size={24} weight="bold" style={{ textAlign: 'center' }}>You are all set!</TextBlock>
               <TextBlock size={14} color={colors.mutedForeground} style={{ textAlign: 'center' }}>
-                {credits ? 'Your portal login is saved. Use the free credits to generate your first e-way bills.' : 'Your portal login is saved. You can generate e-way bills now.'}
+                Your portal login is saved. You can generate e-way bills now.
               </TextBlock>
               <View style={{ alignSelf: 'stretch', gap: 10, marginTop: 10 }}>
                 <Button title="Go to dashboard" icon="home" onPress={leave} testID="ewb-setup-done" />

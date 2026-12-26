@@ -7,6 +7,9 @@ import { useDialog } from '@/components/Dialog';
 import { HtmlPreview } from '@/components/HtmlPreview';
 import { useColors } from '@/hooks/useColors';
 import { useLoadMore } from '@/hooks/useLoadMore';
+import { usePlan } from '@/hooks/usePlan';
+import { PlanWall } from '@/components/PlanWall';
+import { catalogueProducts } from '@/lib/plan';
 import { businessAccent, businessForGstin, byGroup, logoFor, productsOfFirm, formatDate, groupKey, isServiceProduct, today, type Product } from '@/lib/domain';
 import { catalogueHtml, previewHtml, shareHtmlAsPdf } from '@/lib/documents';
 import { readPhoto } from '@/lib/product-photos';
@@ -20,6 +23,7 @@ const PAPER_GREY = '#dfe3dc';
  * business logo, to share on WhatsApp. Everything in it comes from the products as saved; one category or
  * all, with or without rates. "Choose products" ticks which ones go in: that choice is saved with each
  * product (`hideInCatalogue`), so it stays for next time; nothing else is saved here.
+ * The subscription plan says how many products it holds; of more ticked ones the first by name go in.
  * "Order link" makes a link to the same products that customers order from (Customer orders); `link=1` opens it.
  */
 export default function CatalogueScreen() {
@@ -29,6 +33,7 @@ export default function CatalogueScreen() {
   const insets = useSafeAreaInsets();
   const store = useAppStore();
   const dialog = useDialog();
+  const plan = usePlan();
   const business = store.business;
   const [category, setCategory] = useState('');
   const [rates, setRates] = useState(true);
@@ -46,7 +51,12 @@ export default function CatalogueScreen() {
   // The catalogue of the firm chosen now: its own products.
   const firmProducts = useMemo(() => productsOfFirm(store.products, store.business, store.activeGstin), [store.products, store.business, store.activeGstin]);
   const all = useMemo(() => firmProducts.filter((product) => isServiceProduct(product) === services).sort(byGroup), [firmProducts, services]);
-  const included = useMemo(() => all.filter((product) => !product.hideInCatalogue), [all]);
+  const ticked = useMemo(() => all.filter((product) => !product.hideInCatalogue), [all]);
+  // Those of the ticked ones that the plan has room for, in catalogue order.
+  const included = useMemo(() => {
+    const inPlan = new Set(catalogueProducts(ticked, plan.info));
+    return ticked.filter((product) => inPlan.has(product));
+  }, [ticked, plan.info]);
 
   // Categories in catalogue order, each with how many of its products are in the catalogue.
   const categories = useMemo(() => {
@@ -110,7 +120,7 @@ export default function CatalogueScreen() {
   lastHtml.current = html;
 
   const share = async () => {
-    if (!html || !firm) return;
+    if (!html || !firm || !(await plan.allow('catalogue'))) return;
     setBusy(true);
     try {
       const picked = categories.find((item) => item.key === category)?.name;
@@ -144,7 +154,8 @@ export default function CatalogueScreen() {
       await store.syncNow();
       setLink((await api.saveCatalogueLink(firm.gstin, withRates, orders)).link);
     } catch (error) {
-      dialog.toast(error instanceof Error ? error.message : 'Could not save the link. Try again.', 'danger');
+      if (await plan.handleError(error)) setLinkOpen(false);
+      else dialog.toast(error instanceof Error ? error.message : 'Could not save the link. Try again.', 'danger');
     } finally {
       setLinkBusy(false);
     }
@@ -152,13 +163,11 @@ export default function CatalogueScreen() {
   const shareLink = async () => {
     if (!link || !firm) return;
     await store.syncNow();
-    // A link that takes orders only through personal links is for seeing the products.
-    const text = link.orders === 'personal' ? `${firm.name}: see our products here` : `${firm.name}: see our products and send your order here`;
-    await Share.share({ message: `${text}\n${link.url}` }).catch(() => undefined);
+    await Share.share({ message: `${firm.name}: see our products and send your order here\n${link.url}` }).catch(() => undefined);
   };
   const stopLink = async () => {
     if (!firm) return;
-    const ok = await dialog.confirm({ title: 'Stop this link?', message: 'It stops opening for everyone who has it, and the personal links sent to your parties stop too. Orders already sent stay in Customer orders. A new link gets a new address.', confirmLabel: 'Stop link', tone: 'danger', icon: 'slash' });
+    const ok = await dialog.confirm({ title: 'Stop this link?', message: 'It stops opening for everyone who has it. Orders already sent stay in Customer orders. A new link gets a new address.', confirmLabel: 'Stop link', tone: 'danger', icon: 'slash' });
     if (!ok) return;
     setLinkBusy(true);
     try {
@@ -171,7 +180,14 @@ export default function CatalogueScreen() {
       setLinkBusy(false);
     }
   };
-  const linkProducts = firmProducts.filter((product) => !product.hideInCatalogue).length;
+  // A link needs customer orders in the plan, and a plan that runs (0 more: an order limit that is reached does not count here).
+  const makeLink = async () => {
+    if ((await plan.allow('orders', 0)) && (await plan.allow('catalogue'))) await saveLink(linkRates, linkOrders);
+    else setLinkOpen(false);
+  };
+  const ordersBlock = plan.blockOf('orders');
+  const linkTicked = firmProducts.filter((product) => !product.hideInCatalogue);
+  const linkProducts = catalogueProducts(linkTicked, plan.info).length;
 
   // Ticking a product on or off saves it at once, so the choice stays for the next catalogue.
   const toggle = (product: Product) => void store.saveProduct({ ...product, hideInCatalogue: product.hideInCatalogue ? undefined : true });
@@ -180,6 +196,9 @@ export default function CatalogueScreen() {
   const noun = services ? 'service' : 'product';
   const subtitle = `${chosen.length} ${noun}${chosen.length === 1 ? '' : 's'} · PDF to share on WhatsApp`;
   const chooseTitle = services ? 'Choose services' : 'Choose products';
+
+  const catalogueBlock = plan.info?.plan.limits.catalogue === 0 ? plan.blockOf('catalogue') : null;
+  if (catalogueBlock) return <PlanWall title={services ? 'Services catalogue' : 'Catalogue'} block={catalogueBlock} />;
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
@@ -199,8 +218,9 @@ export default function CatalogueScreen() {
             ) : null}
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
               <View style={{ flex: 1 }}><Checkbox checked={rates} onToggle={() => setRates((value) => !value)} label="Show rates" testID="catalogue-rates" /></View>
-              <Button title={`${chooseTitle} · ${included.length} of ${all.length}`} icon="check-square" variant="outline" size="sm" onPress={() => setChoosing(true)} testID="catalogue-choose" />
+              <Button title={`${chooseTitle} · ${ticked.length} of ${all.length}`} icon="check-square" variant="outline" size="sm" onPress={() => setChoosing(true)} testID="catalogue-choose" />
             </View>
+            {included.length < ticked.length ? <Notice tone="warning" title={`${included.length} of your ${ticked.length} ticked ${noun}s are in the catalogue`} body={`Your plan has a catalogue of ${included.length}. Tick off the ones you do not need, or take a bigger plan.`} action="See plans" onAction={() => router.push('/subscription')} /> : null}
             {!logoFor(business, store.activeGstin) ? <Notice title="No business logo yet" body="Add it once and it prints on your catalogue and invoices." action="Add logo" onAction={() => router.push('/logo')} /> : null}
           </View>
           <View style={{ flex: 1, backgroundColor: PAPER_GREY }}>
@@ -233,6 +253,7 @@ export default function CatalogueScreen() {
                 <TextBlock size={12} color={colors.mutedForeground}>Your link</TextBlock>
                 <TextBlock size={15} weight="semibold" selectable>{link.url}</TextBlock>
               </Card>
+              {ordersBlock ? <Notice tone="warning" title={ordersBlock.title} body={ordersBlock.message} action="See plans" onAction={() => { setLinkOpen(false); router.push('/subscription'); }} /> : null}
               <Checkbox checked={link.rates} onToggle={() => void saveLink(!link.rates)} label="Show rates on the link" testID="catalogue-link-rates" />
               <WhoCanOrder value={link.orders ?? 'parties'} onChange={(orders) => void saveLink(link.rates, orders)} />
               <Button title="Share link" icon="share-2" onPress={() => void shareLink()} disabled={linkBusy} loading={linkBusy} testID="catalogue-link-share" />
@@ -244,7 +265,7 @@ export default function CatalogueScreen() {
               <TextBlock size={14} color={colors.mutedForeground}>{`${linkProducts} product${linkProducts === 1 ? '' : 's'} ticked for the catalogue go on the link, with photos and packs. Orders come to Customer orders with the customer's mobile and GSTIN, and you get a notification.`}</TextBlock>
               <Checkbox checked={linkRates} onToggle={() => setLinkRates((value) => !value)} label="Show rates on the link" testID="catalogue-link-rates" />
               <WhoCanOrder value={linkOrders} onChange={setLinkOrders} />
-              <Button title="Make order link" icon="link" onPress={() => void saveLink(linkRates, linkOrders)} disabled={linkBusy || !linkProducts} loading={linkBusy} testID="catalogue-link-make" />
+              <Button title="Make order link" icon="link" onPress={() => void makeLink()} disabled={linkBusy || !linkProducts} loading={linkBusy} testID="catalogue-link-make" />
             </>
           )}
         </View>
@@ -260,7 +281,7 @@ export default function CatalogueScreen() {
         footer={<Button title="Done" icon="check" onPress={() => setChoosing(false)} testID="catalogue-choose-done" />}
       >
         <View style={{ paddingHorizontal: 18, gap: 2 }}>
-        {included.length < all.length ? <Button title="Tick all" icon="check-square" variant="outline" size="sm" onPress={tickAll} /> : null}
+        {ticked.length < all.length ? <Button title="Tick all" icon="check-square" variant="outline" size="sm" onPress={tickAll} /> : null}
         {all.slice(0, picks.limit).map((product, index) => {
           const group = groupKey(product.category) ? product.category!.trim() : 'No category';
           const previous = index ? all[index - 1]! : null;
@@ -279,19 +300,17 @@ export default function CatalogueScreen() {
   );
 }
 
-/** Who may order through the firm's link: saved parties only, or only through each party's own link (Parties). */
+/** Who may order through the firm's link: saved parties only, or anyone who has it. */
 function WhoCanOrder({ value, onChange }: { value: CatalogueOrders; onChange: (value: CatalogueOrders) => void }) {
   const colors = useColors();
   return (
     <View style={{ gap: 6 }}>
       <TextBlock size={13} weight="semibold">Who can order</TextBlock>
-      <Segmented options={[{ value: 'parties', label: 'Saved parties' }, { value: 'personal', label: 'Personal links' }, { value: 'anyone', label: 'Anyone' }]} value={value} onChange={onChange} />
+      <Segmented options={[{ value: 'parties', label: 'Saved parties' }, { value: 'anyone', label: 'Anyone' }]} value={value} onChange={onChange} />
       <TextBlock size={12} color={colors.mutedForeground}>
         {value === 'parties'
           ? 'Only customers saved in Parties can order: their mobile number or GSTIN must match. Others can see the products but not order.'
-          : value === 'personal'
-            ? 'Orders come only through each customer\'s own link: open the customer in Parties and tap "Send order link". This link shows the products only.'
-            : 'Anyone who has this link can order, even if they are not in Parties. Check new orders before you send goods.'}
+          : 'Anyone who has this link can order, even if they are not in Parties. Check new orders before you send goods.'}
       </TextBlock>
     </View>
   );

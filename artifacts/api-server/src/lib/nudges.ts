@@ -31,7 +31,7 @@ const MESSAGES: Record<Stage, Message[]> = {
     { title: "Pehla invoice abhi banayein? ⚡", body: "Business ka naam aur GSTIN daalte hi GST invoice taiyaar.", route: "home" },
   ],
   apiLogin: [
-    { title: "E-way bill sirf 5 minute door 🚚", body: "API login ek baar banao, free credits ke saath pehla e-way bill turant.", route: "setup" },
+    { title: "E-way bill sirf 5 minute door 🚚", body: "API login ek baar banao, phir pehla e-way bill turant.", route: "setup" },
     { title: "Hello Boss! API login abhi baaki hai 🔑", body: "Animated step-by-step guide dekho aur 5 minute me setup poora karo.", route: "setup" },
     { title: "Truck nikalne se pehle e-way bill ready? 🚛", body: "Bas ek baar API login setup karo, phir har bill 30 second me.", route: "setup" },
   ],

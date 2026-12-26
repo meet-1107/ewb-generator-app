@@ -6,10 +6,12 @@ import { Button, Divider, Field, IconButton, ListRow, Segmented, SelectField, Sh
 import { useDialog } from '@/components/Dialog';
 import { router } from 'expo-router';
 import { useColors } from '@/hooks/useColors';
+import { usePlan } from '@/hooks/usePlan';
 import { useGstRegistrations } from '@/hooks/useGstRegistrations';
 import { useSupportUnread } from '@/state/support';
 import { SUPPORT_EMAIL } from '@/lib/api';
 import { firmFor, relativeTime, STATES, type Business } from '@/lib/domain';
+import { planLine } from '@/lib/plan';
 import { useAppStore } from '@/state/app-store';
 import { useAuth } from '@/state/auth';
 import { setThemePreference, useThemePreference, type ThemePreference } from '@/state/theme';
@@ -47,6 +49,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
   }, [visible, slide]);
 
   const business = store.business;
+  const { info: plan, blockOf } = usePlan();
   const name = auth.user?.displayName || (auth.previewMode ? 'Preview workspace' : auth.user?.email) || 'Your account';
   const initials = (business?.name || name).split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase();
 
@@ -97,7 +100,11 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
               <ListRow icon="at-sign" title="Business email" detail={business?.email || 'Not added · tap to add'} onPress={() => edit('contact')} testID="menu-business-contact" />
             </Section>
 
-            <Section title="GST registrations" action="Add" onAction={() => void gst.addRegistration()}>
+            <Section title="Subscription">
+              <ListRow icon="award" title={plan?.plan.name ?? 'Your plan'} detail={plan ? planLine(plan) : 'See your plan and what it has'} onPress={() => { onClose(); setTimeout(() => router.push('/subscription'), 200); }} testID="menu-subscription" />
+            </Section>
+
+            <Section title="GST registrations" action={gst.canAdd ? 'Add' : undefined} onAction={() => { if (blockOf('document')) onClose(); void gst.addRegistration(); }}>
               {gst.registrations.length ? gst.registrations.map((registration, index) => (
                 <React.Fragment key={registration.gstin}>
                   {index ? <Divider inset={64} /> : null}

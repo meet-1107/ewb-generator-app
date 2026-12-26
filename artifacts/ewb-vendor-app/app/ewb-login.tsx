@@ -110,11 +110,7 @@ export default function EwbLoginScreen() {
       const result = await saveEwbLogin(gstin, username.trim(), password);
       setSavedOk(true);
       await new Promise((resolve) => setTimeout(resolve, 900));
-      if (result.welcomeCredits) {
-        if (result.balance !== undefined) store.setWalletBalance(result.balance);
-        void store.refreshWallet();
-        await dialog.alert({ title: `${result.welcomeCredits} free credits added`, message: 'Your portal login is saved. Use the free credits to generate your first e-way bills and see how E-Way Easy works.', tone: 'success', icon: 'gift' });
-      } else if (result.checked) {
+      if (result.checked) {
         dialog.toast('Credentials verified successfully. You can now generate e-way bills.', 'success');
       } else {
         // Saved without a check (the government allows 3 per GSTIN every 15 minutes): say so plainly.

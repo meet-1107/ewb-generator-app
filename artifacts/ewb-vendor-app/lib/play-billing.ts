@@ -1,19 +1,35 @@
-import { Platform } from 'react-native';
+import Constants from 'expo-constants';
+import { Linking, Platform } from 'react-native';
 
 /** The few parts of expo-iap used here (loaded with require, Android only). */
-export type PlayProduct = { id: string; displayPrice: string; title?: string; currency?: string };
-export type PlayPurchase = { id: string; productId: string; purchaseToken?: string | null; purchaseState: 'pending' | 'purchased' | 'unknown' };
+type Offer = { id?: string | null; displayPrice: string; basePlanIdAndroid?: string | null; offerTokenAndroid?: string | null };
+type PlayProduct = { id: string; subscriptionOffers?: Offer[] | null };
+export type PlayPurchase = {
+  id: string;
+  productId: string;
+  purchaseToken?: string | null;
+  purchaseState: 'pending' | 'purchased' | 'unknown';
+  /** The E-Way Easy account it was bought for. */
+  obfuscatedAccountIdAndroid?: string | null;
+};
 export type PlayPurchaseError = { code?: string; message?: string };
-type Subscription = { remove: () => void };
+type Listener = { remove: () => void };
+type SubscriptionRequest = {
+  skus: string[];
+  subscriptionOffers: { sku: string; offerToken: string }[];
+  obfuscatedAccountId: string;
+  purchaseToken?: string;
+  subscriptionProductReplacementParams?: { oldProductId: string; replacementMode: 'charge-full-price' };
+};
 type ExpoIap = {
   initConnection: () => Promise<boolean>;
-  endConnection: () => Promise<boolean>;
-  fetchProducts: (request: { skus: string[]; type?: 'in-app' }) => Promise<PlayProduct[] | null>;
-  requestPurchase: (props: { request: { google: { skus: string[] } }; type: 'in-app' }) => Promise<unknown>;
+  fetchProducts: (request: { skus: string[]; type: 'subs' }) => Promise<PlayProduct[] | null>;
+  requestPurchase: (props: { request: { google: SubscriptionRequest }; type: 'subs' }) => Promise<unknown>;
   getAvailablePurchases: () => Promise<PlayPurchase[]>;
   finishTransaction: (args: { purchase: PlayPurchase; isConsumable?: boolean }) => Promise<unknown>;
-  purchaseUpdatedListener: (listener: (purchase: PlayPurchase) => void) => Subscription;
-  purchaseErrorListener: (listener: (error: PlayPurchaseError) => void) => Subscription;
+  deepLinkToSubscriptions: (options: { skuAndroid?: string; packageNameAndroid?: string }) => Promise<unknown>;
+  purchaseUpdatedListener: (listener: (purchase: PlayPurchase) => void) => Listener;
+  purchaseErrorListener: (listener: (error: PlayPurchaseError) => void) => Listener;
 };
 
 let loaded: ExpoIap | null | undefined;
@@ -49,30 +65,74 @@ export async function connectPlay(): Promise<boolean> {
   return connected;
 }
 
-/** Products by id with Google's localized price; [] when Play is not reachable. */
-export async function fetchPlayProducts(ids: string[]): Promise<PlayProduct[]> {
+/** A plan for one period, as Google Play sells it: its price there, and what the purchase needs. */
+export type PlayOffer = { displayPrice: string; offerToken: string };
+
+/** What Google Play sells, by product, then by base plan; {} when Play is not reachable. */
+export async function fetchPlayPlans(productIds: string[]): Promise<Record<string, Record<string, PlayOffer>>> {
   const sdk = iap();
-  if (!sdk || !ids.length || !(await connectPlay())) return [];
+  if (!sdk || !productIds.length || !(await connectPlay())) return {};
   try {
-    return (await sdk.fetchProducts({ skus: ids, type: 'in-app' })) ?? [];
+    const found: Record<string, Record<string, PlayOffer>> = {};
+    for (const product of (await sdk.fetchProducts({ skus: productIds, type: 'subs' })) ?? []) {
+      const plans: Record<string, PlayOffer> = {};
+      for (const offer of product.subscriptionOffers ?? []) {
+        const basePlan = offer.basePlanIdAndroid;
+        if (!basePlan || !offer.offerTokenAndroid) continue;
+        // The base plan itself (no special offer) is the price shown and bought.
+        const plain = !offer.id || offer.id === basePlan;
+        if (plain || !plans[basePlan]) plans[basePlan] = { displayPrice: offer.displayPrice, offerToken: offer.offerTokenAndroid };
+      }
+      found[product.id] = plans;
+    }
+    return found;
   } catch {
-    return [];
+    return {};
   }
 }
 
-/** Opens Google's purchase sheet; the result arrives through the listeners. Throws a plain message on failure. */
-export async function buyPlayProduct(productId: string): Promise<void> {
+/**
+ * Opens Google's purchase sheet for a plan; the result arrives through the listeners. `replaces`: the plan of this
+ * account now, which ends as the new one starts. Google charges the new plan's full price and turns what is left of
+ * the old one into extra days. Throws a plain message on failure.
+ */
+export async function buyPlayPlan(plan: { productId: string; offerToken: string; accountId: string; replaces?: { token: string; productId: string } }): Promise<void> {
   const sdk = iap();
   if (!sdk || !(await connectPlay())) throw new Error('Google Play billing is not available on this phone.');
   try {
-    await sdk.requestPurchase({ request: { google: { skus: [productId] } }, type: 'in-app' });
+    await sdk.requestPurchase({
+      request: {
+        google: {
+          skus: [plan.productId],
+          subscriptionOffers: [{ sku: plan.productId, offerToken: plan.offerToken }],
+          obfuscatedAccountId: plan.accountId,
+          ...(plan.replaces ? { purchaseToken: plan.replaces.token, subscriptionProductReplacementParams: { oldProductId: plan.replaces.productId, replacementMode: 'charge-full-price' } } : {}),
+        },
+      },
+      type: 'subs',
+    });
   } catch (error) {
     throw playError(error as PlayPurchaseError);
   }
 }
 
-/** Purchases Google still holds (not consumed yet): bought but maybe not credited. */
-export async function unfinishedPlayPurchases(): Promise<PlayPurchase[]> {
+/** Google Play's own page of this subscription: cancel it, or change how it is paid. */
+export async function openPlaySubscriptions(productId?: string): Promise<void> {
+  const sdk = iap();
+  const packageName = Constants.expoConfig?.android?.package ?? 'com.ewayeasy.app';
+  if (sdk) {
+    try {
+      await sdk.deepLinkToSubscriptions({ skuAndroid: productId, packageNameAndroid: packageName });
+      return;
+    } catch {
+      // Opened in the browser below.
+    }
+  }
+  await Linking.openURL(`https://play.google.com/store/account/subscriptions?package=${packageName}${productId ? `&sku=${productId}` : ''}`);
+}
+
+/** Purchases Google holds for this phone's Google account: running subscriptions, and old credit packs not credited yet. */
+export async function ownedPlayPurchases(): Promise<PlayPurchase[]> {
   const sdk = iap();
   if (!sdk || !(await connectPlay())) return [];
   try {
@@ -82,7 +142,7 @@ export async function unfinishedPlayPurchases(): Promise<PlayPurchase[]> {
   }
 }
 
-/** Consumes a credited purchase so the pack can be bought again. */
+/** Consumes a credit pack once it is credited, so Google does not list it again. */
 export async function finishPlayPurchase(purchase: PlayPurchase): Promise<boolean> {
   const sdk = iap();
   if (!sdk) return false;

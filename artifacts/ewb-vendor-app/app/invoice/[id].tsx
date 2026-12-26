@@ -32,6 +32,8 @@ import { useGstinVerify } from '@/hooks/useGstinVerify';
 import { useTransporterLookup } from '@/hooks/useTransporterLookup';
 import { useDeleteInvoice } from '@/hooks/useDeleteInvoice';
 import { useAskStock } from '@/hooks/useAskStock';
+import { usePlan } from '@/hooks/usePlan';
+import { isGstInvoice } from '@/lib/plan';
 import { useStockOn } from '@/state/stock';
 import {
   expectedSupplyType,
@@ -103,6 +105,7 @@ export default function InvoiceEditorScreen() {
   const insets = useSafeAreaInsets();
   const store = useAppStore();
   const askStock = useAskStock();
+  const plan = usePlan();
   const stockOn = useStockOn();
   const banks = store.business?.bankAccounts ?? [];
   const dialog = useDialog();
@@ -238,6 +241,8 @@ export default function InvoiceEditorScreen() {
     if (!invoice) return;
     const from = opened.current;
     if (purchase || sameDocumentType(invoice, documentType)) return patch({ documentType });
+    // A saved proforma invoice or challan becoming a GST invoice is saved as one at once: the plan must have room for it.
+    if (!invoice.unsaved && !isGstInvoice(invoice) && isGstInvoice({ documentType }) && plan.blockOf('invoice')) return void plan.allow('invoice');
     if (!invoice.unsaved && from && sameDocumentType(from, documentType)) return patch({ documentType, invoiceNumber: from.invoiceNumber, invoiceDate: isProforma(from) ? from.invoiceDate : invoice.invoiceDate });
     const converting = !invoice.unsaved && Boolean(from && isProforma(from)) && !isProforma({ documentType });
     if ((!invoice.unsaved && !converting) || (numberTyped.current && !converting)) return patch({ documentType });
@@ -250,6 +255,7 @@ export default function InvoiceEditorScreen() {
 
   /** From the proforma's preview: choose what it becomes, then check it in the editor. */
   const convertProforma = async () => {
+    if (!(await plan.allow('invoice'))) return;
     const result = await dialog.prompt({
       title: 'Convert this proforma invoice',
       message: 'It becomes the document you choose, with the next number of that series and today’s date. Check it, then tap Preview invoice to save.',
@@ -268,7 +274,7 @@ export default function InvoiceEditorScreen() {
    * challan, so the invoice made from it does not take them out again (stockMoves).
    */
   const invoiceChallan = async () => {
-    if (!invoice) return;
+    if (!invoice || !(await plan.allow('invoice'))) return;
     const result = await dialog.prompt({
       title: 'Make an invoice from this challan',
       message: !stockOn
@@ -437,6 +443,8 @@ export default function InvoiceEditorScreen() {
     }));
     // Remember the verified party for next time.
     const existing = store.parties.find((party) => party.gstin === details.gstin);
+    // No room for one more party in the plan: the invoice has the details, and saving it says so (rememberDetails).
+    if (!existing && plan.blockOf('party')) return;
     await store.saveParty({
       ...(existing ?? { phone: '' }),
       name: businessNameOf(details),
@@ -548,11 +556,12 @@ export default function InvoiceEditorScreen() {
     if (Object.keys(problems).length) return;
     // Same GSTIN already saved: update that buyer instead of adding a second one.
     const existing = buyer.gstin ? store.parties.find((party) => party.gstin === buyer.gstin) : undefined;
-    await store.saveParty({ ...(existing ? { id: existing.id } : {}), ...buyer });
+    const full = !existing && plan.blockOf('party');
+    if (!full) await store.saveParty({ ...(existing ? { id: existing.id } : {}), ...buyer });
     if (buyer.verified) autoVerifiedBuyer.current = buyer.gstin;
     patch(toSide(partySide, buyer));
     setNewBuyer(null);
-    dialog.toast('Party saved', 'success');
+    dialog.toast(full ? 'Added to this invoice only: your plan has no room for more saved parties' : 'Party saved', full ? undefined : 'success');
   };
 
   /** Remember new parties and transporters for next time. */
@@ -564,7 +573,8 @@ export default function InvoiceEditorScreen() {
     const knownParty = store.parties.find((item) => (partyGstin ? item.gstin.toUpperCase() === partyGstin : (!item.gstin || item.gstin.trim().toUpperCase() === 'URP') && item.name.trim().toLowerCase() === party.name.trim().toLowerCase()));
     // A bill made from a catalogue order (Customer orders → Convert): the customer's mobile goes with the party.
     const phone = store.orders.find((order) => order.invoiceId === saved.id)?.customer.mobile ?? '';
-    if (!knownParty && party.name.trim()) await store.saveParty({ name: party.name.trim(), gstin: partyGstin, address: party.address, state: party.state, pincode: party.pincode, phone });
+    if (!knownParty && party.name.trim() && plan.blockOf('party')) await dialog.alert({ title: 'The party is not in your saved list', message: 'The invoice is saved with its details. Your plan has no room for more saved parties.', tone: 'warning', icon: 'users' });
+    else if (!knownParty && party.name.trim()) await store.saveParty({ name: party.name.trim(), gstin: partyGstin, address: party.address, state: party.state, pincode: party.pincode, phone });
     else if (knownParty && phone && !knownParty.phone.trim()) await store.saveParty({ ...knownParty, phone });
     if (saved.transporterName.trim() && !store.transporters.some((item) => item.name.toLowerCase() === saved.transporterName.trim().toLowerCase())) {
       await store.saveTransporter({ name: saved.transporterName.trim(), transporterId: saved.transporterId, vehicleNumber: saved.vehicleNumber });
@@ -621,6 +631,7 @@ export default function InvoiceEditorScreen() {
       showProblems(problems, `Fix ${problems.length} item${problems.length === 1 ? '' : 's'} highlighted in red`);
       return;
     }
+    if (!(await plan.allowDocument(checked))) return;
     // The goods leave the stock with this invoice, or not: the user says so before it is saved.
     const answered = await askStock([checked]);
     if (!answered) return;
@@ -705,6 +716,7 @@ export default function InvoiceEditorScreen() {
       showProblems(problems, transportOnly ? 'Add the transport details to generate the e-way bill' : `Fix ${problems.length} item${problems.length === 1 ? '' : 's'} highlighted in red`);
       return;
     }
+    if (!from && !(await plan.allowDocument(checked))) return;
     // Going straight to the e-way bill saves the invoice too, so the stock question comes here as well
     // (not for one saved already: it was answered then).
     const asked = from || (viewOnly && !checked.unsaved && checked.status !== 'draft') ? [checked] : await askStock([checked]);
@@ -724,6 +736,8 @@ export default function InvoiceEditorScreen() {
     const choices = ['Print invoice', 'Share as PDF', ...(invoice.unsaved || invoice.status === 'ewb_generated' || einvoiceLocks(invoice) ? [] : ['Delete invoice'])];
     const result = await dialog.prompt({ title: purchase ? 'Purchase actions' : 'Invoice actions', choices, confirmLabel: 'Continue' });
     if (!result) return;
+    // Printed or shared before it is saved, it counts like a saved one: the plan must have room for it.
+    if (/^(Print|Share)/.test(result.choice) && invoice.unsaved && !(await plan.allowDocument(invoice))) return;
     try {
       if (result.choice === 'Print invoice') await printHtml(invoiceHtml(withInvoiceStyle(invoice, store.business), purchase ? {} : invoiceBrand(store.business, invoice.sellerGstin)));
       if (result.choice === 'Share as PDF') await shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), purchase ? {} : invoiceBrand(store.business, invoice.sellerGstin)), invoicePdfLabel(invoice));
@@ -969,7 +983,11 @@ export default function InvoiceEditorScreen() {
           error={errorFor('lines')}
           lineError={(lineId) => attempted ? issues.find((issue) => issue.field.startsWith(`line.${lineId}.`))?.message : undefined}
           onChange={(lines) => patch({ lines })}
-          onSaveProduct={(product) => void store.saveProduct({ ...(product as Product), firms: [firmOrMain(ownGstin, store.business)].filter(Boolean) })}
+          onSaveProduct={(product) => {
+            const saveIt = () => void store.saveProduct({ ...(product as Product), firms: [firmOrMain(ownGstin, store.business)].filter(Boolean) });
+            if (store.products.some((other) => other.id === (product as Product).id)) saveIt();
+            else void plan.allow('product').then((ok) => { if (ok) saveIt(); });
+          }}
         />
         <View style={[styles.totalsBox, { backgroundColor: colors.muted }]}>
           {totals.chargesTaxable ? <><KeyValue label="Goods value" value={formatInr(totals.goodsTaxable)} /><KeyValue label="Additional charges" value={formatInr(totals.chargesTaxable)} /></> : null}
@@ -1152,6 +1170,7 @@ export default function InvoiceEditorScreen() {
               hint={newBuyer.verified ? 'Details filled from the GST network' : verifying ? 'Getting details from the GST network…' : canVerify ? 'Tap Fetch to fill name, address, state and PIN. Leave empty if unregistered.' : 'Leave empty if unregistered.'}
               testID="new-buyer-gstin"
             />
+            <Field label="Phone number" value={newBuyer.phone} onChangeText={(phone) => setNewBuyer({ ...newBuyer, phone })} error={buyerError.phone} keyboardType="phone-pad" maxLength={14} placeholder="Optional" testID="new-buyer-phone" />
             {newBuyer.verified?.legalName ? <KeyValue label="Owner / legal name" value={newBuyer.verified.legalName} strong /> : null}
             <Field label="Business name" required value={newBuyer.name} onChangeText={(name) => setNewBuyer({ ...newBuyer, name })} error={buyerError.name} autoCapitalize="words" placeholder="Business or person" testID="new-buyer-name" />
             <Field label="Address" value={newBuyer.address} onChangeText={(address) => setNewBuyer({ ...newBuyer, address })} multiline placeholder="Billing address" />
@@ -1159,7 +1178,6 @@ export default function InvoiceEditorScreen() {
               <View style={{ flex: 1.4 }}><SelectField label="State" required value={newBuyer.state} placeholder="Choose" options={stateOptions} onSelect={(state) => setNewBuyer({ ...newBuyer, state })} error={buyerError.state} /></View>
               <View style={{ flex: 1 }}><Field label="PIN code" value={newBuyer.pincode} onChangeText={(value) => setNewBuyer({ ...newBuyer, pincode: value.replace(/\D/g, '').slice(0, 6) })} error={buyerError.pincode} keyboardType="number-pad" placeholder="560001" /></View>
             </View>
-            <Field label="Phone number" value={newBuyer.phone} onChangeText={(phone) => setNewBuyer({ ...newBuyer, phone })} error={buyerError.phone} keyboardType="phone-pad" maxLength={14} placeholder="Optional" />
           </View>
         ) : null}
       </Sheet>

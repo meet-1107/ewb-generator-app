@@ -8,6 +8,8 @@ import { useDialog } from '@/components/Dialog';
 import { usePdfActions } from '@/hooks/usePdfActions';
 import { ORDER_PILL } from '@/components/OrderList';
 import { useColors } from '@/hooks/useColors';
+import { usePlan } from '@/hooks/usePlan';
+import { isGstInvoice } from '@/lib/plan';
 import { firmFor, firmOrMain, formatDate, formatInr, formatQuantity, logoFor, stateForGstin, today } from '@/lib/domain';
 import { orderHtml } from '@/lib/documents';
 import { ORDER_DOCUMENTS, invoiceFromOrder, orderBuyer, orderLineText, orderMobile, orderState, orderTotals, perPackOf, withCount } from '@/lib/orders';
@@ -31,6 +33,7 @@ export default function OrderScreen() {
   const insets = useSafeAreaInsets();
   const store = useAppStore();
   const dialog = useDialog();
+  const plan = usePlan();
   const pdf = usePdfActions();
   const [converting, setConverting] = useState(false);
   /** The firm the document is made in (Convert asks; another firm than the one chosen now switches the app to it). */
@@ -105,6 +108,7 @@ export default function OrderScreen() {
   const convert = async (documentType: string) => {
     if (!business) return;
     setConverting(false);
+    if (!(await plan.allow(isGstInvoice({ documentType }) ? 'invoice' : 'document'))) return;
     const invoice = invoiceFromOrder(order, { business, activeGstin: store.activeGstin, invoices: store.invoices, ewbs: store.ewbs, products: store.products, documentType, invoiceDate: today(), sellerGstin: sellFrom });
     // Made in another firm than the one chosen now: the app moves to that firm with it.
     if (sellFrom && sellFrom !== activeFirm) {

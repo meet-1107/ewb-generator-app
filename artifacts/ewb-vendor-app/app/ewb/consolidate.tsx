@@ -7,7 +7,7 @@ import { Button, Card, Checkbox, Chip, ChipRow, Divider, EmptyState, Field, KeyV
 import { DateField } from '@/components/DateField';
 import { useDialog } from '@/components/Dialog';
 import { useColors } from '@/hooks/useColors';
-import { useCredits } from '@/hooks/useCredits';
+import { usePlan } from '@/hooks/usePlan';
 import { usePdfActions } from '@/hooks/usePdfActions';
 import { api, ApiError, type CewbRecord } from '@/lib/api';
 import { cewbHtml } from '@/lib/documents';
@@ -33,7 +33,7 @@ export default function ConsolidateScreen() {
   const insets = useSafeAreaInsets();
   const store = useAppStore();
   const dialog = useDialog();
-  const credits = useCredits();
+  const plan = usePlan();
   const pdf = usePdfActions();
   const { ewbs } = useScopedRecords();
   const params = useLocalSearchParams<{ ids?: string }>();
@@ -91,7 +91,7 @@ export default function ConsolidateScreen() {
     setOtherInput('');
   };
 
-  // Taken at the first tap, before the credit confirm: a double tap must not queue a second bill.
+  // Taken at the first tap, before the confirm: a double tap must not queue a second bill.
   const inFlight = useRef(false);
   const submit = async () => {
     if (inFlight.current) return;
@@ -109,7 +109,7 @@ export default function ConsolidateScreen() {
     if (!place.trim()) return dialog.toast('Enter the place the goods start from', 'danger');
     if (!state) return dialog.toast('Choose the state the goods start from', 'danger');
     if (!gstin) return dialog.toast('Choose the GSTIN that makes the consolidated bill', 'danger');
-    const ok = await credits.confirmSpend('consolidate', `A consolidated e-way bill for ${count} bill${count === 1 ? '' : 's'}`);
+    const ok = await dialog.confirm({ title: 'Create the consolidated bill?', message: `${count} bill${count === 1 ? '' : 's'} on one vehicle. It is made on the e-way bill portal.`, confirmLabel: 'Create', icon: 'layers' });
     if (!ok) return;
     setBusy(true);
     try {
@@ -123,15 +123,13 @@ export default function ConsolidateScreen() {
         transMode: mode,
         ...(mode === 'Road' ? {} : { transDocNo: docNo.trim(), transDocDate: docDate }),
       });
-      store.setWalletBalance(result.balance);
       setCreated(result.cewb);
       setSelected([]);
       setOthers([]);
       dialog.toast(`Consolidated e-way bill ${result.cewb.cewbNumber} created`, 'success');
       void store.refreshEwbs();
-      void store.refreshWallet();
     } catch (error) {
-      if (!(await credits.handleError(error))) {
+      if (!(await plan.handleError(error))) {
         await dialog.alert({ title: 'Could not consolidate', message: error instanceof ApiError ? error.message : 'Check your connection and try again.', tone: 'danger' });
       }
     } finally {
@@ -214,7 +212,6 @@ export default function ConsolidateScreen() {
           <SelectField label="Made by GSTIN (portal login)" required value={gstin} placeholder="Choose GSTIN" options={gstinOptions} onSelect={setGstinChoice} title="Whose e-way bill login makes this bill" />
         </Card>
 
-        <Notice title={`Uses ${credits.costs.consolidate} credits`} body={`Balance: ${credits.balance ?? '—'} credits. Refunded automatically if the portal rejects it.`} />
         <Button title={`Create consolidated bill${count ? ` (${count})` : ''}`} icon="layers" onPress={() => void submit()} loading={busy} disabled={!count || store.online === false} />
 
         {history.length ? (

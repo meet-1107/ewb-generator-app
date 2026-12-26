@@ -6,7 +6,7 @@ import { Button, Card, Chip, Divider, Field, KeyValue, Notice, ScreenHeader, Tex
 import { useDialog } from '@/components/Dialog';
 import { EinvoiceQr } from '@/components/EinvoiceQr';
 import { useColors } from '@/hooks/useColors';
-import { useCredits } from '@/hooks/useCredits';
+import { usePlan } from '@/hooks/usePlan';
 import { api, ApiError, type EinvoiceLogins } from '@/lib/api';
 import { formatDate, formatInr, invoiceTotals, isPurchase, uid, withInvoiceStyle, type Invoice, type InvoiceEinvoice } from '@/lib/domain';
 import {
@@ -30,7 +30,7 @@ const istTime = (iso: string | number) => formatAckDate(new Date((typeof iso ===
 
 /**
  * Generates the e-invoice (IRN) of one saved invoice, with its e-way bill in the same step when the
- * transport details are filled. The server holds the credits and charges only what the portal made.
+ * transport details are filled. The server counts in the plan only what the portal made.
  * Once made, the same screen shows the IRN and cancels it (within 24 hours, the portal's rule).
  * In test mode the IRN is a sample: free, not filed, and the invoice stays editable.
  */
@@ -40,7 +40,7 @@ export default function EinvoiceGenerateScreen() {
   const insets = useSafeAreaInsets();
   const store = useAppStore();
   const dialog = useDialog();
-  const credits = useCredits();
+  const plan = usePlan();
   const invoice = store.invoices.find((item) => item.id === invoiceId);
   const [logins, setLogins] = useState<EinvoiceLogins | null>(null);
   const [withEwb, setWithEwb] = useState<boolean | null>(null);
@@ -51,7 +51,7 @@ export default function EinvoiceGenerateScreen() {
   const [cancelOpen, setCancelOpen] = useState(false);
   const [reason, setReason] = useState<string>('2');
   const [remark, setRemark] = useState('');
-  // One key per visit: a repeat after a lost answer gets the IRN already made, never a second charge.
+  // One key per visit: a repeat after a lost answer gets the IRN already made, never a second one.
   const requestKey = useRef(uid('einv-'));
 
   useFocusEffect(useCallback(() => {
@@ -75,10 +75,8 @@ export default function EinvoiceGenerateScreen() {
   const total = invoiceTotals(invoice).total;
   const canEwb = ewbWithEinvoicePossible(invoice);
   const ewbOn = canEwb && (withEwb ?? invoice.ewbRequired !== false);
-  const costEinvoice = logins?.costs.einvoice ?? credits.costs.einvoice ?? 5;
-  const costEwb = logins?.costs.ewb ?? credits.costs.generate;
-  const cost = testMode ? 0 : costEinvoice + (ewbOn ? costEwb : 0);
-  const cancelCost = logins?.costs.cancel ?? credits.costs.einvoice_cancel ?? 5;
+  const planProblem = testMode ? null : plan.blockOf('einvoice') ?? (ewbOn ? plan.blockOf('ewb') : null);
+  const usage = testMode ? null : plan.usageText('einvoice');
   const missingSac = chargesWithoutSac(invoice);
   const blockers = [
     ...(isPurchase(invoice) ? ['A purchase gets its e-invoice from the seller.'] : []),
@@ -112,24 +110,19 @@ export default function EinvoiceGenerateScreen() {
       current = { ...invoice, charges: (invoice.charges ?? []).map((charge) => (sacs[charge.id] ? { ...charge, sac: sacs[charge.id]!.trim() } : charge)), updatedAt: new Date().toISOString() };
       await store.saveInvoice(current);
     }
-    const balance = credits.balance;
-    if (!testMode && balance !== null && balance < cost) {
-      const open = await dialog.confirm({ title: 'Not enough credits', message: `${ewbOn ? 'The e-invoice with its e-way bill' : 'An e-invoice'} uses ${cost} credits. Your wallet has ${balance}.`, confirmLabel: 'Open wallet', cancelLabel: 'Not now', tone: 'warning', icon: 'credit-card' });
-      if (open) router.push('/wallet');
-      return;
-    }
+    if (!testMode && !((await plan.allow('einvoice')) && (!ewbOn || (await plan.allow('ewb'))))) return;
     const ok = testMode
       ? await dialog.confirm({
         title: 'Make a test e-invoice?',
-        message: 'Test mode: you get a sample IRN (TEST-…). Nothing is filed with the e-invoice portal and no credits are used. The invoice stays editable.',
+        message: 'Test mode: you get a sample IRN (TEST-…). Nothing is filed with the e-invoice portal. The invoice stays editable.',
         confirmLabel: 'Make test e-invoice',
         icon: 'check-circle',
       })
       : await dialog.confirm({
-        title: `Use ${cost} credits?`,
-        message: `${ewbOn ? `E-invoice ${costEinvoice} + e-way bill ${costEwb} credits.` : `The e-invoice uses ${costEinvoice} credits.`}${balance !== null ? ` Balance: ${balance} → ${balance - cost}.` : ''} After the IRN the invoice cannot be edited. Credits are refunded automatically if it fails.`,
-        confirmLabel: `Use ${cost} credits`,
-        icon: 'credit-card',
+        title: ewbOn ? 'Generate the e-invoice and e-way bill?' : 'Generate the e-invoice?',
+        message: 'After the IRN the invoice cannot be edited. If the portal does not accept it, it is not counted in your plan.',
+        confirmLabel: 'Generate',
+        icon: 'check-circle',
       });
     if (!ok) return;
     setBusy(true);
@@ -153,14 +146,14 @@ export default function EinvoiceGenerateScreen() {
         : { ...current, einvoice, status: current.status === 'draft' ? 'ready' : current.status, updatedAt: now };
       await store.saveInvoice(next);
       if (result.ewb) store.upsertEwb(result.ewb);
-      if (result.balance !== undefined) store.setWalletBalance(result.balance);
+      void store.refreshPlan();
       setEwbError(made.ewbError ?? null);
       dialog.toast(result.replay ? 'This invoice already has its e-invoice' : made.testMode ? 'Test e-invoice made' : result.ewb ? `E-invoice and e-way bill ${result.ewb.ewbNumber} generated` : 'E-invoice generated', 'success');
     } catch (error) {
       if (error instanceof ApiError && error.code === 'credentials_missing') {
         await openLogin(error.message);
-      } else if (error instanceof ApiError && error.code === 'insufficient_credits') {
-        await credits.handleError(error);
+      } else if (error instanceof ApiError && error.status === 402) {
+        await plan.handleError(error);
       } else if (error instanceof ApiError) {
         const issues = Array.isArray(error.body.issues) ? (error.body.issues as { message: string }[]).map((issue) => issue.message) : undefined;
         setProblem({
@@ -169,7 +162,7 @@ export default function EinvoiceGenerateScreen() {
           ...(issues && issues.length > 1 ? { lines: issues } : {}),
         });
       } else {
-        setProblem({ title: 'Could not reach the server', body: 'Check your connection and generate again. You are never charged twice.' });
+        setProblem({ title: 'Could not reach the server', body: 'Check your connection and generate again. It is never made twice.' });
       }
     } finally {
       setBusy(false);
@@ -179,18 +172,12 @@ export default function EinvoiceGenerateScreen() {
   const cancelIrn = async () => {
     if (!done || busy) return;
     setProblem(null);
-    const balance = credits.balance;
-    if (!done.testMode && balance !== null && balance < cancelCost) {
-      const open = await dialog.confirm({ title: 'Not enough credits', message: `Cancelling an e-invoice uses ${cancelCost} credits. Your wallet has ${balance}.`, confirmLabel: 'Open wallet', cancelLabel: 'Not now', tone: 'warning', icon: 'credit-card' });
-      if (open) router.push('/wallet');
-      return;
-    }
     const ok = await dialog.confirm(done.testMode
       ? { title: 'Cancel the test e-invoice?', message: 'Free. The invoice then waits for its e-invoice again.', confirmLabel: 'Cancel test IRN', cancelLabel: 'Keep it', tone: 'warning', icon: 'x-circle' }
       : {
         title: `Cancel the e-invoice of ${invoice.invoiceNumber}?`,
-        message: `The portal cancels the IRN for good, and invoice number ${invoice.invoiceNumber} can never get another e-invoice. Uses ${cancelCost} credits${balance !== null ? ` (balance ${balance} → ${balance - cancelCost})` : ''}; refunded if the portal refuses.`,
-        confirmLabel: `Cancel · ${cancelCost} credits`,
+        message: `The portal cancels the IRN for good, and invoice number ${invoice.invoiceNumber} can never get another e-invoice.`,
+        confirmLabel: 'Cancel e-invoice',
         cancelLabel: 'Keep it',
         tone: 'danger',
         icon: 'x-circle',
@@ -209,15 +196,14 @@ export default function EinvoiceGenerateScreen() {
         dialog.toast('Test e-invoice cancelled. The invoice waits for its e-invoice again.', 'success');
       } else {
         await store.saveInvoice({ ...invoice, einvoice: { ...done, cancelledAt: result.einvoice.cancelledAt ?? now, cancelReason: reason }, updatedAt: now });
-        if (result.balance !== undefined) store.setWalletBalance(result.balance);
         dialog.toast('E-invoice cancelled', 'success');
       }
       setCancelOpen(false);
     } catch (error) {
       if (error instanceof ApiError && error.code === 'credentials_missing') {
         await openLogin(error.message);
-      } else if (error instanceof ApiError && error.code === 'insufficient_credits') {
-        await credits.handleError(error);
+      } else if (error instanceof ApiError && error.status === 402) {
+        await plan.handleError(error);
       } else if (error instanceof ApiError) {
         setProblem({
           title: error.code === 'ewb_active' ? 'Cancel the e-way bill first' : error.code === 'too_late' ? 'Too late to cancel' : error.code === 'outcome_unknown' ? 'Not confirmed yet' : error.body.code === 'LOGIN_INVALID' ? 'E-invoice login not accepted' : 'The portal did not cancel it',
@@ -276,7 +262,7 @@ export default function EinvoiceGenerateScreen() {
                   <TextBlock size={12} color={colors.mutedForeground}>
                     {done.testMode
                       ? 'A test IRN can be cancelled any time, free. The invoice then waits for its e-invoice again.'
-                      : `Possible until ${istTime(cancelUntil)} (${EINVOICE_CANCEL_HOURS} hours after the IRN). After cancelling, this invoice number cannot get another e-invoice. ${cancelCost} credits.`}
+                      : `Possible until ${istTime(cancelUntil)} (${EINVOICE_CANCEL_HOURS} hours after the IRN). After cancelling, this invoice number cannot get another e-invoice.`}
                   </TextBlock>
                 ) : (
                   <TextBlock size={12} color={colors.mutedForeground}>The portal cancels an e-invoice only within 24 hours of its IRN, and that time has passed. To correct this invoice now, issue a credit note against it.</TextBlock>
@@ -291,7 +277,7 @@ export default function EinvoiceGenerateScreen() {
                       <Field label="Remark (optional)" value={remark} onChangeText={setRemark} maxLength={100} placeholder="e.g. Wrong rate entered" />
                       <View style={{ flexDirection: 'row', gap: 10 }}>
                         <Button title="Keep it" variant="outline" disabled={busy} onPress={() => setCancelOpen(false)} style={{ flex: 1 }} />
-                        <Button title={done.testMode ? 'Cancel test IRN' : `Cancel · ${cancelCost} credits`} icon="x-circle" variant="danger" loading={busy} disabled={busy} onPress={() => void cancelIrn()} style={{ flex: 2 }} testID="einvoice-cancel-confirm" />
+                        <Button title={done.testMode ? 'Cancel test IRN' : 'Cancel e-invoice'} icon="x-circle" variant="danger" loading={busy} disabled={busy} onPress={() => void cancelIrn()} style={{ flex: 2 }} testID="einvoice-cancel-confirm" />
                       </View>
                     </View>
                   ) : (
@@ -305,7 +291,8 @@ export default function EinvoiceGenerateScreen() {
           <>
             {blockers.map((text) => <Notice key={text} tone="danger" title="Cannot generate" body={text} />)}
             {logins && !logins.available ? <Notice tone="warning" title="E-invoice is not switched on on the server yet" body="Generating works once the server is ready." /> : null}
-            {testMode && !blockers.length ? <Notice tone="warning" title="Test mode" body="You get a sample IRN (TEST-…): not filed with the portal, no credits used. Use it to try the steps." /> : null}
+            {planProblem && !blockers.length ? <Notice tone="warning" title={planProblem.title} body={planProblem.message} action="See plans" onAction={() => router.push('/subscription')} /> : null}
+            {testMode && !blockers.length ? <Notice tone="warning" title="Test mode" body="You get a sample IRN (TEST-…): not filed with the portal and not counted in your plan. Use it to try the steps." /> : null}
             {logins && !login && !blockers.length ? (
               <Notice tone="warning" title="Add the API login first" body={`No API login is saved for ${gstin} yet. Your e-way bill API login works for e-invoices too, or add an e-invoice API login.`} action="Add login" onAction={() => router.dismissTo({ pathname: '/(tabs)/einvoice', params: { gstin } })} />
             ) : null}
@@ -328,7 +315,7 @@ export default function EinvoiceGenerateScreen() {
                   <View style={{ flex: 1, gap: 2 }}>
                     <TextBlock size={15} weight="semibold">Also make the e-way bill</TextBlock>
                     <TextBlock size={12} color={colors.mutedForeground}>
-                      {invoice.status === 'ewb_generated' ? `This invoice already has e-way bill ${invoice.ewbNumber}.` : canEwb ? `In the same step, with the transport details of this invoice (${invoice.vehicleNumber || invoice.transporterId}). ${testMode ? 'A test e-way bill in test mode.' : `${costEwb} credits more.`}` : 'Add the vehicle number or transporter ID in the invoice to make it in the same step.'}
+                      {invoice.status === 'ewb_generated' ? `This invoice already has e-way bill ${invoice.ewbNumber}.` : canEwb ? `In the same step, with the transport details of this invoice (${invoice.vehicleNumber || invoice.transporterId}).${testMode ? ' A test e-way bill in test mode.' : ''}` : 'Add the vehicle number or transporter ID in the invoice to make it in the same step.'}
                     </TextBlock>
                   </View>
                   <Switch value={ewbOn} disabled={!canEwb} onValueChange={setWithEwb} trackColor={{ false: colors.border, true: colors.primary }} thumbColor="#ffffff" accessibilityLabel="Also make the e-way bill" testID="einvoice-with-ewb" />
@@ -337,6 +324,7 @@ export default function EinvoiceGenerateScreen() {
             ) : null}
 
             {problemNotice}
+            {usage ? <TextBlock size={12} color={colors.mutedForeground} style={{ textAlign: 'center' }}>{usage}</TextBlock> : null}
           </>
         )}
       </ScrollView>
@@ -348,7 +336,7 @@ export default function EinvoiceGenerateScreen() {
           </>
         ) : (
           <Button
-            title={busy ? 'Generating…' : testMode ? 'Make test e-invoice · free' : `Generate e-invoice · ${cost} credits`}
+            title={busy ? 'Generating…' : testMode ? 'Make test e-invoice · free' : 'Generate e-invoice'}
             icon="check-circle"
             loading={busy}
             disabled={busy || blockers.length > 0 || (Boolean(logins) && !login) || (logins !== null && !logins.available)}

@@ -272,12 +272,13 @@ router.post("/einvoice/generate", async (req, res) => {
     // Test mode files nothing and costs nothing.
     const free = einvoiceTestMode();
     const cost = free ? 0 : creditCosts.einvoice + (withEwb ? creditCosts.generate : 0);
-    if (workspace.wallet.balance < cost) return { kind: "credits" as const, cost, balance: workspace.wallet.balance };
+    if (!workspace.plan && workspace.wallet.balance < cost) return { kind: "credits" as const, hold: { cost, balance: workspace.wallet.balance } };
     const hold = free ? ({ ok: true, entryId: null, cost: 0 } as const) : holdCredits(workspace, "einvoice", input.invoiceId);
+    if (!hold.ok) return { kind: "credits" as const, hold: { ...hold, cost } };
     const ewbHold = withEwb && !free ? holdCredits(workspace, "generate", input.invoiceId) : null;
-    if (!hold.ok || (ewbHold && !ewbHold.ok)) {
-      if (hold.ok) refundCredits(workspace, hold.entryId, "Not enough credits");
-      return { kind: "credits" as const, cost, balance: workspace.wallet.balance };
+    if (ewbHold && !ewbHold.ok) {
+      refundCredits(workspace, hold.entryId, ewbHold.plan ? "E-way bill not in the plan" : "Not enough credits");
+      return { kind: "credits" as const, hold: { ...ewbHold, cost } };
     }
     const now = new Date().toISOString();
     const record: EinvoiceRecord = {
@@ -315,7 +316,7 @@ router.post("/einvoice/generate", async (req, res) => {
     return res.status(409).json({ error: "duplicate_number", message: `Invoice number ${input.invoiceNumber} already has e-way bill ${claim.ewbNumber} (for ${claim.buyerName}). Generate the e-invoice without the e-way bill, or give this invoice its own number.` });
   }
   if (claim.kind === "credentials") return res.status(428).json({ error: "credentials_missing", gstin, message: claim.message });
-  if (claim.kind === "credits") return insufficient(res, claim.cost, claim.balance, askedEwb ? "The e-invoice with its e-way bill" : "An e-invoice");
+  if (claim.kind === "credits") return insufficient(res, claim.hold, askedEwb ? "The e-invoice with its e-way bill" : "An e-invoice");
 
   // Phase 2: ask the portal, outside the workspace lock.
   let result: EinvoiceResult;
@@ -455,7 +456,7 @@ router.post("/einvoice/cancel", async (req, res) => {
     let holdId: string | null = null;
     if (!test) {
       const hold = holdCredits(workspace, "einvoice_cancel", record.invoiceId);
-      if (!hold.ok) return { kind: "credits" as const, cost: hold.cost, balance: workspace.wallet.balance };
+      if (!hold.ok) return { kind: "credits" as const, hold };
       holdId = hold.entryId;
     }
     record.cancelClaimedAt = new Date().toISOString();
@@ -470,7 +471,7 @@ router.post("/einvoice/cancel", async (req, res) => {
     return res.status(409).json({ error: "ewb_active", ewbId: claim.ewbId, ewbNumber: claim.ewbNumber, message: `E-way bill ${claim.ewbNumber} was made with this IRN. Cancel the e-way bill first; then the e-invoice can be cancelled.` });
   }
   if (claim.kind === "credentials") return res.status(428).json({ error: "credentials_missing", gstin, message: claim.message });
-  if (claim.kind === "credits") return insufficient(res, claim.cost, claim.balance, "Cancelling an e-invoice");
+  if (claim.kind === "credits") return insufficient(res, claim.hold, "Cancelling an e-invoice");
 
   // Phase 2: ask the portal, outside the workspace lock.
   currentContext().invoiceId = claim.invoiceId;

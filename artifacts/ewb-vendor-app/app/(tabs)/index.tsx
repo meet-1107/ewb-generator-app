@@ -1,7 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
-import { useWelcomeCredits } from '@/hooks/useWelcomeCredits';
+import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useColors } from '@/hooks/useColors';
@@ -27,7 +26,7 @@ import { Card, IconButton, Notice, Page, SectionTitle, StatusPill, TextBlock, Se
 import InvoiceCard from '@/components/InvoiceCard';
 import { AccountButton, BrandBar } from '@/components/Brand';
 import { SideMenu } from '@/components/SideMenu';
-import { creditsConfirmed } from '@/lib/credit-notice';
+import { planLine, planStateNow } from '@/lib/plan';
 
 export default function DashboardScreen() {
   const colors = useColors();
@@ -35,8 +34,6 @@ export default function DashboardScreen() {
   const notices = useNotices();
   const dialog = useDialog();
   const [menuOpen, setMenuOpen] = useState(false);
-  // credited=N: just back from a successful credit purchase.
-  const { credited } = useLocalSearchParams<{ credited?: string }>();
   const { invoices, purchases, ewbs } = useScopedRecords();
   const [refreshing, setRefreshing] = useState(false);
   const [gstinPicker, setGstinPicker] = useState(false);
@@ -106,17 +103,14 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
   const showEinvoices = einvoiceOn(store.business, store.activeGstin) || stats.einvoiceCount + stats.einvoiceCancelled > 0;
   const difference = stats.sales - stats.purchases;
 
-  useEffect(() => {
-    void store.refreshWallet();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store.workspaceId]);
-  const wallet = store.wallet;
-  const lowCredits = Boolean(wallet && wallet.balance < wallet.costs.generate);
-  const welcomeCredits = useWelcomeCredits();
+  const plan = store.plan;
+  const planEnded = Boolean(plan && planStateNow(plan) === 'ended');
+  // Asks to choose a plan: on the free trial, or when the plan has ended.
+  const planWanted = Boolean(plan && (planEnded || plan.plan.id === 'trial'));
 
   const refresh = async () => {
     setRefreshing(true);
-    await Promise.allSettled([store.refreshEwbs({ full: true }), store.syncNow(), store.refreshServices(), store.refreshWallet()]);
+    await Promise.allSettled([store.refreshEwbs({ full: true }), store.syncNow(), store.refreshServices(), store.refreshPlan()]);
     setRefreshing(false);
   };
 
@@ -192,29 +186,18 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
         </View>
       </View>
 
-      {credited && Number(credited) > 0 && creditsConfirmed(Number(credited)) ? (
-        <Notice
-          tone="success"
-          title={`Payment successful · ${Number(credited).toLocaleString('en-IN')} credits added`}
-          body={wallet ? `Your wallet now has ${wallet.balance.toLocaleString('en-IN')} credits. The invoice is in Wallet → Billing invoices.` : 'The invoice is in Wallet → Billing invoices.'}
-          action="Done"
-          onAction={() => router.setParams({ credited: undefined })}
-        />
-      ) : null}
-      <Pressable onPress={() => router.push('/wallet')} accessibilityRole="button" accessibilityLabel={`Wallet: ${wallet ? `${wallet.balance} credits` : 'balance loading'}. Open wallet`} testID="dashboard-wallet">
+      <Pressable onPress={() => router.push('/subscription')} accessibilityRole="button" accessibilityLabel={plan ? `Subscription: ${plan.plan.name}. ${planLine(plan)}` : 'Subscription'} testID="dashboard-plan">
         {({ pressed }) => (
-          <LinearGradient colors={[colors.heroEnd, colors.heroStart]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={[styles.wallet, pressed && { opacity: 0.92 }]}>
-            <View style={[styles.walletIcon, { backgroundColor: 'rgba(255, 253, 246, 0.12)' }]}><Feather name="credit-card" size={19} color={colors.warmAccent} /></View>
+          <LinearGradient colors={[colors.heroEnd, colors.heroStart]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={[styles.plan, pressed && { opacity: 0.92 }]}>
+            <View style={[styles.planIcon, { backgroundColor: 'rgba(255, 253, 246, 0.12)' }]}><Feather name="award" size={19} color={colors.warmAccent} /></View>
             <View style={{ flex: 1, gap: 1 }}>
-              <TextBlock size={11} weight="bold" color={colors.heroMuted} style={{ letterSpacing: 1 }}>WALLET</TextBlock>
-              <TextBlock size={20} weight="bold" color={colors.heroText} numberOfLines={1}>
-                {wallet ? wallet.balance : '—'}<TextBlock size={13} weight="semibold" color={lowCredits ? colors.warmAccent : colors.heroMuted}> credits{lowCredits ? ' · low' : ''}</TextBlock>
-              </TextBlock>
+              <TextBlock size={11} weight="bold" color={colors.heroMuted} style={{ letterSpacing: 1 }}>YOUR PLAN</TextBlock>
+              <TextBlock size={17} weight="bold" color={colors.heroText} numberOfLines={1}>{plan?.plan.name ?? '—'}</TextBlock>
+              {plan ? <TextBlock size={12} color={planEnded ? colors.warmAccent : colors.heroMuted} numberOfLines={2}>{planLine(plan)}</TextBlock> : null}
             </View>
-            <Pressable onPress={() => router.push('/wallet')} style={({ pressed: on }) => [styles.walletButton, { backgroundColor: colors.warmAccent, opacity: on ? 0.85 : 1 }]} accessibilityRole="button" testID="dashboard-add-credits">
-              <Feather name="plus" size={15} color="#1b1206" />
-              <TextBlock size={13} weight="bold" color="#1b1206">Add credits</TextBlock>
-            </Pressable>
+            {planWanted ? (
+              <View style={[styles.planButton, { backgroundColor: colors.warmAccent }]}><TextBlock size={13} weight="bold" color="#1b1206">See plans</TextBlock></View>
+            ) : <Feather name="chevron-right" size={18} color={colors.heroMuted} />}
           </LinearGradient>
         )}
       </Pressable>
@@ -275,15 +258,6 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
       {sandbox ? <Notice title="Sandbox mode" body="E-way bills come from a test provider. Nothing is sent to the government portal — use test data only." tone="warning" /> : null}
       {store.online === false ? <Notice title="You're offline" body="Drafts keep saving on this device. E-way bill generation needs a connection and is never queued." tone="info" /> : null}
       {store.storageError ? <Notice title="Storage problem" body={store.storageError} tone="danger" /> : null}
-      {welcomeCredits ? (
-        <Notice
-          tone="success"
-          title={`Get ${welcomeCredits} free credits`}
-          body="Save your e-way bill portal API login for your GSTIN. Once the portal accepts it, the free credits are added to your wallet. Once per GSTIN."
-          action="Start step-by-step setup"
-          onAction={() => router.push('/ewb-setup')}
-        />
-      ) : null}
       {stats.expiringSoon.length ? (
         <Notice
           tone="danger"
@@ -377,9 +351,9 @@ const styles = StyleSheet.create({
   syncDot: { width: 7, height: 7, borderRadius: 4 },
   hero: { borderRadius: 24, padding: 18, gap: 6, overflow: 'hidden' },
   heroDecor: { position: 'absolute', right: -50, top: -60, width: 180, height: 180, borderRadius: 90, borderWidth: 26, borderColor: 'rgba(247, 236, 216, 0.06)' },
-  wallet: { borderRadius: 20, paddingVertical: 12, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  walletIcon: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
-  walletButton: { minHeight: 38, borderRadius: 12, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 5 },
+  plan: { borderRadius: 20, paddingVertical: 12, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  planIcon: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  planButton: { minHeight: 38, borderRadius: 12, paddingHorizontal: 12, justifyContent: 'center' },
   heroActions: { flexDirection: 'row', gap: 9, marginTop: 12 },
   heroButton: { flex: 1, minHeight: 48, borderRadius: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingHorizontal: 10 },
   heroGhost: { borderWidth: 1, borderColor: 'rgba(255, 253, 246, 0.28)', backgroundColor: 'rgba(255, 253, 246, 0.06)' },

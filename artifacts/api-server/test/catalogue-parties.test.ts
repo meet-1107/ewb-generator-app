@@ -7,9 +7,9 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
 /**
- * Who may order through a catalogue link (routes/catalogue.ts): through a firm's link only saved parties (by mobile
- * or GSTIN), or nobody when the firm takes orders only through personal links; a party's own link takes only that
- * party's mobile. Its own file, so its orders have their own hourly allowance. Sandbox auth, JSON-file store.
+ * Who may order through a catalogue link (routes/catalogue.ts): only saved parties (by mobile or GSTIN), or anyone
+ * when the firm chooses that. No personal links are made any more; one sent to a party before still opens and takes
+ * only that party's mobile. Its own file, so its orders have their own hourly allowance. Sandbox auth, JSON-file store.
  */
 let server: Server;
 let base = "";
@@ -57,12 +57,12 @@ after(() => { server?.close(); });
 
 describe("who may order through a catalogue link", () => {
   let token = "";
-  let personalUrl = "";
+  const own = "PersonaLnk23";
 
   it("takes orders through a firm's link only from saved parties, by mobile or GSTIN", async () => {
     const link = (await json(await owner("POST", "/catalogue-link", { rates: true, firmGstin: MAIN }))).body.link;
     token = link.token;
-    assert.equal(link.orders, "parties", "saved parties only, unless the owner chooses personal links");
+    assert.equal(link.orders, "parties", "saved parties only, unless the owner chooses anyone");
     assert.equal((await json(await visitor("GET", `/c/${token}`))).body.orders, "parties");
 
     const stranger = await json(await order(token, "9000000001"));
@@ -78,19 +78,16 @@ describe("who may order through a catalogue link", () => {
     assert.deepEqual(orders.map((item: { number: number; partyId: string; via: string }) => [item.number, item.partyId, item.via]).sort(), [[1, "known", "party"], [2, "gst", "party"]]);
   });
 
-  it("takes no orders through the firm's link when the owner chooses personal links; the catalogue still shows", async () => {
-    const changed = (await json(await owner("POST", "/catalogue-link", { rates: true, firmGstin: MAIN, orders: "personal" }))).body.link;
-    assert.equal(changed.token, token);
-    assert.equal(changed.orders, "personal");
-    const kept = (await json(await owner("POST", "/catalogue-link", { rates: false, firmGstin: MAIN }))).body.link;
-    assert.equal(kept.orders, "personal", "an app that does not send it keeps the choice");
-    const page = await json(await visitor("GET", `/c/${token}`));
-    assert.equal(page.status, 200);
-    assert.equal(page.body.orders, "personal");
-    assert.equal(page.body.party, undefined);
-    const refused = await json(await order(token, "9988776655"));
-    assert.equal(refused.status, 403);
-    assert.equal(refused.body.error, "personal_only");
+  it("offers only saved parties and anyone; a link saved with the old personal choice takes saved parties", async () => {
+    assert.equal((await owner("POST", "/catalogue-link", { rates: true, firmGstin: MAIN, orders: "personal" })).status, 400);
+    assert.equal((await owner("POST", "/catalogue-link/personal", { firmGstin: MAIN, partyId: "known" })).status, 404, "no new personal links");
+    const { withWorkspace } = await import("../src/lib/store");
+    await withWorkspace(`sbx_${OWNER}`, (workspace) => { (workspace.catalogueLinks![0] as { orders?: string }).orders = "personal"; });
+    assert.equal((await json(await owner("GET", `/catalogue-link?gstin=${MAIN}`))).body.link.orders, "parties");
+    assert.equal((await json(await visitor("GET", `/c/${token}`))).body.orders, "parties");
+    assert.equal((await order(token, "9000000001")).status, 403);
+    assert.equal((await order(token, "9988776655")).status, 201);
+    assert.equal((await json(await owner("POST", "/catalogue-link", { rates: false, firmGstin: MAIN }))).body.link.orders, "parties");
   });
 
   it("takes orders from anyone when the owner chooses it, and still recognises a saved party", async () => {
@@ -109,17 +106,10 @@ describe("who may order through a catalogue link", () => {
     assert.equal((await json(await owner("POST", "/catalogue-link", { rates: false, firmGstin: MAIN, orders: "parties" }))).body.link.orders, "parties");
   });
 
-  it("gives a saved party with a mobile its own link, which fills in its details and takes only its mobile", async () => {
-    assert.equal((await json(await owner("POST", "/catalogue-link/personal", { firmGstin: MAIN, partyId: "nomobile" }))).body.error, "no_mobile");
-    assert.equal((await json(await owner("POST", "/catalogue-link/personal", { firmGstin: MAIN, partyId: "nobody" }))).status, 404);
-    const made = await json(await owner("POST", "/catalogue-link/personal", { firmGstin: MAIN, partyId: "known" }));
-    assert.equal(made.status, 200, JSON.stringify(made.body));
-    personalUrl = made.body.url;
-    assert.match(personalUrl, /^https:\/\/ewayeasy\.in\/c\/[A-Za-z0-9]{12}$/);
-    assert.equal(made.body.party, "Known Traders");
-    assert.equal((await json(await owner("POST", "/catalogue-link/personal", { firmGstin: MAIN, partyId: "known" }))).body.url, personalUrl, "the same link each time");
-    const own = personalUrl.slice(-12);
-    assert.notEqual(own, token);
+  it("still opens a personal link sent before, which fills in the party's details and takes only its mobile", async () => {
+    const { withDoc, withWorkspace } = await import("../src/lib/store");
+    await withDoc("catalogue_links", own, () => ({ next: { token: own, workspaceId: `sbx_${OWNER}`, createdAt: now(), partyId: "known", firmGstin: MAIN }, result: null }));
+    await withWorkspace(`sbx_${OWNER}`, (workspace) => { workspace.personalLinks = [{ token: own, firmGstin: MAIN, partyId: "known", createdAt: now() }]; });
 
     const page = await json(await visitor("GET", `/c/${own}`));
     assert.equal(page.status, 200);
@@ -133,23 +123,12 @@ describe("who may order through a catalogue link", () => {
     assert.equal(other.body.error, "not_your_link");
     assert.match(other.body.message, /This order link is for Known Traders/);
     const theirs = await json(await order(own, "09988776655"));
-    assert.equal(theirs.status, 201, "the party's own mobile orders, even though the firm's link takes none");
+    assert.equal(theirs.status, 201, "the party's own mobile orders");
     const record = (await json(await owner("POST", "/sync", { collections: {} }))).body.changes.orders.find((item: { id: string }) => item.id === theirs.body.id).data;
     assert.deepEqual([record.partyId, record.via, record.customer.mobile], ["known", "personal", "9988776655"]);
   });
 
-  it("makes the firm's link when a personal link is the first for a firm", async () => {
-    const second = "24CCCCC0002C1Z5";
-    assert.equal((await json(await owner("GET", `/catalogue-link?gstin=${second}`))).body.link, null);
-    const made = await json(await owner("POST", "/catalogue-link/personal", { firmGstin: second, partyId: "known" }));
-    assert.equal(made.status, 200);
-    assert.notEqual(made.body.url, personalUrl, "a link for each firm");
-    const firmLink = (await json(await owner("GET", `/catalogue-link?gstin=${second}`))).body.link;
-    assert.deepEqual([firmLink.rates, firmLink.orders], [true, "parties"]);
-  });
-
   it("closes a party's link when the party is deleted, and every personal link when the firm's link stops", async () => {
-    const own = personalUrl.slice(-12);
     await owner("POST", "/sync", { collections: { parties: [{ id: "known", updatedAt: now(), deleted: true }] } });
     assert.equal((await visitor("GET", `/c/${own}`)).status, 404, "a deleted party's link closes");
     await owner("POST", "/sync", { collections: { parties: [party("known", "Known Traders", "9988776655")] } });
@@ -158,7 +137,5 @@ describe("who may order through a catalogue link", () => {
     await owner("DELETE", `/catalogue-link?gstin=${MAIN}`);
     assert.equal((await visitor("GET", `/c/${token}`)).status, 404);
     assert.equal((await visitor("GET", `/c/${own}`)).status, 404, "stopping the firm's link stops its personal links");
-    const again = await json(await owner("POST", "/catalogue-link/personal", { firmGstin: MAIN, partyId: "known" }));
-    assert.notEqual(again.body.url, personalUrl, "a stopped link never opens again: a new one is made");
   });
 });

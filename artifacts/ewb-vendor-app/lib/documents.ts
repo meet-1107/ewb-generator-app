@@ -3,7 +3,7 @@ import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import * as LegacyFS from 'expo-file-system/legacy';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { formatDate, formatInr, formatQuantity, isPurchase, logoFor, stateForGstin, type Business, type EwbRecord, type Invoice, type Product } from '@/lib/domain';
+import { formatDate, formatInr, formatQuantity, isPurchase, logoFor, roundPaise, stateForGstin, type Business, type EwbRecord, type Invoice, type Product } from '@/lib/domain';
 import { renderCatalogue, type CatalogueOptions } from '@/lib/catalogue-pdf';
 import type { InvoiceBrand } from '@/lib/invoice-pdf/kit';
 import { LANDSCAPE_MARK, renderInvoice } from '@/lib/invoice-pdf/layouts';
@@ -183,7 +183,7 @@ export function orderHtml(order: CatalogueOrder, firm: OrderFirm) {
     const detail = [line.variant, line.itemCode].filter(Boolean).join(' · ');
     const changed = line.ordered !== undefined && line.ordered !== line.count ? `Customer ordered ${formatQuantity(line.ordered)} ${line.pack ?? line.unit}` : '';
     const rate = line.ratePaise ? `${esc(formatInr(line.ratePaise))}/${esc(line.unit)}${line.rateIncludesTax ? '<div class="m">incl. GST</div>' : ''}` : '—';
-    const amount = line.ratePaise ? esc(formatInr(Math.round(line.quantity * line.ratePaise))) : '—';
+    const amount = line.ratePaise ? esc(formatInr(roundPaise(line.quantity * line.ratePaise))) : '—';
     // The quantity in its unit (all of it, "2000 NOS"); ordered in packs, how many packs under it ("4 Box Pack").
     const quantity = `<b>${esc(`${formatQuantity(line.quantity)} ${line.unit}`)}</b>${line.pack ? `<div class="m">${esc(`${formatQuantity(line.count)} ${line.pack}`)}</div>` : ''}`;
     return `<tr><td class="n">${index + 1}</td><td><b>${esc(line.name)}</b>${detail ? `<div class="m">${esc(detail)}</div>` : ''}${changed ? `<div class="m">${esc(changed)}</div>` : ''}</td><td class="r q">${quantity}</td>${rates ? `<td class="r rt">${rate}</td><td class="r am">${amount}</td>` : ''}</tr>`;

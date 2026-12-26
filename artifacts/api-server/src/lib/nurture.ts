@@ -145,6 +145,8 @@ export type Signals = {
   lastInvoiceAt: number | null;
   balance: number;
   paid: boolean;
+  /** On a subscription plan (lib/account-plan.ts): no emails about credits. */
+  onPlan?: boolean;
 };
 
 export function signalsOf(workspace: Workspace, now: number): Signals {
@@ -158,6 +160,7 @@ export function signalsOf(workspace: Workspace, now: number): Signals {
     lastInvoiceAt: counts?.lastInvoiceAt ? Date.parse(counts.lastInvoiceAt) : null,
     balance: workspace.wallet?.balance ?? 0,
     paid: Object.values(workspace.purchases ?? {}).some(isRevenuePurchase),
+    onPlan: Boolean(workspace.plan),
   };
 }
 
@@ -173,7 +176,7 @@ export function nextCampaign(s: Signals, state: EmailState | null, now: number, 
   const age = now - s.createdAt;
   const sinceLast = state?.lastSentAt ? now - Date.parse(state.lastSentAt) : Infinity;
   const gap = state?.lastCampaign === "welcome" ? GAP_AFTER_WELCOME : GAP;
-  const low = lowBalance(s.balance);
+  const low = !s.onPlan && lowBalance(s.balance);
 
   const wants: [NurtureCampaignId, boolean][] = [
     // Paying customers about to run out: not held back by the gap, at most weekly.
@@ -273,7 +276,7 @@ export const ewbPriceRupees = () => Math.round((creditCosts.generate * creditPri
 /** api_login_help: which GSTIN was refused and why; the free credits line is left out when they cannot be had. */
 export type LoginHelpDetails = { gstin: string; issues: LoginIssue[]; welcomeCredits?: number };
 
-async function compose(campaign: NurtureCampaignId, user: { name: string | null; email: string }, credits: number | null, token: string, track: boolean, inline: boolean, help?: LoginHelpDetails) {
+async function compose(campaign: NurtureCampaignId, user: { name: string | null; email: string }, credits: number | null, token: string, track: boolean, inline: boolean, help?: LoginHelpDetails, pays: NurtureVars["pays"] = "credits") {
   const logo = inline ? await logoBytes() : null;
   const vars: NurtureVars = {
     firstName: firstNameFrom(user.name),
@@ -283,7 +286,9 @@ async function compose(campaign: NurtureCampaignId, user: { name: string | null;
     logoSrc: logo ? `cid:${LOGO_CID}` : LOGO_URL,
     ewbPriceRupees: ewbPriceRupees(),
     ewbCostCredits: creditCosts.generate,
-    welcomeCredits: help?.welcomeCredits ?? welcomeCredits(),
+    pays,
+    // The free trial has e-way bills of its own: no credits to promise.
+    welcomeCredits: pays === "credits" ? help?.welcomeCredits ?? welcomeCredits() : 0,
     ...(help ? { gstin: help.gstin, loginIssues: help.issues } : {}),
   };
   return { rendered: renderNurtureEmail(campaign, vars), logo };
@@ -386,7 +391,10 @@ export async function sendCampaign(workspaceId: string, campaign: NurtureCampaig
   const help = helpGstin && opts.help ? { gstin: helpGstin, issues: opts.help.issues, welcomeCredits: opts.help.welcomeCredits } : undefined;
   // Which GSTIN and what went wrong, for the admin panel (never the username or password).
   const about = help ? { gstin: help.gstin, reason: help.issues, ...(opts.help?.portal ? { portal: opts.help.portal.slice(0, 120) } : {}) } : {};
-  const { rendered, logo } = await compose(campaign, { name: opts.user.name, email }, opts.credits, token, true, true, help);
+  // An Android account without a plan yet may be a new one about to get it: nothing is said about the price.
+  const account = await peekWorkspace(workspaceId).catch(() => null);
+  const pays = account?.plan ? "plan" : account && account.signupClient !== "web" && campaign === "welcome" ? null : "credits";
+  const { rendered, logo } = await compose(campaign, { name: opts.user.name, email }, opts.credits, token, true, true, help, pays);
   const unsubscribe = `${linkBase()}/u/${token}`;
   let attempts = 1;
   try {
@@ -473,7 +481,7 @@ export async function onBalanceChange(workspaceId: string, before: number | null
  */
 const REFUSED_OUTCOMES = new Set(["refused", "refused_again_skipped", "blocked_input"]);
 
-type AccountCore = Pick<Workspace, "ewbCredentials" | "loginAttempts" | "welcomeGstin" | "deletionRequest"> & { wallet?: { ledger?: { kind?: string }[] } };
+type AccountCore = Pick<Workspace, "ewbCredentials" | "loginAttempts" | "welcomeGstin" | "deletionRequest" | "plan"> & { wallet?: { ledger?: { kind?: string }[] } };
 
 function parseCore(data: unknown): AccountCore | null {
   if (typeof data !== "string") return null;
@@ -501,7 +509,7 @@ export function newRefusal(before: AccountCore | null, after: AccountCore): Logi
 
 /** Free credits the help email may still promise: none when the account or the GSTIN already had them. */
 async function creditsStillOffered(workspaceId: string, core: AccountCore, gstin: string): Promise<number> {
-  if (core.welcomeGstin || (core.wallet?.ledger ?? []).some((entry) => entry.kind === "grant")) return 0;
+  if (core.plan || core.welcomeGstin || (core.wallet?.ledger ?? []).some((entry) => entry.kind === "grant")) return 0;
   const claim = await readDoc<{ workspaceId: string }>("welcome_grants", gstin).catch(() => null);
   return claim && claim.workspaceId !== workspaceId ? 0 : welcomeCredits();
 }

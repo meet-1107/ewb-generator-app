@@ -9,14 +9,14 @@ import { clearNotices, openNotice, refreshNotices } from '@/state/notices';
 
 /**
  * Signed in: registers this phone for push, keeps the bell's list fresh, and
- * opens the wallet or the e-way bill when a notification is tapped.
+ * opens the subscription or the e-way bill when a notification is tapped.
  */
 export default function PushManager() {
   const auth = useAuth();
   const store = {
     business: useAppSelector((s) => s.business),
     workspaceId: useAppSelector((s) => s.workspaceId),
-    refreshWallet: useAppSelector((s) => s.refreshWallet),
+    refreshPlan: useAppSelector((s) => s.refreshPlan),
   };
   const syncNow = useAppSelector((s) => s.syncNow);
   // The listener below is set up once; this keeps it calling the current sync.
@@ -64,7 +64,8 @@ export default function PushManager() {
       if (title) dialog.toast(title, 'success');
       // A new order from the catalogue link: fetched now, so Customer orders shows it without a pull.
       if (data?.route === 'order') void syncRef.current();
-      if (title.startsWith('Payment') || title.includes('credit')) void store.refreshWallet();
+      // About a payment or the plan.
+      if (data?.route === 'wallet') void store.refreshPlan();
     });
     const appState = AppState.addEventListener('change', (next) => {
       if (next === 'active') void refreshNotices();

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Chip, Field, IconButton, MoneyField, Segmented, SelectField, TextBlock } from '@/components/AppUI';
 import { useColors } from '@/hooks/useColors';
-import { CHARGE_NAMES, chargeTax, formatInr, GST_RATES, paiseToInput, parseRupees, uid, type Invoice, type InvoiceCharge } from '@/lib/domain';
+import { CHARGE_NAMES, chargeTax, formatInr, GST_RATES, paiseToInput, parseRupees, roundPaise, uid, type Invoice, type InvoiceCharge } from '@/lib/domain';
 
 const rateOptions = GST_RATES.map((rate) => ({ value: String(rate), label: `${rate}%` }));
 
@@ -41,7 +41,7 @@ export function InvoiceCharges({ invoice, subtotal, onChange }: {
     else { setAmountText(''); onChange({ cashDiscountPaise: 0 }); }
   };
   const percent = Number(invoice.cashDiscountPercent) || 0;
-  const percentPaise = percent > 0 ? Math.round((subtotal * Math.min(percent, 100)) / 100) : 0;
+  const percentPaise = percent > 0 ? roundPaise((subtotal * Math.min(percent, 100)) / 100) : 0;
 
   return (
     <View style={{ gap: 14 }}>

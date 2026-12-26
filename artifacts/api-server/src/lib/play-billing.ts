@@ -3,7 +3,8 @@ import { createRequire } from "node:module";
 import { withDoc } from "./store";
 
 /**
- * Google Play Billing: credit packs sold as consumable one-time products in the Android app.
+ * Google Play Billing: subscription plans (lib/account-plan.ts; no setting needed but the first one below), and credit
+ * packs sold as consumable one-time products in Android apps from before plans.
  * The app buys through Google Play and sends the purchase token here; the server checks it with
  * the Google Play Developer API (as the function's own service account, Application Default
  * Credentials) and credits the pack once.
@@ -45,9 +46,31 @@ export type PlayProductPurchase = {
   purchaseType?: number;
 };
 
+/** purchases.subscriptionsv2 resource (the fields used here). */
+export type PlaySubscription = {
+  /** SUBSCRIPTION_STATE_PENDING, _ACTIVE, _PAUSED, _IN_GRACE_PERIOD, _ON_HOLD, _CANCELED (open until it expires) or _EXPIRED. */
+  subscriptionState?: string;
+  startTime?: string;
+  latestOrderId?: string;
+  acknowledgementState?: string;
+  /** Present only for a licence tester's purchase. */
+  testPurchase?: object;
+  /** The account the app named when buying (its workspace id). */
+  externalAccountIdentifiers?: { obfuscatedExternalAccountId?: string };
+  lineItems?: {
+    productId?: string;
+    expiryTime?: string;
+    latestSuccessfulOrderId?: string;
+    autoRenewingPlan?: { autoRenewEnabled?: boolean };
+    offerDetails?: { basePlanId?: string };
+  }[];
+};
+
 export type PlayApi = {
   getProductPurchase(packageName: string, productId: string, token: string): Promise<PlayProductPurchase>;
   consume(packageName: string, productId: string, token: string): Promise<void>;
+  getSubscription(packageName: string, token: string): Promise<PlaySubscription>;
+  acknowledgeSubscription(packageName: string, productId: string, token: string): Promise<void>;
 };
 
 const SCOPE = "https://www.googleapis.com/auth/androidpublisher";
@@ -84,6 +107,12 @@ const googlePlayApi: PlayApi = {
   },
   async consume(packageName, productId, token) {
     await call("POST", `${BASE}/${encodeURIComponent(packageName)}/purchases/products/${encodeURIComponent(productId)}/tokens/${encodeURIComponent(token)}:consume`);
+  },
+  async getSubscription(packageName, token) {
+    return (await call("GET", `${BASE}/${encodeURIComponent(packageName)}/purchases/subscriptionsv2/tokens/${encodeURIComponent(token)}`)) as PlaySubscription;
+  },
+  async acknowledgeSubscription(packageName, productId, token) {
+    await call("POST", `${BASE}/${encodeURIComponent(packageName)}/purchases/subscriptions/${encodeURIComponent(productId)}/tokens/${encodeURIComponent(token)}:acknowledge`);
   },
 };
 

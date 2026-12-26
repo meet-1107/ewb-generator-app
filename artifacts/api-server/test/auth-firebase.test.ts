@@ -76,10 +76,11 @@ describe("API authentication (Firebase mode)", () => {
   });
 
   it("does not let a signed-in user switch to a paid plan without paying", async () => {
-    const result = await call("POST", "/subscription/change", token({ sub: "userCCC" }), { planId: "business" });
-    assert.equal(result.status, 501);
-    const subscription = await call("GET", "/subscription", token({ sub: "userCCC" }));
-    assert.notEqual(subscription.body["subscription"].planId, "business");
+    // The free plan change is for test servers only, and Google Play payments are off here.
+    assert.equal((await call("POST", "/plan/test", token({ sub: "userCCC" }), { planId: "enterprise", period: "year" })).status, 404);
+    assert.equal((await call("POST", "/plan/play", token({ sub: "userCCC" }), { purchaseToken: "made-up-token" })).status, 503);
+    const plan = await call("GET", "/plan", token({ sub: "userCCC" }));
+    assert.deepEqual([plan.body["plan"].id, plan.body["sales"]], ["trial", "off"]);
   });
 
   it("has no token route for wallet top-ups (credits are adjusted in the admin panel)", async () => {

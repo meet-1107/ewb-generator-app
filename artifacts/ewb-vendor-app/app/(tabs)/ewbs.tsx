@@ -10,7 +10,7 @@ import { effectiveEnd, effectiveEndIso } from '@/lib/ewb-status';
 import { Button, Card, Chip, ChipRow, EmptyState, Field, Heading, LoadMore, Notice, Page, SearchBar, SectionTitle, SelectSheet, Sheet, Skeleton, StatusPill, TextBlock } from '@/components/AppUI';
 import { ActionCard, ActionGrid } from '@/components/ActionCard';
 import { AccountButton } from '@/components/Brand';
-import { useCredits } from '@/hooks/useCredits';
+import { usePlan } from '@/hooks/usePlan';
 import { useDialog } from '@/components/Dialog';
 import { ApiLoginWorkflow } from '@/components/ApiLoginIntro';
 import { api, type EwbCredential } from '@/lib/api';
@@ -63,7 +63,7 @@ export default function EwbRegisterScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const list = useLoadMore(PAGE);
   const [picker, setPicker] = useState<'part_b' | 'cancel' | null>(null);
-  const credits = useCredits();
+  const usage = usePlan().usageText('ewb');
   const partBBills = useMemo(() => ewbs.filter((ewb) => !ewb.consolidatedInto && ['active', 'part_b_pending'].includes(liveEwbStatus(ewb))), [ewbs]);
   const cancellable = useMemo(() => ewbs.filter((ewb) => liveEwbStatus(ewb) !== 'cancelled' && Date.now() - Date.parse(ewb.generatedAt) <= 24 * 3_600_000), [ewbs]);
 
@@ -135,10 +135,10 @@ export default function EwbRegisterScreen() {
       ) : null}
       <ApiLoginWorkflow visible={showGuide} onClose={() => setShowGuide(false)} onEnter={() => { setShowGuide(false); addEwbLogin(); }} />
       <ActionGrid>
-        <ActionCard icon="plus-circle" title="New e-way bill" detail={`From an invoice · ${credits.costs.generate} credits`} onPress={() => router.push({ pathname: '/(tabs)/invoices', params: { for: 'ewb' } })} testID="quick-new" />
-        <ActionCard icon="truck" title="Part-B" detail={partBBills.length ? `Update vehicle · ${credits.costs.part_b} credits` : "No active bill right now"} disabled={!partBBills.length} onPress={() => setPicker('part_b')} testID="quick-partb" />
-        <ActionCard icon="layers" title="Consolidate" detail={partBBills.length ? `Several bills, one vehicle · ${credits.costs.consolidate} credits` : `Add bills by number · ${credits.costs.consolidate} credits`} onPress={() => router.push('/ewb/consolidate')} testID="open-consolidate" />
-        <ActionCard icon="x-octagon" title="Cancel" danger detail={cancellable.length ? `Within 24 h · ${credits.costs.cancel} credits` : "No bill made in the last 24 h"} disabled={!cancellable.length} onPress={() => setPicker('cancel')} testID="quick-cancel" />
+        <ActionCard icon="plus-circle" title="New e-way bill" detail={usage ?? 'From an invoice'} onPress={() => router.push({ pathname: '/(tabs)/invoices', params: { for: 'ewb' } })} testID="quick-new" />
+        <ActionCard icon="truck" title="Part-B" detail={partBBills.length ? 'Update vehicle' : "No active bill right now"} disabled={!partBBills.length} onPress={() => setPicker('part_b')} testID="quick-partb" />
+        <ActionCard icon="layers" title="Consolidate" detail={partBBills.length ? 'Several bills, one vehicle' : 'Add bills by number'} onPress={() => router.push('/ewb/consolidate')} testID="open-consolidate" />
+        <ActionCard icon="x-octagon" title="Cancel" danger detail={cancellable.length ? 'Within 24 hours' : "No bill made in the last 24 h"} disabled={!cancellable.length} onPress={() => setPicker('cancel')} testID="quick-cancel" />
       </ActionGrid>
       <SelectSheet
         visible={picker !== null}

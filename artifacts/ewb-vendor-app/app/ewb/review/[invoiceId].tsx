@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, Card, Checkbox, Divider, KeyValue, Notice, ProgressSteps, ScreenHeader, StatusPill, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { useColors } from '@/hooks/useColors';
-import { useCredits } from '@/hooks/useCredits';
+import { usePlan } from '@/hooks/usePlan';
 import { api, ApiError, type ProviderIssue } from '@/lib/api';
 import { formatDate, formatInr, invoiceTotals, toEwbInput, uid, type EwbRecord } from '@/lib/domain';
 import { ewbHtml, printHtml } from '@/lib/documents';
@@ -26,7 +26,7 @@ export default function EwbReviewScreen() {
   const insets = useSafeAreaInsets();
   const store = useAppStore();
   const dialog = useDialog();
-  const credits = useCredits();
+  const plan = usePlan();
   const invoice = store.invoices.find((item) => item.id === invoiceId);
   const [phase, setPhase] = useState<Phase>('checking');
   const [issues, setIssues] = useState<ProviderIssue[]>([]);
@@ -116,7 +116,7 @@ export default function EwbReviewScreen() {
     if (phase === 'uncertain' && !confirmedRetry) {
       const ok = await dialog.confirm({ title: 'Try submitting again?', message: 'We will reuse the same request ID, so the provider returns the existing bill instead of creating a duplicate if the first attempt went through.', confirmLabel: 'Submit again', icon: 'refresh-cw' });
       if (!ok) { inFlight.current = false; return; }
-    } else if (!(await credits.confirmSpend('generate', 'Generating this e-way bill'))) {
+    } else if (!(await plan.allow('ewb'))) {
       inFlight.current = false;
       return;
     }
@@ -131,9 +131,8 @@ export default function EwbReviewScreen() {
       store.upsertEwb(result.ewb);
       setGenerated(result.ewb);
       setPhase('generated');
-      dialog.toast(`E-way bill ${result.ewb.ewbNumber} generated${result.replay ? '' : ` · ${credits.costs.generate} credits used`}`, 'success');
-      store.setWalletBalance(result.balance);
-      void store.refreshWallet();
+      dialog.toast(`E-way bill ${result.ewb.ewbNumber} generated`, 'success');
+      void store.refreshPlan();
     } catch (error) {
       const apiError = error instanceof ApiError ? error : null;
       if (!apiError || apiError.status === 0 || apiError.status >= 500) {
@@ -155,9 +154,10 @@ export default function EwbReviewScreen() {
         setPhase('review');
         setLoginMissing(true);
         setGuideOpen(true);
-      } else if (apiError.code === 'insufficient_credits') {
+      } else if (apiError.status === 402) {
+        // Not in the subscription plan, or its bills are used up.
         setPhase('review');
-        await credits.handleError(apiError);
+        await plan.handleError(apiError);
       } else if (apiError.code === 'pending') {
         setPhase('uncertain');
         setProblem({ title: 'Already submitting', body: apiError.message });
@@ -275,7 +275,7 @@ export default function EwbReviewScreen() {
         ) : (
           <>
             <Button
-              title={!provider ? 'EWB provider setup required' : loginMissing ? 'Set up e-way bill portal login' : phase === 'submitting' ? 'Submitting…' : phase === 'checking' ? 'Checking…' : `Generate e-way bill · ${credits.costs.generate} credits`}
+              title={!provider ? 'EWB provider setup required' : loginMissing ? 'Set up e-way bill portal login' : phase === 'submitting' ? 'Submitting…' : phase === 'checking' ? 'Checking…' : 'Generate e-way bill'}
               icon={!provider ? 'lock' : loginMissing ? 'key' : 'send'}
               onPress={() => void submit()}
               loading={busy}

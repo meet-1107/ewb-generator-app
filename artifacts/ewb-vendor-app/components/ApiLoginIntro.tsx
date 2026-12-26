@@ -128,7 +128,7 @@ export function ApiLoginHero({ onShowHow, onEnter, done }: { onShowHow: () => vo
         </View>
       </Rise>
       <Rise delay={600}>
-        <TextBlock size={12} color="#cfe3da" style={{ textAlign: 'center' }}>Free credits after setup · password stored encrypted</TextBlock>
+        <TextBlock size={12} color="#cfe3da" style={{ textAlign: 'center' }}>Your password is stored encrypted</TextBlock>
       </Rise>
     </LinearGradient>
   );

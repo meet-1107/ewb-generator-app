@@ -1,11 +1,9 @@
-import { randomUUID } from "node:crypto";
 import { Router, type IRouter } from "express";
 import { z } from "zod";
 import { appendLog, audit, currentPeriod, withWorkspace, type SyncRecord, type Workspace } from "../lib/store";
 import { adjustAccount, bump } from "../lib/metrics";
 import { rateLimit } from "../lib/rate-limit";
 import { appVersionSetting, PLAY_STORE_URL } from "../lib/app-version";
-import { billingMode, planById, plans, plansAreSamples } from "../lib/plans";
 import { ewbProvider } from "../providers/ewb-provider";
 import { gstProvider } from "../providers/gst-provider";
 import { authMode } from "../lib/auth";
@@ -42,7 +40,8 @@ router.get("/config", async (_req, res) => {
     authMode,
     ewbProvider: ewbProvider ? { id: ewbProvider.id, label: ewbProvider.label, sandbox: ewbProvider.sandbox } : null,
     gstProvider: gstProvider ? { id: gstProvider.id, label: gstProvider.label, sandbox: gstProvider.sandbox } : null,
-    billingMode,
+    // Read by apps from before plans; the plans themselves are in GET /plan.
+    billingMode: "off",
     pdfParser: "heuristic-1",
     gstinVerification: gstinApiConfigured,
     emailOtp: authMode === "firebase" && (process.env["OTP_PEPPER"] ?? "").length >= 16 && mailer.configured,
@@ -58,6 +57,7 @@ router.get("/config", async (_req, res) => {
   });
 });
 
+/** Asked by apps from before plans when they start (they show none of it). Apps with plans use GET /plan (routes/plan.ts). */
 router.get("/subscription", async (req, res) => {
   const subscription = await withWorkspace(req.workspaceId, (workspace) => {
     const period = currentPeriod();
@@ -65,33 +65,10 @@ router.get("/subscription", async (req, res) => {
       workspace.subscription.usagePeriod = period;
       workspace.subscription.usageCount = 0;
     }
-    if (workspace.subscription.entitlementState === "trial" && Date.parse(workspace.subscription.renewalAt) < Date.now()) {
-      workspace.subscription.entitlementState = "active";
-      workspace.subscription.planId = "free";
-    }
     return workspace.subscription;
   });
-  res.json({ subscription, plan: planById(subscription.planId), plans, plansAreSamples, billingMode });
-});
-
-router.post("/subscription/change", async (req, res) => {
-  const planId = z.string().safeParse(req.body?.planId);
-  if (!planId.success || !plans.some((plan) => plan.id === planId.data)) return res.status(400).json({ error: "bad_request", message: "Choose a plan." });
-  if (billingMode !== "sandbox") {
-    return res.status(501).json({ error: "billing_off", message: "Plans cannot be bought yet. E-way bills are paid with wallet credits." });
-  }
-  const subscription = await withWorkspace(req.workspaceId, (workspace) => {
-    const plan = planById(planId.data);
-    const now = new Date();
-    workspace.subscription.planId = plan.id;
-    workspace.subscription.entitlementState = "active";
-    workspace.subscription.renewalAt = new Date(now.getTime() + 30 * 86_400_000).toISOString();
-    workspace.subscription.updatedAt = now.toISOString();
-    workspace.subscription.billingHistory.unshift({ at: now.toISOString(), planId: plan.id, amountPaise: 0, reference: `SANDBOX-${randomUUID().slice(0, 8).toUpperCase()}` });
-    audit(workspace, req.actor, "subscription.change", plan.id, "sandbox");
-    return workspace.subscription;
-  });
-  return res.json({ subscription, plan: planById(subscription.planId) });
+  const plan = { id: "free", name: "Credits", pricePaise: 0, cadence: "month", ewbLimit: null, gstins: 3, users: 1, features: [] };
+  res.json({ subscription, plan, plans: [plan], plansAreSamples: false, billingMode: "off" });
 });
 
 /**

@@ -8,6 +8,7 @@ import { useColors } from '@/hooks/useColors';
 import { usePdfActions } from '@/hooks/usePdfActions';
 import { api, ApiError, type BillingInvoice, type CreditPurchase } from '@/lib/api';
 import { formatDate } from '@/lib/domain';
+import { periodName } from '@/lib/plan';
 import { useAppStore } from '@/state/app-store';
 
 const GOLD = '#f2b230';
@@ -25,7 +26,10 @@ const PAYMENT_STATUS: Record<CreditPurchase['status'], { label: string; tone: To
   cancelled: { label: 'Cancelled', tone: 'red' },
 };
 
-/** Invoices for credit purchases (date-wise, searchable) and the full payment history. */
+/** What was paid for: a plan, or credits (sold before plans). */
+const boughtText = (item: BillingInvoice | CreditPurchase) => (item.plan ? `${item.plan.name} · ${periodName(item.plan.period)}` : `${item.credits.toLocaleString('en-IN')} credits`);
+
+/** Invoices for the subscription (date-wise, searchable) and the full payment history. */
 export default function BillingScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -61,7 +65,7 @@ export default function BillingScreen() {
   const query = search.trim().toLowerCase();
   const shown = invoices.filter((invoice) =>
     (!month || monthOf(invoice.paidAt) === month) &&
-    (!query || [invoice.number, invoice.paymentId ?? '', String(invoice.credits), (invoice.amountPaise / 100).toFixed(2), day(invoice.paidAt)].some((value) => value.toLowerCase().includes(query))));
+    (!query || [invoice.number, invoice.paymentId ?? '', boughtText(invoice), (invoice.amountPaise / 100).toFixed(2), day(invoice.paidAt)].some((value) => value.toLowerCase().includes(query))));
   const groups = shown.reduce<{ month: string; items: BillingInvoice[] }[]>((list, invoice) => {
     const key = monthOf(invoice.paidAt);
     const last = list[list.length - 1];
@@ -70,7 +74,6 @@ export default function BillingScreen() {
     return list;
   }, []);
   const totalPaise = invoices.reduce((sum, invoice) => sum + invoice.amountPaise, 0);
-  const totalCredits = invoices.reduce((sum, invoice) => sum + invoice.credits, 0);
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
@@ -94,7 +97,7 @@ export default function BillingScreen() {
               <TextBlock size={22} weight="bold" color={GOLD}>{data ? invoices.length : '—'}</TextBlock>
             </View>
           </View>
-          <TextBlock size={11} color="#d6e7de">{data ? `${totalCredits.toLocaleString('en-IN')} credits bought` : 'Loading…'}</TextBlock>
+          {data ? null : <TextBlock size={11} color="#d6e7de">Loading…</TextBlock>}
         </View>
 
         {error ? <Notice tone="warning" title="Check this" body={error} action="Try again" onAction={() => void load()} /> : null}
@@ -119,7 +122,7 @@ export default function BillingScreen() {
                   <ListRow
                     icon="file-text"
                     title={invoice.number}
-                    detail={`${day(invoice.paidAt)} · ${invoice.credits.toLocaleString('en-IN')} credits`}
+                    detail={`${day(invoice.paidAt)} · ${boughtText(invoice)}`}
                     onPress={() => setOpen(invoice)}
                     right={<TextBlock weight="bold" color={colors.primary}>{inr(invoice.amountPaise)}</TextBlock>}
                     testID={`billing-invoice-${invoice.number}`}
@@ -129,7 +132,7 @@ export default function BillingScreen() {
             </Card>
           </View>
         )) : data ? (
-          <Card><EmptyState icon="file-text" title={query || month ? 'No matching invoice' : 'No invoices yet'} body={query || month ? 'Try another invoice number, amount or month.' : 'When you buy credits, the invoice appears here and is emailed to you.'} /></Card>
+          <Card><EmptyState icon="file-text" title={query || month ? 'No matching invoice' : 'No invoices yet'} body={query || month ? 'Try another invoice number, amount or month.' : 'When you take a plan, the invoice appears here and is emailed to you.'} /></Card>
         ) : null}
 
         {data?.payments.length ? (
@@ -143,7 +146,7 @@ export default function BillingScreen() {
                     {index ? <Divider inset={64} /> : null}
                     <ListRow
                       icon={payment.status === 'paid' ? 'check-circle' : payment.status === 'created' ? 'clock' : 'x-circle'}
-                      title={`${inr(payment.amountPaise)} · ${payment.credits.toLocaleString('en-IN')} credits`}
+                      title={`${inr(payment.amountPaise)} · ${boughtText(payment)}`}
                       detail={[formatDate(payment.paidAt ?? payment.createdAt, true), payment.invoiceNumber, payment.paymentId].filter(Boolean).join(' · ')}
                       right={<StatusPill label={status.label} tone={status.tone} />}
                       onPress={payment.invoiceNumber ? () => setOpen(invoices.find((invoice) => invoice.purchaseId === payment.id) ?? null) : undefined}
@@ -223,7 +226,7 @@ function InvoiceSheet({ invoice, onClose }: { invoice: BillingInvoice | null; on
           <View style={[styles.total, { backgroundColor: colors.accent }]}>
             <TextBlock size={12} color={colors.accentForeground}>Total paid</TextBlock>
             <TextBlock size={26} weight="bold" color={colors.accentForeground}>{inr(invoice.amountPaise)}</TextBlock>
-            <TextBlock size={12} color={colors.accentForeground}>{invoice.credits.toLocaleString('en-IN')} credits × {inr(invoice.ratePaise)}</TextBlock>
+            <TextBlock size={12} color={colors.accentForeground}>{invoice.plan ? boughtText(invoice) : `${boughtText(invoice)} × ${inr(invoice.ratePaise)}`}</TextBlock>
           </View>
           <Card style={{ gap: 8 }}>
             <TextBlock size={11} weight="bold" color={colors.mutedForeground}>BILLED TO</TextBlock>

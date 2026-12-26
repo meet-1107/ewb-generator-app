@@ -17,7 +17,7 @@ import { pushClient } from '@/lib/push';
 const TOPICS: { value: SupportTopic; label: string; icon: React.ComponentProps<typeof Feather>['name']; ask: string }[] = [
   { value: 'ewb_login', label: 'E-way bill login', icon: 'key', ask: 'I need help with my e-way bill portal username and password.' },
   { value: 'payment', label: 'Payment', icon: 'credit-card', ask: 'I have a question about a payment.' },
-  { value: 'credits', label: 'Credits', icon: 'database', ask: 'I have a question about my credits.' },
+  { value: 'credits', label: 'Subscription plan', icon: 'star', ask: 'I have a question about my subscription plan.' },
   { value: 'ewb_generate', label: 'Generating e-way bill', icon: 'truck', ask: 'I am facing an issue while generating an e-way bill.' },
   { value: 'other', label: 'Something else', icon: 'help-circle', ask: '' },
 ];

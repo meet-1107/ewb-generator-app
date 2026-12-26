@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { welcomeCredits } from "./welcome";
+import { GST_LOOKUPS_PER_DAY } from "./gst-day";
 import { bump } from "./metrics";
+import { boughtCredits, returnPlanUnit, takePlanUnit, type PlanProblem } from "./account-plan";
 import type { Wallet, WalletAction, WalletEntry, Workspace } from "./store";
 
 /**
@@ -15,7 +17,7 @@ import type { Wallet, WalletAction, WalletEntry, Workspace } from "./store";
 const defaults: Record<WalletAction, number> = { generate: 5, part_b: 5, consolidate: 5, cancel: 5, extend: 5, gst_verify: 1, einvoice: 5, einvoice_cancel: 5 };
 
 /**
- * New GSTIN lookups on the GST network an account gets free: no limit, so none ever costs credits. Setting
+ * New GSTIN lookups on the GST network an account gets free: no limit in all (only a day's, lib/gst-day.ts), so none ever costs credits. Setting
  * GSTIN_FREE_LOOKUPS brings a limit back; each lookup past it then costs gst_verify credits.
  */
 const freeLookups = process.env["GSTIN_FREE_LOOKUPS"]?.trim() ? Number(process.env["GSTIN_FREE_LOOKUPS"]) : Infinity;
@@ -74,11 +76,25 @@ function trim(wallet: Wallet) {
   for (const entry of dropped) tally(totals, entry);
 }
 
-export type Hold = { ok: true; entryId: string | null; cost: number } | { ok: false; cost: number; balance: number };
+/** `plan`: the account is on a plan, which does not allow the action (and no bought credits are left to pay for it). */
+export type Hold = { ok: true; entryId: string | null; cost: number } | { ok: false; cost: number; balance: number; plan?: PlanProblem };
 
-/** Reserves the action's cost. Free actions return a hold with no ledger entry. */
+/**
+ * Reserves the action: from the account's plan when it has one, else its cost in credits. Free actions return a
+ * hold with no ledger entry. What is taken from the plan has an entry of 0 credits, so an action already
+ * running is found, and a failed one given back, the same way for both. Credits the user bought before plans came
+ * pay once the plan has no room.
+ */
 export function holdCredits(workspace: Workspace, action: WalletAction, targetId?: string): Hold {
   const cost = creditCosts[action];
+  const taken = takePlanUnit(workspace, action);
+  if (taken?.ok) {
+    const entry: WalletEntry = { id: randomUUID(), at: new Date().toISOString(), kind: action, credits: 0, status: "held", targetId, plan: taken.period ?? "included" };
+    workspace.wallet.ledger.push(entry);
+    trim(workspace.wallet);
+    return { ok: true, entryId: entry.id, cost: 0 };
+  }
+  if (taken && (!cost || boughtCredits(workspace) < cost)) return { ok: false, cost, balance: workspace.wallet.balance, plan: taken.problem };
   if (!cost) return { ok: true, entryId: null, cost: 0 };
   if (workspace.wallet.balance < cost) return { ok: false, cost, balance: workspace.wallet.balance };
   const entry: WalletEntry = { id: randomUUID(), at: new Date().toISOString(), kind: action, credits: -cost, status: "held", targetId };
@@ -92,7 +108,7 @@ export function settleCredits(workspace: Workspace, entryId: string | null, deta
   const entry = entryId ? workspace.wallet.ledger.find((item) => item.id === entryId) : undefined;
   if (!entry || entry.status !== "held") return;
   entry.status = "charged";
-  bump(workspace, "creditsConsumed", -entry.credits);
+  if (entry.credits) bump(workspace, "creditsConsumed", -entry.credits);
   Object.assign(entry, details);
 }
 
@@ -100,8 +116,9 @@ export function refundCredits(workspace: Workspace, entryId: string | null, note
   const entry = entryId ? workspace.wallet.ledger.find((item) => item.id === entryId) : undefined;
   if (!entry || entry.status !== "held") return;
   entry.status = "refunded";
-  bump(workspace, "creditsReturned", -entry.credits);
   entry.note = note;
+  if (entry.plan) return returnPlanUnit(workspace, entry.kind as WalletAction, entry.plan);
+  bump(workspace, "creditsReturned", -entry.credits);
   workspace.wallet.balance += -entry.credits;
 }
 
@@ -181,6 +198,8 @@ export function walletSummary(workspace: Workspace) {
     balance: workspace.wallet.balance,
     costs: creditCosts,
     counts: { generate: count("generate"), part_b: count("part_b"), consolidate: count("consolidate"), cancel: count("cancel"), extend: count("extend"), gst_verify: count("gst_verify") },
+    // New parties, and as many new transporters, whose GST details can be fetched in a day.
+    gstPerDay: GST_LOOKUPS_PER_DAY,
     // Only while a limit is set: the app shows how many free lookups are left.
     ...(gstLookupsLimited ? { gstLookups: { free: FREE_GST_LOOKUPS, used: Object.keys(workspace.gstLookups ?? {}).length } } : {}),
     creditsUsed: charged.reduce((sum, entry) => sum - entry.credits, trimmed?.creditsUsed ?? 0),
@@ -190,6 +209,7 @@ export function walletSummary(workspace: Workspace) {
     historyMonths: historyMonths(visible(workspace), trimmed),
     // Free trial credits still to come: given when the first GSTIN's portal login is saved.
     // None once a login is saved, even if it brought no credits (GSTIN already used, or not checked).
-    welcomeCredits: workspace.welcomeGstin || Object.keys(workspace.ewbCredentials ?? {}).length || workspace.wallet.ledger.some((entry) => entry.kind === "grant") ? 0 : welcomeCredits(),
+    // An account on a plan gets none: its trial has free e-way bills instead.
+    welcomeCredits: workspace.plan || workspace.welcomeGstin || Object.keys(workspace.ewbCredentials ?? {}).length || workspace.wallet.ledger.some((entry) => entry.kind === "grant") ? 0 : welcomeCredits(),
   };
 }

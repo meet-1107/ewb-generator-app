@@ -14,6 +14,7 @@ import adminPanelRouter from "./admin";
 import emailLinksRouter from "./email-links";
 import { catalogueRouter, publicCatalogueRouter } from "./catalogue";
 import { adminRouter, walletRouter } from "./wallet";
+import { planRouter } from "./plan";
 import { requireWorkspace } from "../lib/auth";
 
 const router: IRouter = Router();
@@ -36,6 +37,7 @@ router.use(accountRouter);
 router.use(gstinRouter);
 router.use(distanceRouter);
 router.use(walletRouter);
+router.use(planRouter);
 router.use(notificationsRouter);
 router.use(supportRouter);
 router.use(catalogueRouter);

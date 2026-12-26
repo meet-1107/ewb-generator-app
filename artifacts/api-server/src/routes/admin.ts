@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Router, type IRouter, type Request, type Response } from "express";
 import { z } from "zod";
 import { adminAudit, ADMIN_ROLES, allow, bootstrapEmails, can, forgetRole, maskEmail, maskGstin, PERMISSIONS, recentSignIn, requireAdmin, ROLE_LABELS, type AdminIdentity } from "../lib/admin-auth";
@@ -12,7 +13,9 @@ import { authMode } from "../lib/auth";
 import { distanceConfigured } from "../lib/distance";
 import { gstinApiConfigured, gstinApiTestMode } from "../lib/gstinapi";
 import { creditPacks, creditPricePaise, fetchPaymentLink, razorpayConfigured } from "../lib/payments";
-import { billingMode } from "../lib/plans";
+import { givePlan, planState, planView } from "../lib/account-plan";
+import { playBillingEnabled } from "../lib/play-billing";
+import { PERIOD_NAMES, planById } from "../lib/plans";
 import { rateLimit } from "../lib/rate-limit";
 import { peekWorkspace, queryLogs, readDoc, withWorkspace } from "../lib/store";
 import { verdictFor, type LoginAttempt } from "../lib/login-checks";
@@ -382,7 +385,7 @@ router.get("/users/:uid", allow("users"), async (req, res) => {
   return res.json({
     user: userView(admin, user),
     business: can(admin, "pii") ? workspace?.sync["business"]?.["profile"]?.data ?? null : null,
-    subscription: workspace?.subscription ?? null,
+    plan: workspace?.plan ? planView(workspace) : null,
     // When the account first and last used each app (analytics only; null before it was recorded).
     clientsSeen: workspace?.clients ?? null,
     deletionRequest: workspace?.deletionRequest ? { at: workspace.deletionRequest.at, reason: workspace.deletionRequest.reason ?? null, email: can(admin, "pii") ? workspace.deletionRequest.email ?? null : null } : null,
@@ -462,6 +465,39 @@ router.post("/users/:uid/credits", allow("credits.adjust"), recentSignIn(), sens
     invalidateSnapshot();
   }
   return res.json({ entry: result.entry, balance: result.balance, replay: result.replay });
+});
+
+/** Puts an account on a plan without a payment (paid another way, a partner, the owner's own account). `until` ends it early or late. */
+router.post("/users/:uid/plan", allow("credits.adjust"), recentSignIn(), sensitive, async (req, res) => {
+  const parsed = z.object({
+    planId: z.enum(["basic", "basic_plus", "standard", "pro", "enterprise"]),
+    period: z.enum(["month", "half", "year"]),
+    until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    reason: z.string().trim().min(5).max(200),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "bad_request", message: "Choose a plan and its period, and give a reason (at least 5 characters)." });
+  const { planId, period, until, reason } = parsed.data;
+  // The whole of the last day, in India.
+  const endsAt = until ? new Date(`${until}T23:59:59+05:30`) : null;
+  if (endsAt && (Number.isNaN(endsAt.getTime()) || endsAt.getTime() < Date.now())) return res.status(400).json({ error: "bad_request", message: "The last day must be today or later." });
+  const uid = param(req, "uid");
+  const exists = (await directory().get(uid)) || (await peekWorkspace(uid));
+  if (!exists) return res.status(404).json({ error: "not_found", message: "No such user." });
+  const admin = req.admin!;
+  const result = await withWorkspace(uid, (workspace) => {
+    // Google goes on charging a renewing subscription, and its next check would put that plan back.
+    if (workspace.plan?.play?.renews && planState(workspace.plan) !== "ended") return null;
+    const before = workspace.plan ? { planId: workspace.plan.id, endsAt: workspace.plan.endsAt } : null;
+    const record = givePlan(workspace, planId, period, "admin", `ADMIN-${randomUUID().slice(0, 8).toUpperCase()}`, endsAt?.toISOString());
+    workspace.audit.push({ at: new Date().toISOString(), actor: `admin:${admin.uid}`, action: "plan.give", targetId: planId, outcome: record.endsAt });
+    addNotice(workspace, { kind: "payment", route: "wallet", title: `${planById(planId)!.name} plan is on`, body: `Given by E-Way Easy support (${PERIOD_NAMES[period]}).` });
+    return { before, view: planView(workspace) };
+  });
+  if (!result) return res.status(409).json({ error: "play_subscription", message: "This account pays for a plan in Google Play, which renews by itself. It has to be cancelled in Google Play first." });
+  await pushNotices(uid);
+  await adminAudit(req, { action: "admin.plan.give", target: uid, outcome: "ok", reason, before: result.before ?? {}, after: { planId, period, endsAt: result.view.endsAt } });
+  invalidateSnapshot();
+  return res.json({ plan: { ...result.view, history: undefined } });
 });
 
 router.post("/users/:uid/suspension", allow("users.suspend"), recentSignIn(), sensitive, async (req, res) => {
@@ -799,7 +835,7 @@ router.get("/subscriptions", allow("payments"), async (req, res) => {
   const snap = await snapshot();
   const counts: Record<string, number> = {};
   for (const user of snap.users.filter((item) => item.hasWorkspace)) counts[`${user.planId}:${user.planState}`] = (counts[`${user.planId}:${user.planState}`] ?? 0) + 1;
-  res.json({ billingMode, sold: billingMode !== "sandbox" && billingMode !== "off", counts });
+  res.json({ sold: playBillingEnabled, counts });
 });
 
 /* ---------- Reconciliation, audit, health ---------- */
@@ -833,7 +869,7 @@ router.get("/health", allow("health"), async (_req, res) => {
     gstinapi: { configured: gstinApiConfigured, testMode: gstinApiTestMode },
     razorpay: { configured: razorpayConfigured, webhookSecret: Boolean(process.env["RAZORPAY_WEBHOOK_SECRET"]) },
     distanceLookup: distanceConfigured,
-    billingMode,
+    playBilling: playBillingEnabled,
     creditCosts,
     pricing: { creditPricePaise, packs: creditPacks },
     lastApiCall: lastCall ?? null,

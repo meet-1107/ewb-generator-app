@@ -166,6 +166,25 @@ export type Subscription = {
   billingHistory: { at: string; planId: string; amountPaise: number; reference: string }[];
 };
 
+/** The plan an account is on, since an app with plans first opened it (lib/account-plan.ts, lib/plans.ts). */
+export type AccountPlan = {
+  /** "trial", or a plan's id. */
+  id: string;
+  startedAt: string;
+  /** End of the trial, or of what is paid for. */
+  endsAt: string;
+  period?: import("./plans").PlanPeriod;
+  source?: "play" | "sandbox" | "admin";
+  /** The account's one free trial, kept after it: `had` is what was already saved then, which does not count against its limits. */
+  trial: { startedAt: string; endsAt: string; had: { parties: number; products: number } };
+  /** Used in `period`: "trial", or a calendar month (YYYY-MM, India). */
+  usage: { period: string; ewb: number; einvoice: number; orders: number };
+  /** The Google Play subscription, as Google described it at `checkedAt`. */
+  play?: { token: string; tokenHash: string; productId: string; orderId: string | null; renews: boolean; state: string; acknowledged: boolean; checkedAt: string; test?: boolean };
+  /** Payments, newest first. */
+  history: { at: string; planId: string; period: import("./plans").PlanPeriod; amountPaise: number; reference: string; test?: boolean }[];
+};
+
 /** Consolidated e-way bill (one vehicle carrying several bills). */
 export type CewbRecord = {
   id: string;
@@ -203,6 +222,8 @@ export type WalletEntry = {
   note?: string;
   /** Administrator who made an "adjust" entry. */
   actor?: string;
+  /** Taken from the account's plan, not from credits (`credits` is 0): the usage period it was counted in, or "included". */
+  plan?: string;
 };
 export type Wallet = {
   balance: number;
@@ -222,8 +243,10 @@ export type CreditPurchase = {
   provider: "razorpay" | "sandbox" | "upi" | "play";
   credits: number;
   amountPaise: number;
-  /** "list": amountPaise is credits × credit price, not the amount charged (Google Play does not tell the server the price paid). */
+  /** "list": amountPaise is our own price (credits × credit price, or the plan's), not the amount charged (Google Play does not tell the server the price paid). */
   amountSource?: "list";
+  /** Paid for a subscription plan (then `credits` is 0). */
+  plan?: { id: string; name: string; period: import("./plans").PlanPeriod };
   status: "created" | "paid" | "expired" | "cancelled";
   /** UPI transaction reference the user sent (provider upi). */
   utr?: string;
@@ -280,8 +303,14 @@ export type Workspace = {
   purchases: Record<string, CreditPurchase>;
   /** GSTIN whose free trial credits this account received (lib/welcome.ts). */
   welcomeGstin?: string;
+  /** A GSTIN of this account that had its free trial in another account: no free e-way bills or e-invoices for it again. */
+  trialGstinUsed?: string;
+  /** The subscription plan; missing until an app with plans opens the account (credits pay until then). */
+  plan?: AccountPlan;
   /** GSTINs this account was first to look up on the GST network, and when (routes/gstin.ts): the free ones and the paid ones. */
   gstLookups?: Record<string, string>;
+  /** New GSTINs fetched today, parties and transporters apart (lib/gst-day.ts); a new day starts at 0. */
+  gstLookupDay?: { day: string; party: number; transporter: number };
   audit: { at: string; actor: string; action: string; targetId: string; outcome: string }[];
   sync: Record<string, Record<string, SyncRecord>>;
   /** The newest notifications, oldest first (lib/notify.ts). */
@@ -311,7 +340,7 @@ export type Workspace = {
    * that firm's catalogue and can order from it.
    */
   catalogueLinks?: CatalogueLink[];
-  /** Each customer's own order link (a saved party's), one for each firm: see PersonalLink. */
+  /** Customers' own order links made before these were removed from the app: see PersonalLink. */
   personalLinks?: PersonalLink[];
   /** The one link of accounts from before links per firm: still opens, and moves into `catalogueLinks` on a change. */
   catalogueLink?: CatalogueLink;
@@ -326,13 +355,14 @@ export type Workspace = {
 export type CatalogueLink = { token: string; firmGstin: string; rates: boolean; createdAt: string; updatedAt: string; orders?: CatalogueOrders };
 /**
  * Who may order through a firm's link: "parties" (absent too), only customers saved in the app's Parties, matched
- * by mobile or GSTIN; "personal", nobody through this link (it shows the catalogue), only through their own link;
- * "anyone", anyone who opens the link (saved parties are still recognised).
+ * by mobile or GSTIN; "anyone", anyone who opens the link (saved parties are still recognised). A link saved with
+ * the old "personal" choice counts as "parties".
  */
-export type CatalogueOrders = "parties" | "personal" | "anyone";
+export type CatalogueOrders = "parties" | "anyone";
 /**
- * A saved party's own order link (catalogue_links/<token> points back here with the party): it shows the firm's
- * catalogue as its link does, and only the party's mobile can order through it. It opens while the firm has a link.
+ * A saved party's own order link (catalogue_links/<token> points back here with the party). No new ones are made;
+ * those already sent to customers still open: the firm's catalogue, which only the party's mobile can order from,
+ * while the firm has a link.
  */
 export type PersonalLink = { token: string; firmGstin: string; partyId: string; createdAt: string };
 

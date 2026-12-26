@@ -8,6 +8,9 @@ import { bump } from "./metrics";
  * account: when an account first saves the e-way bill portal API login of a GSTIN that
  * has never had them. A second account with the same GSTIN gets none, so making new
  * sign-ins does not give more free e-way bills.
+ *
+ * An account on a plan gets no credits (its free trial has e-way bills of its own), but the GSTIN is claimed the
+ * same way: the trial's free bills are for a GSTIN's first account only (lib/account-plan.ts).
  */
 export function welcomeCredits() {
   const value = Number(process.env["WELCOME_CREDITS"] ?? 10);
@@ -20,17 +23,21 @@ export type WelcomeResult = { granted: number; balance?: number; reason?: "off" 
 
 export async function grantWelcomeCredits(workspaceId: string, gstin: string): Promise<WelcomeResult> {
   const credits = welcomeCredits();
-  if (!credits) return { granted: 0, reason: "off" };
   try {
     // The account already had its free credits (also the old sign-up grant).
-    const accountUsed = await withWorkspace(workspaceId, (workspace) => Boolean(workspace.welcomeGstin) || workspace.wallet.ledger.some((entry) => entry.kind === "grant"));
+    const { accountUsed, onPlan } = await withWorkspace(workspaceId, (workspace) => ({ accountUsed: Boolean(workspace.welcomeGstin) || workspace.wallet.ledger.some((entry) => entry.kind === "grant"), onPlan: Boolean(workspace.plan) }));
+    if (!credits && !onPlan) return { granted: 0, reason: "off" };
     if (accountUsed) return { granted: 0, reason: "account_used" };
     const claimed = await withDoc<Claim, boolean>("welcome_grants", gstin, (current) =>
       current ? { next: current, result: current.workspaceId === workspaceId } : { next: { gstin, workspaceId, credits, at: new Date().toISOString() }, result: true });
-    if (!claimed) return { granted: 0, reason: "gstin_used" };
+    if (!claimed) {
+      await withWorkspace(workspaceId, (workspace) => { workspace.trialGstinUsed = gstin; });
+      return { granted: 0, reason: "gstin_used" };
+    }
     const result = await withWorkspace<WelcomeResult>(workspaceId, (workspace) => {
       if (workspace.welcomeGstin) return { granted: 0, reason: "account_used" as const };
       workspace.welcomeGstin = gstin;
+      if (workspace.plan || !credits) return { granted: 0 };
       workspace.wallet.balance += credits;
       bump(workspace, "creditsGranted", credits);
       workspace.wallet.ledger.push({ id: randomUUID(), at: new Date().toISOString(), kind: "grant", credits, status: "credited", note: `Free trial credits for ${gstin}` });

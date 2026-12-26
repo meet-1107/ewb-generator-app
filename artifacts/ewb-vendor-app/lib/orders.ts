@@ -5,6 +5,7 @@ import {
   lineTaxable,
   nextNumberForSeller,
   rateWithoutTax,
+  roundPaise,
   sameDocumentType,
   stateForGstin,
   uid,
@@ -115,7 +116,7 @@ export function orderTotals(order: CatalogueOrder) {
   let taxable = 0;
   let tax = 0;
   for (const line of order.lines) {
-    const gross = Math.round(line.quantity * line.ratePaise);
+    const gross = roundPaise(line.quantity * line.ratePaise);
     const value = line.rateIncludesTax ? Math.round((gross * 100) / (100 + line.taxRate)) : gross;
     taxable += value;
     tax += line.rateIncludesTax ? gross - value : Math.round((value * line.taxRate) / 100);
@@ -135,9 +136,9 @@ export function invoiceLineFor(
 ): InvoiceLine {
   const rate = variant?.unitPricePaise ?? product.unitPricePaise;
   const text = formatQuantity(quantity);
-  const gross = Math.round(quantity * rate);
+  const gross = roundPaise(quantity * rate);
   const usual = product.discount;
-  const discount = Math.min(gross, usual?.mode === 'percent' ? Math.round((gross * usual.value) / 100) : usual?.mode === 'unit' ? Math.round(quantity * usual.value) : 0);
+  const discount = Math.min(gross, usual?.mode === 'percent' ? roundPaise((gross * usual.value) / 100) : usual?.mode === 'unit' ? roundPaise(quantity * usual.value) : 0);
   const inclusive = Boolean(product.rateIncludesTax) && rate > 0;
   let taxable: number;
   let plainRate = rate;
@@ -146,7 +147,7 @@ export function invoiceLineFor(
     // GST is inside the rate: the line keeps the rate without GST, and quantity × rate less the discount stays what the buyer pays.
     taxable = Math.round(((gross - discount) * 100) / (100 + taxRate));
     plainRate = rateWithoutTax(rate, taxRate, true);
-    plainDiscount = discount ? Math.max(0, Math.round(quantity * plainRate) - taxable) : 0;
+    plainDiscount = discount ? Math.max(0, roundPaise(quantity * plainRate) - taxable) : 0;
   } else {
     taxable = lineTaxable(text, rate, discount);
   }

@@ -4,6 +4,7 @@ import { Feather } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
 import Constants from 'expo-constants';
 import { useColors } from '@/hooks/useColors';
+import { planLine } from '@/lib/plan';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
 import { useAuth } from '@/state/auth';
 import { useFinancialYear } from '@/state/financial-year';
@@ -16,8 +17,6 @@ import { BrandBar } from '@/components/Brand';
 import { api, SUPPORT_EMAIL, type EinvoiceLogins, type EwbCredential } from '@/lib/api';
 import { einvoiceOn } from '@/lib/einvoice';
 import { openPlayStore } from '@/lib/play-store';
-import { backupFileName } from '@/lib/backup';
-import { shareBackupFile } from '@/lib/backup-file';
 import { pushClient } from '@/lib/push';
 
 type LoginSummary = { line: string; pill: { label: string; tone: 'green' | 'amber' | 'red' | 'neutral' } } | null;
@@ -147,14 +146,6 @@ export default function AccountScreen() {
   };
 
 
-  const exportData = async () => {
-    try {
-      await shareBackupFile(store.exportData(), backupFileName(store.business), 'Export my data');
-    } catch {
-      dialog.toast('Could not make the backup file. Try again.', 'danger');
-    }
-  };
-
   const requestDeletion = async () => {
     const ok = await dialog.confirm({
       title: 'Request account deletion?',
@@ -223,6 +214,10 @@ export default function AccountScreen() {
       </Pressable>
       <BrandBar />
       <Heading title="Account" />
+
+      <Card style={{ padding: 0, gap: 0 }}>
+        <ListRow icon="award" title="Subscription" detail={store.plan ? `${store.plan.plan.name} · ${planLine(store.plan)}` : 'See your plan and what it has'} onPress={() => router.push('/subscription')} testID="account-subscription" />
+      </Card>
 
       <SectionTitle title="My business" />
       <Card style={{ padding: 0, gap: 0 }}>
@@ -307,8 +302,6 @@ export default function AccountScreen() {
         <ListRow icon="star" title="Rate us" detail="Rate and review E-Way Easy on the Play Store" onPress={() => void openPlayStore(store.config?.androidUpdate?.storeUrl).catch(() => dialog.toast('Could not open the Play Store', 'danger'))} testID="rate-us" />
         <Divider inset={64} />
         <ListRow icon="lock" title="Privacy & terms" detail="How your data is handled" onPress={() => router.push({ pathname: '/help', params: { section: 'privacy' } })} />
-        <Divider inset={64} />
-        <ListRow icon="download" title="Export my data" detail="A backup file of all your records, to keep or restore later" onPress={() => void exportData()} />
         <Divider inset={64} />
         <ListRow icon="user-x" title="Request account deletion" tone="danger" onPress={() => void requestDeletion()} />
       </Card>

@@ -8,7 +8,7 @@ import { useDialog } from '@/components/Dialog';
 import { EwbLoginGuide } from '@/components/EwbLoginGuide';
 import { useColors } from '@/hooks/useColors';
 import { useAskStock } from '@/hooks/useAskStock';
-import { useCredits } from '@/hooks/useCredits';
+import { usePlan } from '@/hooks/usePlan';
 import { api, ApiError } from '@/lib/api';
 import { formatInr, invoiceIssues, invoiceTotals, releasedInvoiceIds, toEwbInput, transportIssues, uid, type Invoice } from '@/lib/domain';
 import { useAppStore } from '@/state/app-store';
@@ -21,7 +21,7 @@ type RowState =
 
 /**
  * Bulk e-way bills: the invoices chosen on the Invoices tab, generated one after the
- * other with the same checks, credits and duplicate protection as a single bill.
+ * other with the same checks, plan limits and duplicate protection as a single bill.
  */
 export default function BulkEwbScreen() {
   const { ids } = useLocalSearchParams<{ ids?: string }>();
@@ -30,14 +30,14 @@ export default function BulkEwbScreen() {
   const store = useAppStore();
   const dialog = useDialog();
   const askStock = useAskStock();
-  const credits = useCredits();
+  const plan = usePlan();
   const provider = store.config?.ewbProvider ?? null;
   const [rows, setRows] = useState<Record<string, RowState>>({});
   const [running, setRunning] = useState(false);
   const [missingLogins, setMissingLogins] = useState<string[]>([]);
   const [guide, setGuide] = useState(false);
   const stop = useRef(false);
-  // Leaving the screen stops after the bill in progress: no credits spent behind the user's back.
+  // Leaving the screen stops after the bill in progress: nothing is made behind the user's back.
   useEffect(() => () => {
     stop.current = true;
   }, []);
@@ -51,9 +51,8 @@ export default function BulkEwbScreen() {
   const problems = useMemo(() => Object.fromEntries(chosen.map((invoice) => [invoice.id, invoice.status === 'ewb_generated' ? [] : [...invoiceIssues(invoice, store.invoices, released), ...transportIssues(invoice)]])), [chosen, store.invoices, released]);
 
   const ready = chosen.filter((invoice) => invoice.status !== 'ewb_generated' && !problems[invoice.id]?.length && rows[invoice.id]?.kind !== 'done');
-  const cost = ready.length * credits.costs.generate;
-  const balance = credits.balance;
-  const short = balance !== null && balance < cost;
+  const short = ready.length ? plan.blockOf('ewb', ready.length) : null;
+  const usage = plan.usageText('ewb');
   const doneCount = Object.values(rows).filter((row) => row.kind === 'done').length;
 
   // Portal API login for every seller GSTIN, checked again when returning from the login screen.
@@ -89,14 +88,10 @@ export default function BulkEwbScreen() {
   const runGenerateAll = async () => {
     if (running || !ready.length) return;
     if (missingLogins.length) return setGuide(true);
-    if (short) {
-      const open = await dialog.confirm({ title: 'Not enough credits', message: `${ready.length} e-way bills use ${cost} credits. Your wallet has ${balance}.`, confirmLabel: 'Open wallet', cancelLabel: 'Not now', tone: 'warning', icon: 'credit-card' });
-      if (open) router.push('/wallet');
-      return;
-    }
+    if (!(await plan.allow('ewb', ready.length))) return;
     const ok = await dialog.confirm({
       title: `Generate ${ready.length} e-way bill${ready.length === 1 ? '' : 's'}?`,
-      message: `This uses ${cost} credits${balance !== null ? ` (balance ${balance} → ${balance - cost})` : ''}. Credits for any bill that fails are refunded automatically.`,
+      message: 'Each one is sent to the e-way bill portal. A bill that fails is not counted in your plan.',
       confirmLabel: 'Generate all',
       icon: 'send',
     });
@@ -116,7 +111,6 @@ export default function BulkEwbScreen() {
       try {
         const result = await api.generateEwb(key, toEwbInput(invoice));
         store.upsertEwb(result.ewb);
-        if (result.balance !== undefined) store.setWalletBalance(result.balance);
         setRow(invoice.id, { kind: 'done', ewbId: result.ewb.id, ewbNumber: result.ewb.ewbNumber });
       } catch (error) {
         const apiError = error instanceof ApiError ? error : null;
@@ -129,14 +123,14 @@ export default function BulkEwbScreen() {
         const uncertain = !apiError || apiError.status === 0 || apiError.status >= 500;
         setRow(invoice.id, { kind: 'failed', uncertain, message: uncertain ? 'No answer from the portal. Open the invoice later and check; trying again never makes a duplicate.' : apiError.message });
         // Nothing after this can succeed: stop and say why.
-        if (apiError?.code === 'insufficient_credits' || apiError?.code === 'credentials_missing' || apiError?.code === 'provider_not_configured') {
+        if (apiError?.status === 402 || apiError?.code === 'credentials_missing' || apiError?.code === 'provider_not_configured') {
           stop.current = true;
           if (apiError.code === 'credentials_missing') setGuide(true);
         }
       }
     }
     setRunning(false);
-    void store.refreshWallet();
+    void store.refreshPlan();
   };
 
   if (!chosen.length) {
@@ -159,17 +153,14 @@ export default function BulkEwbScreen() {
         {missingLogins.length ? (
           <Notice tone="warning" title="E-way bill portal login needed" body={`Add the API login for ${missingLogins.join(', ')} first.`} action="Show me how" onAction={() => setGuide(true)} />
         ) : null}
-        {short && ready.length ? <Notice tone="warning" title="Not enough credits" body={`${ready.length} bills need ${cost} credits; your wallet has ${balance}.`} action="Add credits" onAction={() => router.push('/wallet')} /> : null}
+        {short ? <Notice tone="warning" title={short.title} body={short.message} action="See plans" onAction={() => router.push('/subscription')} /> : null}
 
         <Card style={styles.summary}>
           <View style={{ flex: 1 }}>
             <TextBlock size={12} color={colors.mutedForeground}>READY TO GENERATE</TextBlock>
             <TextBlock size={24} weight="bold">{ready.length}</TextBlock>
           </View>
-          <View style={{ alignItems: 'flex-end' }}>
-            <TextBlock size={12} color={colors.mutedForeground}>CREDITS</TextBlock>
-            <TextBlock size={24} weight="bold" color={colors.primary}>{cost}</TextBlock>
-          </View>
+          {usage ? <TextBlock size={12} color={colors.mutedForeground} style={{ flex: 1, textAlign: 'right' }}>{usage}</TextBlock> : null}
         </Card>
 
         <Card style={{ padding: 0, gap: 0 }}>
@@ -215,7 +206,7 @@ export default function BulkEwbScreen() {
           <Button title="Stop after this bill" icon="pause" variant="outline" onPress={() => { stop.current = true; }} />
         ) : (
           <Button
-            title={missingLogins.length ? 'Set up e-way bill portal login' : `Generate ${ready.length} e-way bill${ready.length === 1 ? '' : 's'} · ${cost} credits`}
+            title={missingLogins.length ? 'Set up e-way bill portal login' : `Generate ${ready.length} e-way bill${ready.length === 1 ? '' : 's'}`}
             icon={missingLogins.length ? 'key' : 'send'}
             onPress={() => void generateAll()}
             disabled={!provider || (!ready.length && !missingLogins.length) || store.online === false}

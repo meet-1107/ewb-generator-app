@@ -1,27 +1,26 @@
 import { useDialog } from '@/components/Dialog';
+import { usePlan } from '@/hooks/usePlan';
 import { firmFor, gstinProblem, MAX_GST_REGISTRATIONS, stateForGstin, type GstRegistration } from '@/lib/domain';
 import { fetchFirmDetails, withFirm } from '@/lib/gstin-firm';
 import { useAppStore } from '@/state/app-store';
 
 /**
- * The business's GST registrations and what can be done with each: add one, switch the dashboard to it,
+ * The business's GST registrations and what can be done with each: add the one a plan has (accounts from
+ * before that limit may have more, and keep them), switch the dashboard to it,
  * fetch or edit its firm details, make it the default, or remove it. Used by the left panel.
  */
 export function useGstRegistrations() {
   const store = useAppStore();
   const dialog = useDialog();
+  const plan = usePlan();
   const business = store.business;
   const registrations = business?.gstRegistrations ?? [];
+  const canAdd = Boolean(business) && Math.max(registrations.length, business?.gstin ? 1 : 0) < MAX_GST_REGISTRATIONS;
 
   const addRegistration = async () => {
-    if (!business) return;
-    if (registrations.length >= MAX_GST_REGISTRATIONS) {
-      await dialog.alert({ title: `Up to ${MAX_GST_REGISTRATIONS} companies`, message: `An account can have up to ${MAX_GST_REGISTRATIONS} companies (GSTINs). To add another, remove one you no longer use: its invoices and e-way bills are kept.` });
-      return;
-    }
+    if (!business || !canAdd || !(await plan.allow('document'))) return;
     const result = await dialog.prompt({
       title: 'Add GST registration',
-      message: 'For businesses registered in more than one state. Format and check digit are validated; the portal is not contacted.',
       inputLabel: 'GSTIN',
       placeholder: '29AABCT1332L1ZA',
       autoCapitalize: 'characters',
@@ -36,12 +35,13 @@ export function useGstRegistrations() {
     if (!result) return;
     const gstin = result.text.toUpperCase();
     const state = stateForGstin(gstin)?.name ?? '';
-    // Another GSTIN can be another firm: its name and address come from the GST record.
-    // Only when the record cannot be fetched does the user type them.
+    // The firm's name and address come from the GST record. Only when the record cannot be fetched does the user type them.
     const found = await fetchFirmDetails(gstin);
     const firm = found ? await confirmFirm(gstin, found) : await askFirm(gstin, { name: '', address: '', pincode: '' });
     if (!firm) return;
-    await store.saveBusiness({ ...business, gstRegistrations: [...registrations, { gstin, displayName: firm.name, state, isDefault: false, ...firm }] });
+    // The first one is the main one: new invoices are made with it.
+    const first = !registrations.length;
+    await store.saveBusiness({ ...business, ...(first ? { gstin, defaultGstin: gstin, state: state || business.state } : {}), gstRegistrations: [...registrations, { gstin, displayName: firm.name, state, isDefault: first, ...firm }] });
     dialog.toast(`${gstin} added as ${firm.name}`, 'success');
   };
 
@@ -115,5 +115,5 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
     }
   };
 
-  return { registrations, addRegistration, registrationActions };
+  return { registrations, canAdd, addRegistration, registrationActions };
 }

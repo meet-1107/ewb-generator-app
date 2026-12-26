@@ -146,8 +146,8 @@ export type InvoiceEinvoice = {
 
 export const isPurchase = (invoice: Pick<Invoice, 'kind'>) => invoice.kind === 'purchase';
 
-/** Most companies (GST registrations) one account can have, on every plan. */
-export const MAX_GST_REGISTRATIONS = 3;
+/** Most companies (GST registrations) one account can have, on every plan. Accounts that had more before keep them. */
+export const MAX_GST_REGISTRATIONS = 1;
 
 export type GstRegistration = {
   gstin: string;
@@ -931,9 +931,15 @@ export function relativeTime(iso: string) {
   return days > 0 ? `${days} d ago` : `in ${-days} d`;
 }
 
+/**
+ * Rounds to the paisa, half a paisa up. The computer holds 71.71 × 350 as 25098.499999999996, which rounds down
+ * where 25098.5 rounds up: the noise after 15 digits is dropped first.
+ */
+export const roundPaise = (value: number) => Math.round(Number(value.toPrecision(15)));
+
 /** Taxable value of quantity × rate less the discount (never below zero). */
 export function lineTaxable(quantity: string, unitPricePaise: number, discountPaise = 0) {
-  return Math.max(0, Math.round((Number(quantity) || 0) * unitPricePaise) - discountPaise);
+  return Math.max(0, roundPaise((Number(quantity) || 0) * unitPricePaise) - discountPaise);
 }
 
 /** Has the user filled any part of a "dispatch from" / "ship to" place? */
@@ -986,7 +992,7 @@ export function taxedItems(invoice: Pick<Invoice, 'lines' | 'charges' | 'cashDis
   const values = [...invoice.lines.map((line) => line.taxablePaise), ...charges.map((charge) => charge.amountPaise)];
   const subtotal = values.reduce((sum, value) => sum + value, 0);
   const percent = Number(invoice.cashDiscountPercent) || 0;
-  const wanted = percent > 0 ? Math.round((subtotal * Math.min(percent, 100)) / 100) : Math.round(Number(invoice.cashDiscountPaise) || 0);
+  const wanted = percent > 0 ? roundPaise((subtotal * Math.min(percent, 100)) / 100) : Math.round(Number(invoice.cashDiscountPaise) || 0);
   const cashDiscount = Math.min(Math.max(wanted, 0), Math.max(subtotal, 0));
   const shares = shareOut(values, cashDiscount);
   const taxed = (value: number, rate: number) => ({ taxable: value, tax: Math.round((value * rate) / 100), rate });

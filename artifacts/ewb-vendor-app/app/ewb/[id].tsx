@@ -8,7 +8,7 @@ import { useDialog } from '@/components/Dialog';
 import { ActionCard, ActionGrid } from '@/components/ActionCard';
 import { EwbPreview } from '@/components/EwbPreview';
 import { useColors } from '@/hooks/useColors';
-import { useCredits } from '@/hooks/useCredits';
+import { usePlan } from '@/hooks/usePlan';
 import { api, ApiError } from '@/lib/api';
 import {
   CANCEL_REASONS,
@@ -36,7 +36,7 @@ export default function EwbDetailScreen() {
   const store = useAppStore();
   const dialog = useDialog();
   const pdf = usePdfActions();
-  const credits = useCredits();
+  const plan = usePlan();
   const cached = store.ewbs.find((item) => item.id === id) ?? null;
   const [fetched, setEwb] = useState<EwbRecord | null>(null);
   // Prefer the freshest copy: the server response, or the device cache when it moved on since
@@ -129,11 +129,9 @@ export default function EwbDetailScreen() {
       const result = await api.ewbAction(ewb.id, body);
       setEwb(result.ewb);
       store.upsertEwb(result.ewb);
-      store.setWalletBalance(result.balance);
-      void store.refreshWallet();
       dialog.toast(success, 'success');
     } catch (error) {
-      if (await credits.handleError(error)) return;
+      if (await plan.handleError(error)) return;
       const apiError = error instanceof ApiError ? error : null;
       if (!apiError || apiError.status === 0 || apiError.status >= 500) {
         // The change may have reached the portal: say so instead of inviting a blind retry.
@@ -149,7 +147,7 @@ export default function EwbDetailScreen() {
   const updateVehicle = async () => {
     const result = await dialog.prompt({
       title: 'Update vehicle (Part-B)',
-      message: `Enter the new vehicle carrying these goods.${credits.costs.part_b ? ` Uses ${credits.costs.part_b} credits.` : ''}`,
+      message: 'Enter the new vehicle carrying these goods.',
       // The first vehicle on a bill without Part-B is reported as "First time".
       choices: ewb.status === 'part_b_pending' ? ['First time', ...VEHICLE_REASONS.filter((item) => item !== 'First time')] : VEHICLE_REASONS,
       inputLabel: 'New vehicle number',
@@ -171,7 +169,6 @@ export default function EwbDetailScreen() {
       confirmLabel: 'Continue',
     });
     if (!where) return;
-    if (!(await credits.confirmSpend('part_b', 'Updating Part-B'))) return;
     await runAction('Update vehicle', { action: 'update_vehicle', reason: result.choice, vehicleNumber: result.text, fromPlace: where.text.trim(), fromState: ewb.fromState }, 'Vehicle updated');
   };
 
@@ -213,25 +210,19 @@ export default function EwbDetailScreen() {
       validate: ({ text }) => (/^[1-9]\d{5}$/.test(text.trim()) ? null : 'Enter a 6-digit PIN code.'),
     });
     if (!pin) return;
-    if (!(await credits.confirmSpend('extend', 'Extending validity'))) return;
     await runAction('Extend validity', { action: 'extend', reason: result.choice, remainingKm: Number(result.text), fromPlace: place.text.trim(), fromState: ewb.fromState, fromPincode: pin.text.trim() }, 'Validity extended');
   };
 
   const cancel = async () => {
     const result = await dialog.prompt({
       title: 'Cancel this e-way bill?',
-      message: `Cancelling ${ewb.ewbNumber} is permanent and is reported to the provider. Goods cannot move on a cancelled bill.${credits.costs.cancel ? ` Uses ${credits.costs.cancel} credits.` : ''} Choose a reason:`,
+      message: `Cancelling ${ewb.ewbNumber} is permanent and is reported to the provider. Goods cannot move on a cancelled bill. Choose a reason:`,
       choices: CANCEL_REASONS,
       confirmLabel: 'Cancel bill',
       tone: 'danger',
     });
     if (!result) return;
-    const cost = credits.costs.cancel;
-    if (cost && credits.balance !== null && credits.balance < cost) {
-      await credits.confirmSpend('cancel', 'Cancelling an e-way bill');
-      return;
-    }
-    const sure = await dialog.confirm({ title: 'Are you sure?', message: `This cannot be undone. The invoice will become available to generate a new bill.${cost ? ` ${cost} credits will be used${credits.balance !== null ? ` (balance ${credits.balance} → ${credits.balance - cost})` : ''}.` : ''}`, confirmLabel: cost ? `Yes, cancel · ${cost} credits` : 'Yes, cancel bill', cancelLabel: 'Keep bill', tone: 'danger', icon: 'x-octagon' });
+    const sure = await dialog.confirm({ title: 'Are you sure?', message: 'This cannot be undone. The invoice will become available to generate a new bill.', confirmLabel: 'Yes, cancel bill', cancelLabel: 'Keep bill', tone: 'danger', icon: 'x-octagon' });
     if (sure) await runAction('Cancel', { action: 'cancel', reason: result.choice }, 'E-way bill cancelled');
   };
 
@@ -289,7 +280,7 @@ export default function EwbDetailScreen() {
           {Platform.OS !== 'web' ? <ActionCard icon="share-2" title="Share" detail="WhatsApp, email and more" onPress={() => void pdf.share(ewbHtml(ewb, sandbox, invoice), `EWB ${ewb.ewbNumber}`)} testID="ewb-share-pdf" /> : null}
           <ActionCard icon="printer" title="Print" detail="Print a paper copy" onPress={() => void docAction('print')} testID="ewb-print" />
           <ActionCard icon="eye" title="Preview" detail="See the bill as it prints" onPress={() => setPreview(true)} testID="ewb-preview" />
-          <ActionCard icon="x-octagon" title="Cancel" danger detail={status === 'cancelled' ? 'Already cancelled' : canCancel ? `${credits.costs.cancel} credits · within 24 h` : '24-hour window closed'} disabled={!canCancel} busy={busy === 'Cancel'} onPress={() => void once(cancel)()} testID="ewb-cancel" />
+          <ActionCard icon="x-octagon" title="Cancel" danger detail={status === 'cancelled' ? 'Already cancelled' : canCancel ? 'Within 24 hours' : '24-hour window closed'} disabled={!canCancel} busy={busy === 'Cancel'} onPress={() => void once(cancel)()} testID="ewb-cancel" />
         </ActionGrid>
 
 
@@ -347,12 +338,11 @@ export default function EwbDetailScreen() {
           <View style={{ gap: 10 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
               <SectionHead icon="sliders" title="Bill actions" />
-              <TextBlock size={12} color={colors.mutedForeground}>{credits.balance !== null ? `${credits.balance} credits` : ''}</TextBlock>
             </View>
             <ActionGrid>
-              <ActionCard icon="truck" title="Part-B" detail={ewb.consolidatedInto ? `In consolidated bill ${ewb.consolidatedInto}` : canUpdateVehicle ? `Update vehicle · ${credits.costs.part_b} credits` : 'Bill has expired'} disabled={!canUpdateVehicle} busy={busy === 'Update vehicle'} onPress={() => void once(updateVehicle)()} testID="ewb-partb" />
-              <ActionCard icon="layers" title="Consolidate" detail={ewb.consolidatedInto ? 'Already consolidated' : status === 'expired' ? 'Bill has expired' : `With other bills · ${credits.costs.consolidate} credits`} disabled={Boolean(ewb.consolidatedInto) || status === 'expired'} onPress={consolidate} testID="ewb-consolidate" />
-              <ActionCard icon="clock" title="Extend" detail={waitingPartB ? 'Add Part-B first' : canExtend ? `Window open · ${credits.costs.extend} credits` : `From ${formatDate(new Date(validUntil - 8 * HOUR).toISOString(), true)}`} disabled={!canExtend} busy={busy === 'Extend validity'} onPress={() => void once(extend)()} testID="ewb-extend" />
+              <ActionCard icon="truck" title="Part-B" detail={ewb.consolidatedInto ? `In consolidated bill ${ewb.consolidatedInto}` : canUpdateVehicle ? 'Update vehicle' : 'Bill has expired'} disabled={!canUpdateVehicle} busy={busy === 'Update vehicle'} onPress={() => void once(updateVehicle)()} testID="ewb-partb" />
+              <ActionCard icon="layers" title="Consolidate" detail={ewb.consolidatedInto ? 'Already consolidated' : status === 'expired' ? 'Bill has expired' : 'With other bills'} disabled={Boolean(ewb.consolidatedInto) || status === 'expired'} onPress={consolidate} testID="ewb-consolidate" />
+              <ActionCard icon="clock" title="Extend" detail={waitingPartB ? 'Add Part-B first' : canExtend ? 'You can extend it now' : `From ${formatDate(new Date(validUntil - 8 * HOUR).toISOString(), true)}`} disabled={!canExtend} busy={busy === 'Extend validity'} onPress={() => void once(extend)()} testID="ewb-extend" />
               <ActionCard icon="refresh-cw" title="Refresh" detail={refreshing ? 'Checking…' : 'Reload status'} busy={refreshing} onPress={() => void refresh(true)} />
             </ActionGrid>
           </View>

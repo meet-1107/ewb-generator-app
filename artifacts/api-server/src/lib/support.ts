@@ -12,7 +12,7 @@ export type SupportTopic = "ewb_login" | "payment" | "credits" | "ewb_generate" 
 export const TOPIC_LABELS: Record<SupportTopic, string> = {
   ewb_login: "E-way bill portal login",
   payment: "Payment",
-  credits: "Credits",
+  credits: "Plan and credits",
   ewb_generate: "Generating an e-way bill",
   other: "Other",
 };
@@ -50,17 +50,17 @@ const RULES: { topic: SupportTopic; words: RegExp; reply: string }[] = [
   {
     topic: "payment",
     words: /(payment|paid|pay |razorpay|upi|money|deduct|debited|refund|transaction|amount|bank|failed payment)/i,
-    reply: "Payment\n• Money debited but no credits? Open Wallet and pull down to refresh.\n• The app checks the payment again and adds the credits by itself.\n• An unfinished payment is not charged. Your bank returns any held amount in 5–7 working days.",
+    reply: "Payment\n• Money debited but your plan is not on? Open Subscription plan in the app and pull down to refresh.\n• On the website, open Wallet and refresh: the payment is checked again.\n• An unfinished payment is not charged. Your bank returns any held amount in 5–7 working days.",
   },
   {
     topic: "credits",
-    words: /(credit|balance|wallet|top ?up|recharge|welcome|free)/i,
-    reply: "Credits\n• Generate, Part-B, extend, cancel and consolidate each use credits.\n• Credits are used only when the portal accepts the request.\n• If a request fails, the credits come back automatically.\n• Buy more from Wallet → Add credits.",
+    words: /(credit|balance|wallet|top ?up|recharge|welcome|free|plan|subscri|trial|renew)/i,
+    reply: "Plan and credits\n• In the app, e-way bills and e-invoices are part of your plan. See what is used in Menu → Subscription plan.\n• Only a new e-way bill or e-invoice counts. Part-B, extend and cancel do not.\n• If a request fails, it is not counted.\n• To change or cancel a plan, open Subscription plan. Google Play takes the payment.\n• On the website, e-way bills use the credits in Wallet.",
   },
   {
     topic: "ewb_generate",
     words: /(generat|e-?way|ewb|eway|reject|error|not working|issue|problem|vehicle|distance|pin ?code|hsn|part ?b|cancel|extend)/i,
-    reply: "E-way bill not generating\n• Check the PIN codes and the distance.\n• Add the vehicle number for road transport.\n• HSN code must be 4–8 digits.\n• Use a new invoice number (each bill needs its own).\n• Check that your portal login is still valid.\n• Read the error on the review screen, fix it and generate again. A failed attempt uses no credits.",
+    reply: "E-way bill not generating\n• Check the PIN codes and the distance.\n• Add the vehicle number for road transport.\n• HSN code must be 4–8 digits.\n• Use a new invoice number (each bill needs its own).\n• Check that your portal login is still valid.\n• Read the error on the review screen, fix it and generate again. A failed attempt is not counted.",
   },
 ];
 

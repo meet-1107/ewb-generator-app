@@ -24,6 +24,7 @@ import ConsentGate from '@/components/ConsentGate';
 import MobileGate from '@/components/MobileGate';
 import UpdateGate from '@/components/UpdateGate';
 import PushManager from '@/components/PushManager';
+import PlanManager from '@/components/PlanManager';
 import RatePrompt from '@/components/RatePrompt';
 import { loadThemePreference } from '@/state/theme';
 import { loadLanguage } from '@/lib/i18n';
@@ -63,6 +64,7 @@ function RootLayoutNav() {
       <AuthGuard />
       <StatusBar style={colors.isDark ? 'light' : 'dark'} />
       <PushManager />
+      <PlanManager />
       <ClarityTracker />
       <AnalyticsTracker />
       <RatePrompt />

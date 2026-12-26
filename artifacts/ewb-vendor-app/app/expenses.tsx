@@ -7,6 +7,7 @@ import { DateField } from '@/components/DateField';
 import { useDialog } from '@/components/Dialog';
 import { BalanceHero, MoneyRow, RowsCard } from '@/components/LedgerUI';
 import { useColors } from '@/hooks/useColors';
+import { usePlan } from '@/hooks/usePlan';
 import { useLoadMore } from '@/hooks/useLoadMore';
 import { formatDate, formatInr } from '@/lib/domain';
 import { accountLabel, CASH, categoryIcon, EXPENSE_CATEGORIES, gstIncluded, inPeriod, periodRange, PERIODS, scopedEntries, type Entry, type Period } from '@/lib/ledger';
@@ -59,7 +60,8 @@ export default function ExpensesScreen() {
   const usedCustom = useMemo(() => [...new Set(expenses.map((entry) => entry.category ?? '').filter((name) => name && !BUILT_IN.has(name) && name !== 'Other'))].slice(0, 12), [expenses]);
   const accounts = [{ value: CASH, label: 'Cash' }, ...banks.map((bank) => ({ value: bank.id, label: accountLabel(bank.id, banks) }))];
 
-  const openNew = () => { setErrors({}); setDraft({ category: '', customCategory: '', amountPaise: 0, date: fy.documentDate, gstRate: '0', account: CASH, note: '', reference: '' }); };
+  const plan = usePlan();
+  const openNew = async () => { if (!(await plan.allow('document'))) return; setErrors({}); setDraft({ category: '', customCategory: '', amountPaise: 0, date: fy.documentDate, gstRate: '0', account: CASH, note: '', reference: '' }); };
   const openEdit = (entry: Entry) => {
     setErrors({});
     const typed = entry.category && !BUILT_IN.has(entry.category) && entry.category !== 'Other' ? entry.category : '';
@@ -142,7 +144,7 @@ export default function ExpensesScreen() {
         </Card>
       ) : null}
 
-      <Button title="Add expense" icon="plus" onPress={openNew} testID="expense-add" />
+      <Button title="Add expense" icon="plus" onPress={() => void openNew()} testID="expense-add" />
 
       <SectionTitle title={category ? `${category} · ${range.label}` : range.label} count={shown.length} />
       {shown.length ? (

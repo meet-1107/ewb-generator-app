@@ -230,6 +230,23 @@ describe("admin panel API", () => {
     assert.equal(audit.body.items[0].reason ?? audit.body.items[1].reason, "Remove test credit");
   });
 
+  it("gives an account a plan without a payment, for finance only and with a reason", async () => {
+    const give = (who: string, body: unknown) => call("POST", "/admin/users/custbbb1/plan", who, body);
+    const body = { planId: "pro", period: "half", reason: "Paid by bank transfer" };
+    assert.equal((await give(T.sup(), body)).status, 403);
+    assert.equal((await give(T.fin(), { ...body, reason: "" })).status, 400);
+    assert.equal((await give(T.fin(), { ...body, until: "2020-01-31" })).status, 400);
+    const given = await give(T.fin(), body);
+    assert.equal(given.status, 200, JSON.stringify(given.body));
+    assert.deepEqual([given.body["plan"].plan.id, given.body["plan"].source, given.body["plan"].state], ["pro", "admin", "active"]);
+    const detail = await call("GET", "/admin/users/custbbb1", T.boss());
+    assert.equal(detail.body["plan"].plan.name, "Pro");
+    const until = new Date(Date.now() + 9 * 86_400_000).toISOString().slice(0, 10);
+    assert.equal((await give(T.fin(), { ...body, planId: "basic", until })).body["plan"].endsAt, new Date(`${until}T23:59:59+05:30`).toISOString());
+    const audit = await call("GET", "/admin/audit?action=admin.plan", T.boss());
+    assert.equal(audit.body["items"].length, 2);
+  });
+
   it("suspending an account blocks its API access at once; reactivating restores it", async () => {
     assert.equal((await call("POST", "/admin/users/custbbb1/suspension", T.boss(), { suspended: true, reason: "Chargeback investigation" })).status, 200);
     assert.equal(accounts.get("custbbb1")!.disabled, true);

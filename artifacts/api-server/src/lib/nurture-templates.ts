@@ -13,6 +13,7 @@
  */
 
 import type { LoginIssue } from './login-checks';
+import { TRIAL } from './plans';
 
 export type NurtureCampaignId = 'welcome' | 'api_setup' | 'api_login_help' | 'first_invoice' | 'first_ewb' | 'add_credits' | 'low_credits';
 
@@ -44,6 +45,8 @@ export type NurtureVars = {
   ewbCostCredits: number;
   /** Free credits given once the first API login is verified (0 when this person can no longer get them). */
   welcomeCredits: number;
+  /** How this person pays: "plan" (a subscription, starting with the free trial), "credits" (website), or null when not known yet. */
+  pays?: "plan" | "credits" | null;
   /** api_login_help: the GSTIN whose API login the portal refused. */
   gstin?: string | null;
   /** api_login_help: what the refused login most likely got wrong (never the username or password itself). */
@@ -162,7 +165,9 @@ const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
       },
       { kind: 'tip', text: '**Business tip:** पहले अपनी regular parties और products save कर लें। अगला invoice कुछ ही seconds में बन जाएगा।' },
       { kind: 'cta', label: 'E-Way Easy खोलें' },
-      { kind: 'small', text: `Invoice बनाना free है। E-Way Bill सिर्फ ₹${v.ewbPriceRupees} प्रति successful bill।` },
+      ...(v.pays === 'plan'
+        ? [{ kind: 'small', text: `आपका 1 महीने का free trial चालू है: ${TRIAL.limits.invoices} GST Invoices, ${TRIAL.limits.ewb} E-Way Bills और ${TRIAL.limits.einvoice} E-Invoices इसमें शामिल हैं।` } as Block]
+        : v.pays === 'credits' ? [{ kind: 'small', text: `Invoice बनाना free है। E-Way Bill सिर्फ ₹${v.ewbPriceRupees} प्रति successful bill।` } as Block] : []),
     ],
   }),
 

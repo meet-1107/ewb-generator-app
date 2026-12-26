@@ -83,7 +83,7 @@ export function clearNotices() {
   set({ notices: [], unread: 0, loaded: false, error: '' });
 }
 
-/** Opens what a notification is about: the wallet, or that e-way bill. */
+/** Opens what a notification is about: the subscription plan, or that e-way bill. */
 export function openNotice(target: PushData | Notice) {
   const id = 'at' in target ? target.id : target.noticeId;
   if (id) void markNoticesRead([id]);
@@ -94,5 +94,5 @@ export function openNotice(target: PushData | Notice) {
   else if (target.route === 'setup') router.push('/ewb-login');
   else if (target.route === 'invoice') router.push('/invoice/new');
   else if (target.route === 'order') router.push(target.targetId ? { pathname: '/order/[id]', params: { id: target.targetId } } : '/my-orders');
-  else router.push('/wallet');
+  else router.push('/subscription');
 }

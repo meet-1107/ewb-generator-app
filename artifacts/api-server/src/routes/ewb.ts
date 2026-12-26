@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { grantWelcomeCredits } from "../lib/welcome";
+import type { PlanProblem } from "../lib/account-plan";
 import { Router, type IRouter, type Response } from "express";
 import { z } from "zod";
 import { ewbProvider, type ProviderContext } from "../providers/ewb-provider";
@@ -120,7 +121,9 @@ function credentialsMissing(res: Response, gstin: string) {
   return res.status(428).json({ error: "credentials_missing", gstin, message: `Add the e-way bill portal API login for ${gstin} first (Account → E-way bill portal login).` });
 }
 
-export function insufficient(res: Response, cost: number, balance: number, what: string) {
+export function insufficient(res: Response, { cost, balance, plan }: { cost: number; balance: number; plan?: PlanProblem }, what: string) {
+  // On a plan: what the plan says, and which part of it (the app offers the plans).
+  if (plan) return res.status(402).json({ error: plan.code, feature: plan.feature, message: plan.message });
   return res.status(402).json({ error: "insufficient_credits", cost, balance, message: `${what} needs ${cost} credits. Your wallet has ${balance}. Add credits to continue.` });
 }
 
@@ -223,7 +226,7 @@ router.post("/ewb/generate", async (req, res) => {
     const ctx = contextFor(workspace, input.seller.gstin);
     if ("missing" in ctx) return { kind: "credentials" as const };
     const hold = holdCredits(workspace, "generate", input.invoiceId);
-    if (!hold.ok) return { kind: "credits" as const, cost: hold.cost, balance: hold.balance };
+    if (!hold.ok) return { kind: "credits" as const, hold };
     const now = new Date().toISOString();
     const request = existing ?? { id: randomUUID(), idempotencyKey: requestKey, invoiceId: input.invoiceId, state: "pending" as const, createdAt: now };
     request.state = "pending";
@@ -242,7 +245,7 @@ router.post("/ewb/generate", async (req, res) => {
     return res.status(409).json({ error: "duplicate_number", message: `Invoice number ${input.invoiceNumber} already has e-way bill ${claim.ewb.ewbNumber} (for ${claim.ewb.buyerName}). Each invoice needs its own number.` });
   }
   if (claim.kind === "credentials") return credentialsMissing(res, input.seller.gstin);
-  if (claim.kind === "credits") return insufficient(res, claim.cost, claim.balance, "Generating an e-way bill");
+  if (claim.kind === "credits") return insufficient(res, claim.hold, "Generating an e-way bill");
 
   // Phase 2: call the provider outside the workspace lock.
   let result: Awaited<ReturnType<typeof ewbProvider.generate>>;
@@ -434,12 +437,12 @@ router.post("/ewb/:id/actions", async (req, res) => {
     if ("missing" in ctx) return { kind: "credentials" as const };
     if (claimTarget(workspace, current.id, req.actor) === "busy") return { kind: "busy" as const };
     const held = holdCredits(workspace, WALLET_ACTION[body.action], current.id);
-    if (!held.ok) return { kind: "credits" as const, cost: held.cost, balance: held.balance };
+    if (!held.ok) return { kind: "credits" as const, held };
     return { kind: "held" as const, holdId: held.entryId, ctx };
   });
   if (hold.kind === "credentials") return credentialsMissing(res, current.sellerGstin);
   if (hold.kind === "busy") return busy(res);
-  if (hold.kind === "credits") return insufficient(res, hold.cost, hold.balance, ACTION_NAME[body.action]);
+  if (hold.kind === "credits") return insufficient(res, hold.held, ACTION_NAME[body.action]);
 
   const where = { fromPlace: ("fromPlace" in body && body.fromPlace?.trim()) || current.fromState, fromState: ("fromState" in body && body.fromState) || current.fromState, transMode: current.transport.mode, transDocNo: current.transport.docNumber, transDocDate: current.transport.docDate };
   let result;
@@ -555,13 +558,13 @@ router.post("/ewb-consolidated", async (req, res) => {
     if ("missing" in ctx) return { kind: "credentials" as const, gstin };
     if (claimTarget(workspace, target, req.actor) === "busy") return { kind: "busy" as const };
     const held = holdCredits(workspace, "consolidate", target);
-    if (!held.ok) return { kind: "credits" as const, cost: held.cost, balance: held.balance };
+    if (!held.ok) return { kind: "credits" as const, held };
     return { kind: "held" as const, holdId: held.entryId, ctx, gstin, others, ewbNumbers: [...records.map((bill) => bill.ewbNumber), ...others] };
   }, { ewbs: body.ewbIds, cewbs: "all" });
   if (claim.kind === "error") return res.status(claim.status).json({ error: "not_allowed", message: claim.message });
   if (claim.kind === "credentials") return credentialsMissing(res, claim.gstin);
   if (claim.kind === "busy") return busy(res);
-  if (claim.kind === "credits") return insufficient(res, claim.cost, claim.balance, "A consolidated e-way bill");
+  if (claim.kind === "credits") return insufficient(res, claim.held, "A consolidated e-way bill");
 
   let result;
   try {

@@ -14,7 +14,7 @@ import { deleteNotices, markNoticesRead, openNotice, refreshNotices, useNotices 
 const ICONS: Record<Notice['kind'], React.ComponentProps<typeof Feather>['name']> = { credits: 'credit-card', payment: 'alert-circle', ewb: 'truck', support: 'message-circle', reminder: 'bell', order: 'shopping-bag' };
 
 /**
- * The bell: the last 10 notifications. A tap opens the wallet or that e-way bill;
+ * The bell: the last 10 notifications. A tap opens the subscription or that e-way bill;
  * swiping a row to the right deletes it; Select picks several (or all) to delete.
  */
 export default function NotificationsScreen() {
@@ -53,7 +53,7 @@ export default function NotificationsScreen() {
     const everything = allSelected;
     const ok = await dialog.confirm({
       title: everything ? 'Delete all notifications?' : `Delete ${selected.length} notification${selected.length === 1 ? '' : 's'}?`,
-      message: 'They are removed from this list on every phone. Your wallet and e-way bills are not changed.',
+      message: 'They are removed from this list on every phone. Your plan and e-way bills are not changed.',
       confirmLabel: 'Delete',
       tone: 'danger',
       icon: 'trash-2',
@@ -125,7 +125,7 @@ export default function NotificationsScreen() {
                     <TextBlock size={13} color={colors.mutedForeground}>{notice.body}</TextBlock>
                     <View style={styles.meta}>
                       <TextBlock size={12} color={colors.mutedForeground}>{Date.now() - Date.parse(notice.at) < 86_400_000 ? relativeTime(notice.at) : formatDate(notice.at, true)}</TextBlock>
-                      {!selecting ? <TextBlock size={12} weight="semibold" color={colors.primary}>{notice.route === 'ewb' ? 'View e-way bill' : notice.route === 'support' ? 'Open chat' : notice.route === 'home' ? 'Open app' : notice.route === 'setup' ? 'Set up API login' : notice.route === 'invoice' ? 'New invoice' : notice.route === 'order' ? 'View order' : 'Open wallet'}</TextBlock> : null}
+                      {!selecting ? <TextBlock size={12} weight="semibold" color={colors.primary}>{notice.route === 'ewb' ? 'View e-way bill' : notice.route === 'support' ? 'Open chat' : notice.route === 'home' ? 'Open app' : notice.route === 'setup' ? 'Set up API login' : notice.route === 'invoice' ? 'New invoice' : notice.route === 'order' ? 'View order' : 'Open subscription plan'}</TextBlock> : null}
                     </View>
                   </View>
                 </Pressable>
@@ -154,7 +154,7 @@ export default function NotificationsScreen() {
           </View>
         </>
       ) : (
-        <EmptyState icon="bell" title="No notifications yet" body="You will see a notification here when you buy credits, a payment goes through, an e-way bill is generated or our support team replies." />
+        <EmptyState icon="bell" title="No notifications yet" body="You will see a notification here when you take a plan, a payment goes through, an e-way bill is generated or our support team replies." />
       )}
       {selecting ? (
         <Button title={selected.length ? `Delete ${allSelected ? 'all' : selected.length}` : 'Select notifications to delete'} icon="trash-2" variant="danger" disabled={!selected.length} loading={deleting} onPress={() => void removeSelected()} testID="notices-delete" />

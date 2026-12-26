@@ -6,6 +6,7 @@ import { Button, Field, MoneyField, Segmented, SelectField, SelectSheet, Sheet, 
 import { DateField } from '@/components/DateField';
 import { useDialog } from '@/components/Dialog';
 import { useColors } from '@/hooks/useColors';
+import { usePlan } from '@/hooks/usePlan';
 import { formatInr, formatDate, isPurchase, today } from '@/lib/domain';
 import { accountLabel, amountDue, BANK_MODES, CASH, ledgerSign, partyKey, partySummaries, scopedEntries, type Entry } from '@/lib/ledger';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
@@ -74,7 +75,18 @@ export function EntrySheet({ draft, onClose, chooseAccount = false }: { draft: E
   const [form, setForm] = useState<EntryDraft | null>(draft);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [partyPicker, setPartyPicker] = useState(false);
-  useEffect(() => { setForm(draft); setErrors({}); }, [draft]);
+  const plan = usePlan();
+  useEffect(() => {
+    // The plan has ended: nothing new, said before the sheet opens. Saved entries can still be changed.
+    if (draft && !draft.id && plan.blockOf('document')) {
+      onClose();
+      void plan.allow('document');
+      return;
+    }
+    setForm(draft);
+    setErrors({});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft]);
 
   const entries = useMemo(() => scopedEntries(store.entries, store.activeGstin), [store.entries, store.activeGstin]);
   const accounts = useMemo(() => [{ value: CASH, label: 'Cash' }, ...banks.map((bank) => ({ value: bank.id, label: accountLabel(bank.id, banks) }))], [banks]);

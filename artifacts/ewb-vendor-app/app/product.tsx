@@ -12,7 +12,10 @@ import { tr, useLanguage } from '@/lib/i18n';
 import { pickProductPhoto } from '@/lib/pick-photo';
 import { usePhoto } from '@/lib/product-photos';
 import { useAppStore } from '@/state/app-store';
-import { useStockMoves } from '@/state/stock';
+import { usePlan } from '@/hooks/usePlan';
+import { planWithMore } from '@/lib/plan';
+import { PlanWall } from '@/components/PlanWall';
+import { useStockInPlan, useStockMoves } from '@/state/stock';
 
 type DiscountMode = 'none' | 'percent' | 'unit';
 /** One rate for the product, or a rate for each variant (size, colour, pack). */
@@ -161,7 +164,11 @@ export default function ProductScreen() {
   const [formSettings, setFormSettings] = useState(false);
   // Parts turned off in the form settings are hidden for every product; what a product already has in them is kept.
   const hiddenParts = new Set(store.business?.productFormHidden ?? []);
-  const shows = (part: ProductFormPart) => !hiddenParts.has(part);
+  const stockInPlan = useStockInPlan();
+  const shows = (part: ProductFormPart) => !hiddenParts.has(part) && (part !== 'stock' || stockInPlan);
+  const plan = usePlan();
+  // Asked once, as the screen opens: the product saved here may be the last one the plan has room for.
+  const [wall] = useState(() => (existing ? null : plan.blockOf('product')));
   /** A new photo (data URI), null when removed, undefined when unchanged. */
   const [photo, setPhoto] = useState<string | null | undefined>(undefined);
   const savedPhoto = usePhoto(store.photoScope, existing?.id, existing?.photoAt);
@@ -242,11 +249,11 @@ export default function ProductScreen() {
 
   const gstHint = (paise: number) => (draft.rateIncludesTax
     ? `${formatInr(rateWithoutTax(paise, draft.taxRate, true))} + GST ${draft.taxRate}%`
-    : `${formatInr(rateWithTax(paise, draft.taxRate))} with GST ${draft.taxRate}%`);
+    : `${formatInr(rateWithTax(paise, draft.taxRate))} incl. GST ${draft.taxRate}%`);
   const rateHint = draft.ratePaise ? gstHint(draft.ratePaise) : 'Optional — fills the rate when you add it to an invoice';
   const purchaseHint = (paise: number) => (draft.purchaseIncludesTax
     ? `${formatInr(rateWithoutTax(paise, draft.taxRate, true))} + GST ${draft.taxRate}%`
-    : `${formatInr(rateWithTax(paise, draft.taxRate))} with GST ${draft.taxRate}%`);
+    : `${formatInr(rateWithTax(paise, draft.taxRate))} incl. GST ${draft.taxRate}%`);
   const variantsMode = draft.pricing === 'variants';
 
   // Variants start with two empty rows; going back to one rate asks before dropping filled ones.
@@ -337,6 +344,7 @@ export default function ProductScreen() {
       dialog.toast('Check the fields marked in red', 'danger');
       return;
     }
+    if (!existing && !(await plan.allow('product'))) return;
     setBusy(true);
     try {
       let photoAt = existing?.photoAt;
@@ -444,6 +452,8 @@ export default function ProductScreen() {
     );
   }
 
+  if (wall) return <PlanWall title={`New ${Word.toLowerCase()}`} block={wall} />;
+
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <ScreenHeader title={existing ? `Edit ${Word.toLowerCase()}` : `New ${Word.toLowerCase()}`} subtitle="Synced to your account" onBack={() => void leave()} right={store.business ? <IconButton icon="settings" accessibilityLabel="Form settings" onPress={() => setFormSettings(true)} /> : undefined} />
@@ -485,12 +495,12 @@ export default function ProductScreen() {
             </TextBlock>
           </View> : null}
           {variantsMode ? null : <MoneyField label="Sale rate per unit" paise={draft.ratePaise} onChange={(value) => set('ratePaise', value)} hint={rateHint} />}
-          <Segmented options={[{ value: 'without', label: 'Without GST' }, { value: 'with', label: 'With GST' }]} value={draft.rateIncludesTax ? 'with' : 'without'} onChange={(value) => set('rateIncludesTax', value === 'with')} />
+          <Segmented options={[{ value: 'without', label: 'Exclusive GST' }, { value: 'with', label: 'Inclusive GST' }]} value={draft.rateIncludesTax ? 'with' : 'without'} onChange={(value) => set('rateIncludesTax', value === 'with')} />
           {shows('purchase') ? <View style={{ gap: 7 }}>
             {variantsMode
               ? <TextBlock size={13} weight="semibold">Purchase rate</TextBlock>
               : <MoneyField label="Purchase rate per unit" paise={draft.purchasePaise} onChange={(value) => set('purchasePaise', value)} hint={draft.purchasePaise ? purchaseHint(draft.purchasePaise) : 'Optional — what you buy it at. Fills the rate on a purchase bill.'} />}
-            <Segmented options={[{ value: 'without', label: 'Without GST' }, { value: 'with', label: 'With GST' }]} value={draft.purchaseIncludesTax ? 'with' : 'without'} onChange={(value) => set('purchaseIncludesTax', value === 'with')} />
+            <Segmented options={[{ value: 'without', label: 'Exclusive GST' }, { value: 'with', label: 'Inclusive GST' }]} value={draft.purchaseIncludesTax ? 'with' : 'without'} onChange={(value) => set('purchaseIncludesTax', value === 'with')} />
             <TextBlock size={12} color={colors.mutedForeground}>{variantsMode ? 'Type each variant\'s purchase rate below. It is never shown in your catalogue.' : 'The purchase rate is never shown in your catalogue.'}</TextBlock>
           </View> : null}
           {variantsMode ? <>
@@ -505,11 +515,11 @@ export default function ProductScreen() {
                 </View>
                 {errors[`variant-${item.id}`] ? <TextBlock size={12} color={colors.dangerForeground}>{errors[`variant-${item.id}`]}</TextBlock> : null}
                 <View style={styles.row}>
-                  <View style={{ flex: 1 }}><MoneyField label={draft.rateIncludesTax ? 'Rate with GST' : 'Rate'} paise={item.ratePaise} onChange={(value) => setVariant(item.id, { ratePaise: value })} /></View>
+                  <View style={{ flex: 1 }}><MoneyField label={draft.rateIncludesTax ? 'Rate (incl. GST)' : 'Rate'} paise={item.ratePaise} onChange={(value) => setVariant(item.id, { ratePaise: value })} /></View>
                   <View style={{ flex: 1 }}><Field label="Item code" value={item.itemCode} onChangeText={(value) => setVariant(item.id, { itemCode: value.replace(/\s+/g, ' ').toUpperCase() })} autoCapitalize="characters" maxLength={40} placeholder="Optional" /></View>
                 </View>
                 {item.ratePaise ? <TextBlock size={12} color={colors.mutedForeground}>{gstHint(item.ratePaise)}</TextBlock> : null}
-                {shows('purchase') ? <MoneyField label={draft.purchaseIncludesTax ? 'Purchase rate with GST' : 'Purchase rate'} paise={item.purchasePaise} onChange={(value) => setVariant(item.id, { purchasePaise: value })} hint={item.purchasePaise ? purchaseHint(item.purchasePaise) : undefined} /> : null}
+                {shows('purchase') ? <MoneyField label={draft.purchaseIncludesTax ? 'Purchase rate (incl. GST)' : 'Purchase rate'} paise={item.purchasePaise} onChange={(value) => setVariant(item.id, { purchasePaise: value })} hint={item.purchasePaise ? purchaseHint(item.purchasePaise) : undefined} /> : null}
               </View>
             ))}
             {errors.variants ? <TextBlock size={12} color={colors.dangerForeground}>{errors.variants}</TextBlock> : null}
@@ -658,7 +668,7 @@ const QUICK_CHOICES: Record<string, string> = { size: '1/2, 3/4, 1' };
  */
 const FORM_PARTS: { part: ProductFormPart; title: string; detail: string; serviceDetail?: string; goodsOnly?: boolean }[] = [
   { part: 'stock', title: 'Stock', detail: 'Stock in hand and minimum stock', goodsOnly: true },
-  { part: 'purchase', title: 'Purchase rate', detail: 'What you buy it at, with or without GST' },
+  { part: 'purchase', title: 'Purchase rate', detail: 'What you buy it at, inclusive or exclusive of GST' },
   { part: 'category', title: 'Category', detail: 'Groups your list and catalogue' },
   { part: 'subCategory', title: 'Sub category', detail: 'A group inside the category' },
   { part: 'packing', title: 'Packing', detail: 'Pack, box pack or bag', goodsOnly: true },
@@ -672,6 +682,8 @@ function FormSettings({ visible, onClose, service }: { visible: boolean; onClose
   const store = useAppStore();
   const colors = useColors();
   const business = store.business;
+  const stockInPlan = useStockInPlan();
+  const stockPlan = planWithMore(store.plan, 'stock')?.name;
   const hidden = business?.productFormHidden ?? [];
   const toggle = (part: ProductFormPart, on: boolean) => {
     if (!business) return;
@@ -683,14 +695,16 @@ function FormSettings({ visible, onClose, service }: { visible: boolean; onClose
       <View style={{ paddingHorizontal: 18 }}>
         {FORM_PARTS.filter((item) => !(service && item.goodsOnly)).map((item) => {
           const needsCategory = item.part === 'subCategory' && hidden.includes('category');
-          const on = !hidden.includes(item.part) && !needsCategory;
+          const notInPlan = item.part === 'stock' && !stockInPlan;
+          const off = needsCategory || notInPlan;
+          const on = !hidden.includes(item.part) && !off;
           return (
             <View key={item.part} style={[styles.settingRow, { borderColor: colors.border }]}>
               <View style={{ flex: 1, gap: 2 }}>
-                <TextBlock size={14} weight="semibold" color={needsCategory ? colors.mutedForeground : undefined}>{item.title}</TextBlock>
-                <TextBlock size={12} color={colors.mutedForeground}>{needsCategory ? 'Turn on Category to use it.' : (service && item.serviceDetail) || item.detail}</TextBlock>
+                <TextBlock size={14} weight="semibold" color={off ? colors.mutedForeground : undefined}>{item.title}</TextBlock>
+                <TextBlock size={12} color={colors.mutedForeground}>{notInPlan ? (stockPlan ? `Not in your plan. You get it from the ${stockPlan} plan.` : 'This is not in your plan') : needsCategory ? 'Turn on Category to use it.' : (service && item.serviceDetail) || item.detail}</TextBlock>
               </View>
-              <Switch value={on} disabled={needsCategory} onValueChange={(value) => toggle(item.part, value)} trackColor={{ false: colors.border, true: colors.primary }} thumbColor="#ffffff" accessibilityLabel={item.title} testID={`form-part-${item.part}`} />
+              <Switch value={on} disabled={off} onValueChange={(value) => toggle(item.part, value)} trackColor={{ false: colors.border, true: colors.primary }} thumbColor="#ffffff" accessibilityLabel={item.title} testID={`form-part-${item.part}`} />
             </View>
           );
         })}
@@ -815,7 +829,7 @@ function VariantMaker({ visible, onClose, service, saved, withTax, taken, room, 
           <View style={{ gap: 10 }}>
             <View style={{ gap: 3 }}>
               <TextBlock size={15} weight="bold">Rate and item code of each variant</TextBlock>
-              <TextBlock size={12} color={colors.mutedForeground}>{withTax ? 'Type each rate with GST. The item code is optional.' : 'Type each rate without GST. The item code is optional.'}</TextBlock>
+              <TextBlock size={12} color={colors.mutedForeground}>{withTax ? 'Type each rate inclusive of GST. The item code is optional.' : 'Type each rate exclusive of GST. The item code is optional.'}</TextBlock>
             </View>
             {fresh.map((name, index) => {
               const entry = entries[name.toLowerCase()];
@@ -823,7 +837,7 @@ function VariantMaker({ visible, onClose, service, saved, withTax, taken, room, 
                 <View key={name.toLowerCase()} style={[styles.variant, { borderColor: colors.border }]}>
                   <TextBlock size={14} weight="semibold">{name}</TextBlock>
                   <View style={styles.row}>
-                    <View style={{ flex: 1 }}><MoneyField label={withTax ? 'Rate with GST' : 'Rate'} paise={entry?.ratePaise ?? 0} onChange={(value) => setEntry(name, { ratePaise: value })} /></View>
+                    <View style={{ flex: 1 }}><MoneyField label={withTax ? 'Rate (incl. GST)' : 'Rate'} paise={entry?.ratePaise ?? 0} onChange={(value) => setEntry(name, { ratePaise: value })} /></View>
                     <View style={{ flex: 1 }}><Field label="Item code" value={entry?.itemCode ?? ''} onChangeText={(value) => setEntry(name, { itemCode: value.replace(/\s+/g, ' ').toUpperCase() })} autoCapitalize="characters" maxLength={40} placeholder="Optional" testID={`variant-maker-code-${index}`} /></View>
                   </View>
                 </View>

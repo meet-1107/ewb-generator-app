@@ -1,6 +1,7 @@
 import { directory, type DirectoryUser } from "./admin-directory";
 import { metricsReady } from "./admin-counters";
 import { listWorkspaceIds, peekWorkspace, queryLogs, queryUserIndex, readDoc, type CreditPurchase, type EwbRecord, type LogRecord, type WalletEntry, type Workspace } from "./store";
+import { planState } from "./account-plan";
 import { suspendedAccounts } from "./suspensions";
 import { clientMixOf, clientsOf, type ClientKind, type ClientMix } from "./clients";
 
@@ -191,8 +192,9 @@ export function rowFor(uid: string, account: DirectoryUser | undefined, workspac
       invoicesLast30: docs.last30,
       lastInvoiceAt: docs.lastAt,
       lastActivityAt: activity.sort().at(-1) ?? null,
-      planId: workspace?.subscription.planId ?? "free",
-      planState: workspace?.subscription.entitlementState ?? "trial",
+      // "credits": no plan yet (used only from the website or an app from before plans).
+      planId: workspace?.plan?.id ?? "credits",
+      planState: workspace?.plan ? planState(workspace.plan) : "credits",
       clients: clientsOf(workspace ?? {}),
       clientMix: clientMixOf(clientsOf(workspace ?? {})),
       signupClient: workspace?.signupClient ?? "android",

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Linking, Pressable, Share, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { Feather } from '@expo/vector-icons';
@@ -8,12 +8,12 @@ import { Button, Card, Divider, EmptyState, Field, IconButton, ListRow, LoadMore
 import { useDialog } from '@/components/Dialog';
 import { useColors } from '@/hooks/useColors';
 import { useGstinVerify } from '@/hooks/useGstinVerify';
+import { usePlan } from '@/hooks/usePlan';
 import { useTransporterLookup } from '@/hooks/useTransporterLookup';
 import { nearEnd, useLoadMore } from '@/hooks/useLoadMore';
 import { useClosedGroups } from '@/state/closed-groups';
 import { baseStock, liveStock, stockKey, businessNameOf, byGroup, firmFor, firmOrMain, productsOfFirm, formatInr, formatQuantity, groupKey, isServiceProduct, packingText, stockLevel, isLowStock, productLowStock, productStock, stockOf, rateWithoutTax, rateWithTax, partyRoles, partyGstinLine, partyOwnerName, GST_RATES, gstinProblem, STATES, stateForGstin, transporterIdProblem, UNIT_OPTIONS, toUqc, VEHICLE_PATTERN, type Party, type Product, type Transporter } from '@/lib/domain';
 import { usePhoto } from '@/lib/product-photos';
-import { api } from '@/lib/api';
 import { useAppStore } from '@/state/app-store';
 import { useStockMoves, useStockOn } from '@/state/stock';
 import { AccountButton } from '@/components/Brand';
@@ -41,12 +41,6 @@ const TABS: Partial<Record<Kind, { label: string; singular: string; empty: strin
 
 type Draft = Record<string, unknown>;
 const NOTHING_HIDDEN: ReadonlySet<string> = new Set();
-/** "98765 43210", "+91 98765 43210", "098765 43210" → "9876543210"; '' when it is not an Indian mobile. */
-const mobileOf = (value: unknown) => {
-  const digits = String(value ?? '').replace(/\D/g, '');
-  const ten = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits.length === 11 && digits.startsWith('0') ? digits.slice(1) : digits;
-  return /^[6-9]\d{9}$/.test(ten) ? ten : '';
-};
 
 /** Saved parties, products or transporters. `tab`: shown as a bottom tab (no back button, room for the tab bar). */
 export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: boolean }) {
@@ -76,6 +70,7 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
   const [addChoice, setAddChoice] = useState(false);
   const [fromFirms, setFromFirms] = useState(false);
   const { verify, verifying } = useGstinVerify();
+  const plan = usePlan();
   const transporterLookup = useTransporterLookup();
   /** A transporter's ID is typed first: its name (and phone) fill in when known or found. */
   const fillTransporter = async (transporterId: string) => {
@@ -185,33 +180,6 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
     setDraft(null);
   };
 
-  /**
-   * A customer's own order link, sent on WhatsApp to their mobile: only that number can order through it (the
-   * catalogue of the firm chosen now). The party as saved is used, so changes are saved first.
-   */
-  const [sendingLink, setSendingLink] = useState(false);
-  const sendOrderLink = async () => {
-    const saved = draft?.id ? store.parties.find((item) => item.id === draft.id) : undefined;
-    if (!saved || !firmGstin) return;
-    const mobile = mobileOf(saved.phone);
-    if (String(draft?.phone ?? '') !== String(saved.phone ?? '') || String(draft?.name ?? '') !== String(saved.name ?? '')) {
-      return dialog.alert({ title: 'Save your changes first', message: 'Save this party, then send the order link.', tone: 'warning' });
-    }
-    if (!mobile) return dialog.alert({ title: 'Add a mobile number first', message: 'Only this mobile number can order with the link. Type it in Phone, save, then send the link.', tone: 'warning' });
-    setSendingLink(true);
-    try {
-      await store.syncNow();
-      const { url } = await api.personalLink(firmGstin, saved.id);
-      const message = `${firmName || 'Our'} products: see them and send your order here. This link is only for ${saved.name}.\n${url}`;
-      const opened = await Linking.openURL(`https://wa.me/91${mobile}?text=${encodeURIComponent(message)}`).then(() => true, () => false);
-      if (!opened) await Share.share({ message }).catch(() => undefined);
-    } catch (error) {
-      dialog.toast(error instanceof Error ? error.message : 'Could not make the link. Try again.', 'danger');
-    } finally {
-      setSendingLink(false);
-    }
-  };
-
   const remove = async () => {
     if (!draft?.id) return;
     const ok = await dialog.confirm({ title: `Delete ${draft.name}?`, message: 'Existing invoices keep their copy of these details.', confirmLabel: 'Delete', tone: 'danger', icon: 'trash-2' });
@@ -225,7 +193,9 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
   };
 
   // Products and services have their own screen (photo, variants, details…); parties and transporters open the sheet.
-  const add = () => {
+  const add = async () => {
+    // Adding another firm's product is not a new one: with other firms the choice comes first, and app/product.tsx asks.
+    if (kind === 'products' ? !otherFirmCount && !(await plan.allow('product')) : !(await plan.allow(kind === 'parties' ? 'party' : 'document'))) return;
     if (kind === 'products') {
       if (otherFirmCount) setAddChoice(true);
       else router.push({ pathname: '/product', params: { kind: side ? 'service' : 'goods' } });
@@ -270,12 +240,12 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
           </Card>
         ) : null}
         {filtered.length ? <LoadMore remaining={listed - list.limit} loading={list.loading} onPress={() => list.more(listed)} noun={`more ${label.toLowerCase()}`} /> : (
-          <Card><EmptyState icon={icon} title={query ? 'No matches' : `No ${label.toLowerCase()} yet`} body={query ? 'Try another search.' : tabs?.[side]?.empty ?? meta.empty} action={!query ? <Button title={`Add ${singular}`} icon="plus" onPress={add} /> : undefined} /></Card>
+          <Card><EmptyState icon={icon} title={query ? 'No matches' : `No ${label.toLowerCase()} yet`} body={query ? 'Try another search.' : tabs?.[side]?.empty ?? meta.empty} action={!query ? <Button title={`Add ${singular}`} icon="plus" onPress={() => void add()} /> : undefined} /></Card>
         )}
       </KeyboardAwareScrollViewCompat>
 
       <Pressable
-        onPress={add}
+        onPress={() => void add()}
         accessibilityRole="button"
         accessibilityLabel={`Add ${singular}`}
         testID={`add-${meta.singular}`}
@@ -335,6 +305,7 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
               {draft.verified ? (
                 <StatusPill label={`Verified · ${(draft.verified as { status: string }).status}`} tone={(draft.verified as { status: string }).status.toLowerCase() === 'active' ? 'green' : 'red'} icon="check" />
               ) : null}
+              <Field label="Phone" {...field('phone')} keyboardType="phone-pad" testID="party-phone" />
               <Field label="Business name" required {...field('name')} autoCapitalize="words" testID="saved-name" />
               {/* The owner's legal name from the GST network, shown with the verification. */}
               {draft.verified && (draft.verified as { legalName: string }).legalName ? (
@@ -351,13 +322,6 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
                 <View style={{ flex: 1.3 }}><SelectField label="State" value={String(draft.state ?? '')} placeholder="Choose" options={stateOptions} onSelect={(value) => setDraft({ ...draft, state: value })} /></View>
                 <View style={{ flex: 1 }}><Field label="PIN code" {...field('pincode')} keyboardType="number-pad" maxLength={6} /></View>
               </View>
-              <Field label="Phone" {...field('phone')} keyboardType="phone-pad" />
-              {draft.id && draftWord !== 'supplier' ? (
-                <View style={{ gap: 6 }}>
-                  <Button title="Send order link on WhatsApp" icon="link" variant="outline" onPress={() => void sendOrderLink()} loading={sendingLink} disabled={sendingLink} testID="party-order-link" />
-                  <TextBlock size={11} color={colors.mutedForeground}>{`This customer's own order link for ${firmName || 'your catalogue'}. Only the mobile number above can order with it.`}</TextBlock>
-                </View>
-              ) : null}
             </> : null}
             {kind === 'products' ? <>
               <View style={{ flexDirection: 'row', gap: 10 }}>
@@ -636,7 +600,7 @@ function VariantRates({ product, scope, onClose, onEdit, onStock }: { product: P
       {product ? (
         <View style={{ paddingHorizontal: 18, gap: 10 }}>
           <TextBlock size={12} weight="semibold" color={colors.mutedForeground}>
-            {`${count} ${count === 1 ? 'variant' : 'variants'} · rate per ${product.unit}, ${product.rateIncludesTax ? 'with GST' : 'without GST'}`}
+            {`${count} ${count === 1 ? 'variant' : 'variants'} · rate per ${product.unit}, ${product.rateIncludesTax ? 'inclusive of GST' : 'exclusive of GST'}`}
           </TextBlock>
           <View style={[styles.rates, { borderColor: colors.border }]}>
             {variants.map((variant, index) => {
@@ -653,7 +617,7 @@ function VariantRates({ product, scope, onClose, onEdit, onStock }: { product: P
                     <TextBlock size={15} weight="bold" color={paise ? undefined : colors.mutedForeground}>{paise ? formatInr(paise) : 'No rate'}</TextBlock>
                     {paise ? (
                       <TextBlock size={12} color={colors.mutedForeground}>
-                        {product.rateIncludesTax ? `${formatInr(rateWithoutTax(paise, product.taxRate, true))} + GST ${product.taxRate}%` : `${formatInr(rateWithTax(paise, product.taxRate))} with GST ${product.taxRate}%`}
+                        {product.rateIncludesTax ? `${formatInr(rateWithoutTax(paise, product.taxRate, true))} + GST ${product.taxRate}%` : `${formatInr(rateWithTax(paise, product.taxRate))} incl. GST ${product.taxRate}%`}
                       </TextBlock>
                     ) : null}
                   </View>

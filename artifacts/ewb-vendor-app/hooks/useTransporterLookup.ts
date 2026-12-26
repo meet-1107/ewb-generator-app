@@ -39,7 +39,7 @@ export function useTransporterLookup() {
       return null;
     }
     if (!canVerify) return null;
-    const details = await verify(id);
+    const details = await verify(id, 'transporter');
     return details ? { name: businessNameOf(details) } : null;
   }, [canVerify, dialog, store.invoices, store.transporters, verify]);
 

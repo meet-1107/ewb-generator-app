@@ -1,10 +1,11 @@
 import { directory } from "./admin-directory";
 import { logger } from "./logger";
 import { mailer } from "./mailer";
+import { PERIOD_NAMES, type PlanPeriod } from "./plans";
 import { peekWorkspace, readDoc, withDoc, withDocPair, withWorkspace } from "./store";
 
 /**
- * Invoices for credit purchases, numbered in one series per Indian financial year
+ * Invoices for payments (subscription plans, and credits before them), numbered in one series per Indian financial year
  * (EWE/2026-27/0001, EWE/2026-27/0002, …). Each invoice keeps a copy of the buyer's
  * details at the time of payment, so later profile edits do not change old invoices.
  */
@@ -27,6 +28,8 @@ export type BillingInvoice = {
   paymentId: string | null;
   provider: "razorpay" | "sandbox" | "upi" | "play";
   credits: number;
+  /** Paid for a subscription plan (then `credits` is 0). */
+  plan?: { id: string; name: string; period: PlanPeriod };
   amountPaise: number;
   ratePaise: number;
   buyer: { name: string; gstin: string; address: string; state: string; pincode: string; email: string; phone: string };
@@ -88,6 +91,7 @@ export async function issueBillingInvoice(workspaceId: string, purchaseId: strin
       paymentId: purchase.paymentId ?? null,
       provider: purchase.provider,
       credits: purchase.credits,
+      ...(purchase.plan ? { plan: purchase.plan } : {}),
       amountPaise: purchase.amountPaise,
       ratePaise: Math.round(purchase.amountPaise / Math.max(purchase.credits, 1)),
       buyer: {
@@ -172,11 +176,11 @@ export function billingInvoiceText(invoice: BillingInvoice) {
     ``,
     `Invoice: ${invoice.number}`,
     `Date: ${date(invoice.paidAt, true)}`,
-    `Credits: ${invoice.credits}`,
+    invoice.plan ? `Plan: ${invoice.plan.name}, ${PERIOD_NAMES[invoice.plan.period]}` : `Credits: ${invoice.credits}`,
     `Amount paid: ${inr(invoice.amountPaise)}`,
     invoice.paymentId ? `Payment ID: ${invoice.paymentId}` : "",
     ``,
-    `You can see all your invoices in the app: Wallet → Billing invoices.`,
+    `You can see all your invoices in the app: ${invoice.plan ? "Subscription plan" : "Wallet"} → Billing invoices.`,
     ``,
     `${SELLER.name}, ${SELLER.address} · ${SELLER.email}`,
   ].filter((line, index, lines) => line || lines[index - 1]).join("\n");
@@ -192,7 +196,7 @@ export function billingInvoiceHtml(invoice: BillingInvoice, { email = false } = 
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Invoice ${esc(invoice.number)}</title>
 <style>@page{margin:14mm}body{margin:0}@media (max-width:520px){.stack td{display:block!important;width:100%!important;text-align:left!important}}</style></head>
 <body style="margin:0;padding:${email ? "24px 12px" : "0"};background:${email ? "#eef3f0" : "#ffffff"};font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;color:${ink};">
-${email ? `<div style="max-width:640px;margin:0 auto 14px;font-size:15px;line-height:1.5;color:${ink};">Hi${buyer.name ? ` ${esc(buyer.name)}` : ""},<br>Thank you for your payment. Your credits have been added to your E-Way Easy wallet. Your invoice is below.</div>` : ""}
+${email ? `<div style="max-width:640px;margin:0 auto 14px;font-size:15px;line-height:1.5;color:${ink};">Hi${buyer.name ? ` ${esc(buyer.name)}` : ""},<br>Thank you for your payment. ${invoice.plan ? `Your ${esc(invoice.plan.name)} plan is on.` : "Your credits have been added to your E-Way Easy wallet."} Your invoice is below.</div>` : ""}
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:640px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid ${line};border-collapse:separate;">
   <tr><td style="background:${green};padding:22px 24px;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" class="stack"><tr>
@@ -243,8 +247,8 @@ ${email ? `<div style="max-width:640px;margin:0 auto 14px;font-size:15px;line-he
         <td style="padding:10px 12px;font-size:12px;font-weight:700;color:#fff;text-align:right;">Amount</td>
       </tr>
       <tr>
-        <td style="${cell}"><b>Wallet credits</b><br><span style="color:${muted};font-size:12px;">E-Way Easy prepaid credits</span></td>
-        <td style="${cell}text-align:right;white-space:nowrap;">${invoice.credits.toLocaleString("en-IN")}</td>
+        <td style="${cell}">${invoice.plan ? `<b>${esc(invoice.plan.name)} plan</b><br><span style="color:${muted};font-size:12px;">E-Way Easy subscription, ${PERIOD_NAMES[invoice.plan.period]}</span>` : `<b>Wallet credits</b><br><span style="color:${muted};font-size:12px;">E-Way Easy prepaid credits</span>`}</td>
+        <td style="${cell}text-align:right;white-space:nowrap;">${invoice.plan ? 1 : invoice.credits.toLocaleString("en-IN")}</td>
         <td style="${cell}text-align:right;white-space:nowrap;">${inr(invoice.ratePaise)}</td>
         <td style="${cell}text-align:right;font-weight:700;white-space:nowrap;">${inr(invoice.amountPaise)}</td>
       </tr>
@@ -261,7 +265,7 @@ ${email ? `<div style="max-width:640px;margin:0 auto 14px;font-size:15px;line-he
       <tr><td style="padding:4px 16px;font-size:13px;color:${muted};">Paid on</td><td style="padding:4px 16px;font-size:13px;text-align:right;">${date(invoice.paidAt, true)}</td></tr>
       <tr><td style="padding:4px 16px;font-size:13px;color:${muted};">Method</td><td style="padding:4px 16px;font-size:13px;text-align:right;">${invoice.provider === "razorpay" ? "Online · Razorpay" : invoice.provider === "upi" ? "UPI" : invoice.provider === "play" ? "Google Play" : "Test purchase"}</td></tr>
       ${invoice.paymentId ? `<tr><td style="padding:4px 16px;font-size:13px;color:${muted};">Payment ID</td><td style="padding:4px 16px;font-size:13px;text-align:right;font-family:monospace;">${esc(invoice.paymentId)}</td></tr>` : ""}
-      <tr><td style="padding:4px 16px 12px;font-size:13px;color:${muted};">Credits added</td><td style="padding:4px 16px 12px;font-size:13px;text-align:right;font-weight:700;">+${invoice.credits.toLocaleString("en-IN")}</td></tr>
+      <tr><td style="padding:4px 16px 12px;font-size:13px;color:${muted};">${invoice.plan ? "Plan" : "Credits added"}</td><td style="padding:4px 16px 12px;font-size:13px;text-align:right;font-weight:700;">${invoice.plan ? `${esc(invoice.plan.name)}, ${PERIOD_NAMES[invoice.plan.period]}` : `+${invoice.credits.toLocaleString("en-IN")}`}</td></tr>
     </table>
   </td></tr>
 

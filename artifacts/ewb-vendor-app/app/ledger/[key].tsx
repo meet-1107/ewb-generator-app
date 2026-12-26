@@ -11,6 +11,7 @@ import { useColors } from '@/hooks/useColors';
 import { businessForGstin, formatDate, formatInr, today } from '@/lib/domain';
 import { shareHtmlAsPdf } from '@/lib/documents';
 import { CASH, drCr, partyKey, partyStatement, partyStatementForRange, scopedEntries } from '@/lib/ledger';
+import { usePlan } from '@/hooks/usePlan';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
 import { useFinancialYear } from '@/state/financial-year';
 
@@ -61,6 +62,7 @@ export default function PartyStatementScreen() {
     setDraft(draftFromEntry(entry));
   };
 
+  const plan = usePlan();
   const saveOpening = async () => {
     if (!opening) return;
     await store.saveEntry({ id: opening.id, createdAt: opening.createdAt, kind: 'opening', account: '', amountPaise: opening.side === 'pay' ? -opening.amountPaise : opening.amountPaise, date: opening.date, partyName: statement.name, partyGstin: statement.gstin || undefined, gstin: store.activeGstin || undefined });
@@ -118,7 +120,7 @@ export default function PartyStatementScreen() {
         amount={`${formatInr(Math.abs(balance))} ${drCr(balance)}`}
         detail={`${fy.range.label} · ${statement.rows.length} entr${statement.rows.length === 1 ? 'y' : 'ies'} · as on ${formatDate(asOf)}`}
         action={openingEntry ? undefined : 'Set opening'}
-        onAction={() => setOpening({ amountPaise: 0, side: 'receive', date: fy.range.from })}
+        onAction={() => void plan.allow('document').then((ok) => { if (ok) setOpening({ amountPaise: 0, side: 'receive', date: fy.range.from }); })}
       />
 
       <View style={[styles.table, { backgroundColor: colors.card, borderColor: colors.border }]}>

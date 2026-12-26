@@ -1,4 +1,4 @@
-/** Where a notification opens: the wallet, or one e-way bill. */
+/** Where a notification opens. 'wallet': the subscription plan and its payments (the name is from when credits were sold). */
 /** home / setup (portal login) / invoice (new invoice) come from reminders to come back; order: one catalogue order. */
 export type NoticeRoute = 'wallet' | 'ewb' | 'support' | 'home' | 'setup' | 'invoice' | 'order';
 export const NOTICE_ROUTES: NoticeRoute[] = ['wallet', 'ewb', 'support', 'home', 'setup', 'invoice', 'order'];

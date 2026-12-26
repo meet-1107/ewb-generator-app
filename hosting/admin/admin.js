@@ -1014,7 +1014,7 @@
           h("dt", {}, "Environment"), h("dd", {}, health.environment), h("dt", {}, "Sign-in"), h("dd", {}, health.authMode), h("dt", {}, "Database"), h("dd", {}, `${health.store} · `, badge("ok", "reachable")),
           h("dt", {}, "E-way bill provider"), h("dd", {}, health.ewbProvider ? [health.ewbProvider.label, " ", health.ewbProvider.sandbox ? badge("warn", "test mode") : badge("ok", "live")] : [badge("bad", "not configured"), " ", health.ewbProviderSetting === "gstinapi" ? (health.gstinapi.configured ? "" : "GSTINAPI_KEY is empty") : `EWB_PROVIDER is ${health.ewbProviderSetting}. Set EWB_PROVIDER=gstinapi in functions/.env and deploy.`]),
           h("dt", {}, "GSTIN lookups"), h("dd", {}, yes(health.gstinapi.configured)), h("dt", {}, "Razorpay"), h("dd", {}, yes(health.razorpay.configured), " webhook secret ", yes(health.razorpay.webhookSecret, "set")),
-          h("dt", {}, "Distance lookup"), h("dd", {}, yes(health.distanceLookup)), h("dt", {}, "Plan billing"), h("dd", {}, health.billingMode))),
+          h("dt", {}, "Distance lookup"), h("dd", {}, yes(health.distanceLookup)), h("dt", {}, "Google Play plans"), h("dd", {}, yes(health.playBilling, "On")))),
         h("div", { class: "card" }, h("h2", {}, "Last activity"), h("dl", { class: "kv" },
           h("dt", {}, "Last API call"), h("dd", {}, health.lastApiCall ? [when(health.lastApiCall.at), " ", badge(health.lastApiCall.outcome), " ", health.lastApiCall.operation] : "none yet"),
           h("dt", {}, "Last bill generated"), h("dd", {}, health.lastSuccessfulGenerate ? when(health.lastSuccessfulGenerate.at) : "none in 30 days"),
@@ -1023,7 +1023,7 @@
           h("dt", {}, "Dashboard data"), h("dd", {}, `built ${when(health.snapshotBuiltAt)}, refreshed every minute`))),
         h("div", { class: "card" }, h("h2", {}, "Prices"), h("dl", { class: "kv" }, h("dt", {}, "1 credit"), h("dd", {}, inr(health.pricing.creditPricePaise)), h("dt", {}, "Packs"), h("dd", {}, health.pricing.packs.join(", ")),
           h("dt", {}, "Costs"), h("dd", {}, Object.entries(health.creditCosts).map(([action, cost]) => `${action} ${cost}`).join(" · ")))),
-        subs ? h("div", { class: "card" }, h("h2", {}, "Plans"), h("p", { class: "note", style: "margin-top:0" }, subs.sold ? "Paid plans are on sale." : "Paid plans are not sold (display only); customers pay with credits."),
+        subs ? h("div", { class: "card" }, h("h2", {}, "Plans"), h("p", { class: "note", style: "margin-top:0" }, `${subs.sold ? "Plans are on sale in Google Play." : "Google Play payments are off on this server."} "credits" are accounts not opened in an app with plans yet; they pay with credits.`),
           table([{ label: "Plan · state", key: "key" }, { label: "Accounts", num: true, key: "count" }], Object.entries(subs.counts).map(([key, count]) => ({ key, count })))) : null,
         await appVersionCard()));
 
@@ -1271,7 +1271,8 @@
     const suspended = u.suspended || u.disabled;
     const actions = h("div", { class: "filters", style: "margin:0" },
       canDo("support") ? h("button", { class: "btn", onclick: () => go(`support/${encodeURIComponent(uid)}`) }, "Send message") : null,
-      canDo("credits.adjust") ? h("button", { class: "btn primary", onclick: adjust }, "Adjust credits") : null,
+      canDo("credits.adjust") ? h("button", { class: "btn primary", onclick: givePlan }, "Give a plan") : null,
+      canDo("credits.adjust") ? h("button", { class: "btn", onclick: adjust }, "Adjust credits") : null,
       canDo("users.suspend") ? h("button", { class: `btn ${suspended ? "" : "danger"}`, onclick: suspend }, suspended ? "Reactivate account" : "Suspend account") : null);
     const tabs = [
       ["Profile", () => h("div", { class: "grid two" },
@@ -1282,8 +1283,10 @@
         h("div", { class: "card" }, h("h2", {}, "Business"), d.business ? h("dl", { class: "kv" }, h("dt", {}, "Name"), h("dd", {}, d.business.name || "—"), h("dt", {}, "GSTIN"), h("dd", { class: "mono" }, d.business.gstin || "—"),
           h("dt", {}, "State"), h("dd", {}, d.business.state || "—"), h("dt", {}, "Address"), h("dd", {}, [d.business.address, d.business.pincode].filter(Boolean).join(" ") || "—"), h("dt", {}, "Phone"), h("dd", {}, d.business.phone || "—"),
           h("dt", {}, "Portal logins"), h("dd", {}, d.portalLogins.length ? d.portalLogins.map((login) => `${login.gstin} (saved ${day(login.updatedAt)})`).join(", ") : "none")) : h("p", { class: "note" }, u.businessName ? `${u.businessName}` : "Business details are not available to your role, or not set up yet.")),
-        d.subscription ? h("div", { class: "card" }, h("h2", {}, "Plan"), h("dl", { class: "kv" }, h("dt", {}, "Plan"), h("dd", {}, d.subscription.planId), h("dt", {}, "State"), h("dd", {}, d.subscription.entitlementState), h("dt", {}, "Renews / trial ends"), h("dd", {}, day(d.subscription.renewalAt)),
-          h("dt", {}, "Bills this month"), h("dd", {}, num(d.subscription.usageCount))), h("p", { class: "note" }, "Plans are display-only; billing is by credits.")) : null)],
+        h("div", { class: "card" }, h("h2", {}, "Plan"), d.plan ? h("dl", { class: "kv" }, h("dt", {}, "Plan"), h("dd", {}, d.plan.plan.name, " ", badge(d.plan.state === "ended" ? "unknown" : "ok", d.plan.state)),
+          h("dt", {}, d.plan.state === "ended" ? "Ended" : d.plan.renews ? "Renews" : "Ends"), h("dd", {}, day(d.plan.endsAt)), h("dt", {}, "Paid through"), h("dd", {}, { play: "Google Play", admin: "Given by an admin", sandbox: "Test server" }[d.plan.source] || "Free trial"),
+          h("dt", {}, d.plan.plan.id === "trial" ? "Used in the trial" : "Used this month"), h("dd", {}, `${num(d.plan.usage.ewb)} e-way bills · ${num(d.plan.usage.einvoice)} e-invoices · ${num(d.plan.usage.orders)} orders`),
+          h("dt", {}, "Bought credits left"), h("dd", {}, num(d.plan.oldCredits))) : h("p", { class: "note" }, "No plan yet: this account has not opened an app with plans, and pays with credits.")))],
       ["Usage", () => h("div", {}, h("div", { class: "grid kpis" }, tile("Sales invoices", num(u.invoiceCount), `${num(u.invoicesLast30)} in last 30 days · last ${day(u.lastInvoiceAt)}`), tile("Purchase bills", num(u.purchaseCount), `${num(u.draftCount)} drafts`), tile("Bills generated", num(u.ewbTotal), `${num(u.ewbActive)} active · ${num(u.ewbCancelled)} cancelled`), tile("Submissions rejected", num(d.attempts.rejected)), tile("Outcome unknown", num(d.attempts.unknown)), tile("Still pending", num(d.attempts.pending)),
         d.api ? tile("API calls (90 days)", num(d.api.total), `${num(d.api.failed)} failed`) : null, tile("Last activity", day(u.lastActivityAt))),
         d.api ? h("div", { class: "card section" }, h("h2", {}, "API calls by operation (90 days)"), table([{ label: "Operation", key: "name", mono: true }, { label: "Requests", num: true, key: "total" }, { label: "Failed", num: true, key: "failed" }, { label: "Avg time", num: true, render: (r) => ms(r.avgMs) }], d.api.byOperation, { empty: "No API calls." })) : null)],
@@ -1315,6 +1318,20 @@
     put(panel, tabs[0][1]());
     put(body, h("div", { class: "page-head" }, h("div", {}, h("h1", {}, u.name || u.email || u.uid), h("p", {}, [u.email, u.businessName].filter(Boolean).join(" · "))), actions), tabBar, panel);
 
+    async function givePlan() {
+      const values = await formDialog({ title: "Give a plan", intro: "Starts now, without a payment, and replaces the plan the account has. The customer is notified, and the change is in the audit log.", submit: "Give the plan", fields: [
+        { name: "planId", label: "Plan", options: [["basic", "Basic"], ["basic_plus", "Basic+"], ["standard", "Standard"], ["pro", "Pro"], ["enterprise", "Enterprise"]] },
+        { name: "period", label: "For", options: [["month", "1 month"], ["half", "6 months"], ["year", "1 year"]] },
+        { name: "until", label: "Last day, if it is another one", type: "date", required: false },
+        { name: "reason", label: "Reason (for the audit log)", minlength: 5, placeholder: "e.g. Paid by bank transfer" },
+      ] });
+      if (!values) return;
+      try {
+        const result = await api(`/users/${encodeURIComponent(uid)}/plan`, { body: { planId: values.planId, period: values.period, reason: values.reason, ...(values.until ? { until: values.until } : {}) } });
+        toast(`Done. ${result.plan.plan.name} until ${day(result.plan.endsAt)}.`);
+        render();
+      } catch (error) { if (error.code !== "reauth_cancelled") toast(error.message); }
+    }
     async function adjust() {
       const values = await formDialog({ title: "Adjust credits", intro: `Current balance: ${num(u.balance)}. Use a negative number to remove credits. The change is recorded in the customer's ledger and the audit log.`, submit: "Apply", fields: [{ name: "credits", label: "Credits (+ to add, − to remove)", type: "number", min: -100000, max: 100000 }, { name: "reason", label: "Reason (shown in the ledger)", minlength: 5, placeholder: "e.g. Goodwill for failed bill on 12 Oct" }] });
       if (!values) return;
