@@ -41,7 +41,7 @@ export default function RatePrompt() {
           </View>
           <TextBlock size={20} weight="bold" style={{ textAlign: 'center' }}>Your e-way bills are done!</TextBlock>
           <TextBlock size={14} color={colors.mutedForeground} style={{ textAlign: 'center' }}>
-            If E-Way Easy saves you time, please rate us on the Play Store. It helps other businesses find us.
+            If EwayEasy saves you time, please rate us on the Play Store. It helps other businesses find us.
           </TextBlock>
           <View style={{ alignSelf: 'stretch', gap: 10, marginTop: 6 }}>
             <Button title="Rate now" icon="star" onPress={rate} testID="rate-now" />

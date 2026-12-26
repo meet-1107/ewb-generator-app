@@ -4,7 +4,6 @@ import { Feather } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
 import Constants from 'expo-constants';
 import { useColors } from '@/hooks/useColors';
-import { planLine } from '@/lib/plan';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
 import { useAuth } from '@/state/auth';
 import { useFinancialYear } from '@/state/financial-year';
@@ -14,6 +13,7 @@ import { Button, Card, Divider, Heading, ListRow, Notice, Page, SectionTitle, Sh
 import { useDialog } from '@/components/Dialog';
 import { LANGUAGES, setLanguage, tr, useLanguage } from '@/lib/i18n';
 import { BrandBar } from '@/components/Brand';
+import { PlanRow } from '@/components/PlanBanner';
 import { api, SUPPORT_EMAIL, type EinvoiceLogins, type EwbCredential } from '@/lib/api';
 import { einvoiceOn } from '@/lib/einvoice';
 import { openPlayStore } from '@/lib/play-store';
@@ -215,9 +215,7 @@ export default function AccountScreen() {
       <BrandBar />
       <Heading title="Account" />
 
-      <Card style={{ padding: 0, gap: 0 }}>
-        <ListRow icon="award" title="Subscription" detail={store.plan ? `${store.plan.plan.name} · ${planLine(store.plan)}` : 'See your plan and what it has'} onPress={() => router.push('/subscription')} testID="account-subscription" />
-      </Card>
+      <PlanRow info={store.plan} />
 
       <SectionTitle title="My business" />
       <Card style={{ padding: 0, gap: 0 }}>
@@ -293,13 +291,13 @@ export default function AccountScreen() {
       <Card style={{ padding: 0, gap: 0 }}>
         <ListRow icon="globe" title="Language · भाषा" detail={LANGUAGES.find((item) => item.id === language)?.name} onPress={() => void chooseLanguage()} testID="language" />
         <Divider inset={64} />
-        <ListRow icon="monitor" title="Use E-Way Easy on your computer" detail="Open ewayeasy.in/app in any browser. Same login, everything synced." onPress={() => void Linking.openURL('https://ewayeasy.in/app').catch(() => dialog.toast('Could not open the web app', 'danger'))} testID="web-app" />
+        <ListRow icon="monitor" title="Use EwayEasy on your computer" detail="Open ewayeasy.in/app in any browser. Same login, everything synced." onPress={() => void Linking.openURL('https://ewayeasy.in/app').catch(() => dialog.toast('Could not open the web app', 'danger'))} testID="web-app" />
         <Divider inset={64} />
         <ListRow icon="shield" title="Backup & security" detail={store.lastSyncAt ? `Last backup ${formatDate(store.lastSyncAt, true)}` : 'Your data, backups and login'} onPress={() => router.push('/backup')} testID="backup-security" />
         <Divider inset={64} />
         <ListRow icon="help-circle" title="Help & support" detail="Guides, FAQs and contact" onPress={() => router.push('/help')} />
         <Divider inset={64} />
-        <ListRow icon="star" title="Rate us" detail="Rate and review E-Way Easy on the Play Store" onPress={() => void openPlayStore(store.config?.androidUpdate?.storeUrl).catch(() => dialog.toast('Could not open the Play Store', 'danger'))} testID="rate-us" />
+        <ListRow icon="star" title="Rate us" detail="Rate and review EwayEasy on the Play Store" onPress={() => void openPlayStore(store.config?.androidUpdate?.storeUrl).catch(() => dialog.toast('Could not open the Play Store', 'danger'))} testID="rate-us" />
         <Divider inset={64} />
         <ListRow icon="lock" title="Privacy & terms" detail="How your data is handled" onPress={() => router.push({ pathname: '/help', params: { section: 'privacy' } })} />
         <Divider inset={64} />

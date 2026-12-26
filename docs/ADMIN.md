@@ -20,14 +20,14 @@ Removing an email from `SUPER_ADMIN_EMAILS` (and deploying) removes that super a
 | --- | --- | --- | --- | --- |
 | Overview, users, e-way bills | ✓ | ✓ | ✓ | ✓ |
 | Names, emails, full GSTINs | ✓ | ✓ | ✓ | masked |
-| Payments, credit ledger | ✓ | ✓ | ✓ | – |
-| Adjust credits, re-check payments | ✓ | ✓ | – | – |
+| Subscriptions, payments, old credit ledger | ✓ | ✓ | ✓ | – |
+| Give a plan, adjust credits, re-check payments | ✓ | ✓ | – | – |
 | API usage and provider quota | ✓ | – | – | ✓ |
 | Reconciliation, settings and health | ✓ | ✓ | – | ✓ |
 | Audit log, CSV exports | ✓ | ✓ | – | – |
 | Suspend accounts, manage admins | ✓ | – | – | – |
 
-High-risk changes (credit adjustments, suspensions, role changes) also need a sign-in within the last 15 minutes. The panel asks the admin to sign in again when it is older. Admin sessions end when the browser closes, or after 30 minutes without activity.
+High-risk changes (giving a plan, credit adjustments, suspensions, role changes) also need a sign-in within the last 15 minutes. The panel asks the admin to sign in again when it is older. Admin sessions end when the browser closes, or after 30 minutes without activity.
 
 ## Where each number comes from
 
@@ -39,18 +39,23 @@ High-risk changes (credit adjustments, suspensions, role changes) also need a si
 | Generation attempts, success rate | `ewb_generate` provider calls in the period (one per HTTP attempt) |
 | API requests, failures, timeouts, response times | `api_calls` log: one record per outbound request to gstinapi.in or Google Routes (each retry is its own record). Logging started with this release; earlier traffic is not counted. |
 | Provider credits left | `credits_remaining` as gstinapi.in last reported it on a response (`provider_status/gstinapi`). Shown with its report time; "Not reported" until then. Nothing is estimated. |
+| Plan, start date, end date, days left | The account's plan (`workspace.plan`). "On" or "over" is worked out when the page is read; a renewing plan stays on for up to 2 days after its end while Google has not been asked yet. |
+| Autopay (renews by itself) | What Google Play said when it was last asked: when the app is opened (at most once a day), and every hour from the plan's last day (`runPlanChecks`, in the `nudges` function). Someone who switches autopay off in Google Play is seen at the next check. |
+| Income a month (MRR) | Paid Google Play plans with autopay on now, at our list prices; 6 months and 1 year count for one month of them. Free trials, plans given by an admin and testers' purchases are not in it. |
 | Credits bought / welcome / adjusted / consumed | Wallet ledger entries in the period: `topup`, `grant`, `adjust`, and `charged` charges. Holds returned after a failed or unknown call count as "returned on failures", never as consumed. |
 | Outstanding credits | Sum of current wallet balances |
-| Payments, gross collected | Razorpay purchases with status `paid`, by paid time. Amounts are gross, as charged. Gateway fees and GST are not recorded by the app, so this is not revenue or profit. Sandbox test purchases are excluded. |
-| Webhook deliveries | `payment_events` log: every verified Razorpay delivery, plus refused signatures |
+| Payments, collected | Plan payments (Google Play, each renewal on its own) and older credit purchases with status `paid`, by paid time. A plan's amount is the order total Google reports, with discounts and taxes. When Google does not tell it, our list price is used and marked "our list price"; the service account then most likely lacks the Play Console permission to see orders. Gateway fees are not recorded, so this is not profit. Test purchases are excluded. |
+| Webhook deliveries | `payment_events` log: every verified Razorpay delivery, plus refused signatures. Plan payments are logged there too (`plan.paid`), for the list of latest payments. |
 
-Totals are built from all records at most once a minute and shared by all admin screens ("data as of" on each page).
+Totals are built from all records at most once a minute and shared by all admin screens ("data as of" on each page). When the counters are built (Settings & health), the Overview and Users pages read the user index instead. After a release that adds fields to it (plans did), press **Rebuild counters** once; until then the Overview says how many accounts are not counted yet.
 
 ## Reconciliation checks
 
 Each check is run per account; nothing is fixed automatically.
 - **Payments and credits:**
-  - a paid purchase with no credit entry;
+  - a plan paid for, on an account without a plan;
+  - a plan payment recorded at our list price because Google did not tell the amount (low);
+  - a paid credit purchase with no credit entry;
   - a purchase credited twice;
   - credits added without a payment;
   - a top-up that points to an unknown purchase;
@@ -70,6 +75,7 @@ Each check is run per account; nothing is fixed automatically.
 
 | Action | Who | What it does |
 | --- | --- | --- |
+| Give a plan | Super, Finance | Puts the account on a plan without a payment, for a period or until a day. Refused while a Google Play subscription of the account renews by itself. The customer is notified; needs a reason, which is audited. |
 | Adjust credits | Super, Finance | Adds or removes credits through the wallet ledger, in one transaction. It is applied once per request reference, never goes below zero, needs a reason, and is recorded in the customer's ledger, the account history and the admin audit log. |
 | Re-check payment | Super, Finance | Asks Razorpay for the link's real status. If it is paid, it credits once, the same way the webhook does. A payment can never be marked paid by hand. |
 | Suspend / reactivate | Super | Disables Firebase sign-in and revokes sessions. The API refuses the account within a minute. Data is kept. |
@@ -83,7 +89,7 @@ The `admin_audit` collection is append-only. Nothing in the app updates or delet
 - admin sign-ins (`admin.session`);
 - denied access and denied actions;
 - account views (`admin.user.view`);
-- credit adjustments, with the balance before and after;
+- plans given, and credit adjustments, with the plan or balance before and after;
 - suspensions, payment re-checks and role changes;
 - reconciliation runs and exports.
 
@@ -93,9 +99,8 @@ Each record has the admin, role, target, outcome, reason, correlation ID and IP 
 
 | Asked for | Status | What is needed |
 | --- | --- | --- |
-| Refunds, chargebacks | Not tracked | A refund flow and Razorpay `refund.*` webhooks |
-| Receipts / GST invoices for credit purchases | Not issued | Receipt generation |
-| Paid subscriptions | Display only, not sold | A billing integration |
+| Refunds, chargebacks | Not tracked: a refund made in Play Console does not change the payment here | Reading voided purchases from Google Play, and Razorpay `refund.*` webhooks |
+| Editable plan prices | Set in Play Console and `lib/plans.ts` together | – |
 | Editable credit packages and prices | Server settings (`CREDIT_PRICE_PAISE`, `CREDIT_PACKS_JSON`, `CREDIT_COSTS_JSON`) | Versioned price records, if prices should change from the panel |
 | Alerts (email on failure spikes, low quota) | Not built | A scheduled function and an email channel (Resend is already configured) |
 | Admin multi-factor sign-in | Not enforced | Firebase Identity Platform (MFA); then require it in `requireAdmin` |

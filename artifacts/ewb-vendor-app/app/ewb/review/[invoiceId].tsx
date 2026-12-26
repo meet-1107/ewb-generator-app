@@ -116,7 +116,7 @@ export default function EwbReviewScreen() {
     if (phase === 'uncertain' && !confirmedRetry) {
       const ok = await dialog.confirm({ title: 'Try submitting again?', message: 'We will reuse the same request ID, so the provider returns the existing bill instead of creating a duplicate if the first attempt went through.', confirmLabel: 'Submit again', icon: 'refresh-cw' });
       if (!ok) { inFlight.current = false; return; }
-    } else if (!(await plan.allow('ewb'))) {
+    } else if (!(await plan.allow('ewb', 1, true))) {
       inFlight.current = false;
       return;
     }

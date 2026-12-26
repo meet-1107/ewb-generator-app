@@ -50,7 +50,7 @@ export function noticeEwbGenerated(workspace: Workspace, ewb: { id: string; ewbN
 }
 
 export function noticeSupportReply(workspace: Workspace, text: string) {
-  return addNotice(workspace, { kind: "support", route: "support", title: "E-Way Easy support replied", body: text.length > 140 ? `${text.slice(0, 137)}…` : text });
+  return addNotice(workspace, { kind: "support", route: "support", title: "EwayEasy support replied", body: text.length > 140 ? `${text.slice(0, 137)}…` : text });
 }
 
 export function saveToken(workspace: Workspace, token: string, platform: string) {

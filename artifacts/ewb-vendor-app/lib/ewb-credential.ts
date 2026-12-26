@@ -107,7 +107,7 @@ const GSP = 'Chartered Information Systems Private Limited';
 /** The steps for the user's CA or accountant, who often makes this login: sent from the user's own WhatsApp. */
 export function caMessage(gstin: string, business?: string) {
   return [
-    `Please create the e-way bill API login for ${business ? `${business}, ` : ''}GSTIN ${gstin || '(my GSTIN)'}. I need it for E-Way Easy.`,
+    `Please create the e-way bill API login for ${business ? `${business}, ` : ''}GSTIN ${gstin || '(my GSTIN)'}. I need it for EwayEasy.`,
     '',
     '1. Log in at ewaybillgst.gov.in with the normal e-way bill login.',
     '2. Registration → For GSP → Send OTP (it comes to the registered mobile).',

@@ -5,11 +5,8 @@ import { Button, EmptyState, ScreenHeader } from '@/components/AppUI';
 import { useColors } from '@/hooks/useColors';
 import type { PlanBlock } from '@/lib/plan';
 
-/**
- * In place of a screen that makes something new, when the subscription plan does not allow it now: why, and the way to
- * the plans. `onContinue`: what can still be done there (a proforma invoice when the GST invoices are used up).
- */
-export function PlanWall({ title, block, continueLabel, onContinue }: { title: string; block: PlanBlock; continueLabel?: string; onContinue?: () => void }) {
+/** In place of a screen that adds something new, when the subscription plan does not allow it now: why, and the way to the plans. */
+export function PlanWall({ title, block }: { title: string; block: PlanBlock }) {
   const colors = useColors();
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
@@ -22,7 +19,6 @@ export function PlanWall({ title, block, continueLabel, onContinue }: { title: s
           action={(
             <View style={{ gap: 10 }}>
               <Button title="See plans" icon="award" onPress={() => router.replace('/subscription')} testID="plan-wall-plans" />
-              {onContinue && continueLabel ? <Button title={continueLabel} icon="file-text" variant="outline" onPress={onContinue} testID="plan-wall-continue" /> : null}
               <Button title="Go back" icon="arrow-left" variant="ghost" onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))} />
             </View>
           )}

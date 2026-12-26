@@ -54,7 +54,7 @@ export const TRIAL_MONTHS = 1;
 export const PLANS: Plan[] = [
   { id: "basic", name: "Basic", prices: rupees(49, 249, 499), limits: { ...OPEN, companies: 1, ewb: 0, einvoice: 0, catalogue: 50, orders: 0, stock: false } },
   { id: "basic_plus", name: "Basic+", prices: rupees(149, 799, 1499), limits: { ...OPEN, companies: 1, ewb: 20, einvoice: 0, catalogue: 50, orders: 0, stock: false } },
-  { id: "standard", name: "Standard", prices: rupees(299, 1499, 2999), limits: { ...OPEN, companies: 1, ewb: 20, einvoice: 0, catalogue: 300, orders: null, stock: true } },
+  { id: "standard", name: "Standard", prices: rupees(299, 1499, 2999), limits: { ...OPEN, companies: 1, ewb: 20, einvoice: 20, catalogue: 300, orders: null, stock: true } },
   { id: "pro", name: "Pro", prices: rupees(399, 1999, 3999), limits: { ...OPEN, companies: 1, ewb: 50, einvoice: 50, catalogue: 500, orders: null, stock: true } },
   { id: "enterprise", name: "Enterprise", prices: rupees(999, 4999, 9999), limits: { ...OPEN, companies: 1, ewb: 200, einvoice: 200, catalogue: null, orders: null, stock: true } },
 ];

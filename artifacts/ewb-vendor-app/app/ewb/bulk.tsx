@@ -88,7 +88,7 @@ export default function BulkEwbScreen() {
   const runGenerateAll = async () => {
     if (running || !ready.length) return;
     if (missingLogins.length) return setGuide(true);
-    if (!(await plan.allow('ewb', ready.length))) return;
+    if (!(await plan.allow('ewb', ready.length, true))) return;
     const ok = await dialog.confirm({
       title: `Generate ${ready.length} e-way bill${ready.length === 1 ? '' : 's'}?`,
       message: 'Each one is sent to the e-way bill portal. A bill that fails is not counted in your plan.',

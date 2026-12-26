@@ -1,7 +1,7 @@
 import { selectedDocumentDate } from '@/state/financial-year';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View } from 'react-native';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { Button, Field, MoneyField, Segmented, SelectField, SelectSheet, Sheet, TextBlock } from '@/components/AppUI';
 import { DateField } from '@/components/DateField';
 import { useDialog } from '@/components/Dialog';
@@ -76,16 +76,12 @@ export function EntrySheet({ draft, onClose, chooseAccount = false }: { draft: E
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [partyPicker, setPartyPicker] = useState(false);
   const plan = usePlan();
+  // The plan has ended: the plans open when a new entry is saved. The sheet steps aside for them and comes back as it was.
+  const [away, setAway] = useState(false);
+  useFocusEffect(useCallback(() => setAway(false), []));
   useEffect(() => {
-    // The plan has ended: nothing new, said before the sheet opens. Saved entries can still be changed.
-    if (draft && !draft.id && plan.blockOf('document')) {
-      onClose();
-      void plan.allow('document');
-      return;
-    }
     setForm(draft);
     setErrors({});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft]);
 
   const entries = useMemo(() => scopedEntries(store.entries, store.activeGstin), [store.entries, store.activeGstin]);
@@ -129,6 +125,10 @@ export function EntrySheet({ draft, onClose, chooseAccount = false }: { draft: E
     if (form.kind === 'transfer' && (!form.toAccount || form.toAccount === form.account)) problems.toAccount = 'Choose where the money went';
     setErrors(problems);
     if (Object.keys(problems).length) return;
+    if (!form.id && plan.blockOf('document')) {
+      setAway(true);
+      return void plan.allow('document', 1, true);
+    }
     // Money received settles a sales invoice; money paid settles a purchase bill. Never the other way.
     const linked = (form.kind === 'receipt' ? invoices : form.kind === 'payment' ? purchases : []).find((invoice) => invoice.id === form.invoiceId);
     const transfer = form.kind === 'transfer';
@@ -164,7 +164,7 @@ export function EntrySheet({ draft, onClose, chooseAccount = false }: { draft: E
 
   return (
     <Sheet
-      visible
+      visible={!away}
       onClose={onClose}
       title={`${title}${chooseAccount ? '' : ` · ${accountLabel(form.account, banks)}`}`}
       subtitle={form.kind === 'transfer' ? 'Money moved between your cash and bank' : form.kind === 'receipt' ? 'Money that came in' : 'Money that went out'}

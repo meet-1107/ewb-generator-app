@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { Button, Card, Chip, ChipRow, EmptyState, Field, Heading, IconButton, LoadMore, MoneyField, Page, SectionTitle, Segmented, SelectField, Sheet, TextBlock } from '@/components/AppUI';
 import { DateField } from '@/components/DateField';
@@ -61,7 +61,10 @@ export default function ExpensesScreen() {
   const accounts = [{ value: CASH, label: 'Cash' }, ...banks.map((bank) => ({ value: bank.id, label: accountLabel(bank.id, banks) }))];
 
   const plan = usePlan();
-  const openNew = async () => { if (!(await plan.allow('document'))) return; setErrors({}); setDraft({ category: '', customCategory: '', amountPaise: 0, date: fy.documentDate, gstRate: '0', account: CASH, note: '', reference: '' }); };
+  // The plan has ended: the plans open when a new expense is saved. The sheet steps aside for them and comes back as it was.
+  const [away, setAway] = useState(false);
+  useFocusEffect(useCallback(() => setAway(false), []));
+  const openNew = () => { setErrors({}); setDraft({ category: '', customCategory: '', amountPaise: 0, date: fy.documentDate, gstRate: '0', account: CASH, note: '', reference: '' }); };
   const openEdit = (entry: Entry) => {
     setErrors({});
     const typed = entry.category && !BUILT_IN.has(entry.category) && entry.category !== 'Other' ? entry.category : '';
@@ -90,6 +93,10 @@ export default function ExpensesScreen() {
     if (draft.amountPaise <= 0) problems.amountPaise = 'Enter the amount';
     setErrors(problems);
     if (Object.keys(problems).length) return;
+    if (!draft.id && plan.blockOf('document')) {
+      setAway(true);
+      return void plan.allow('document', 1, true);
+    }
     const gstPaise = gstIncluded(draft.amountPaise, Number(draft.gstRate));
     await store.saveEntry({
       id: draft.id,
@@ -144,7 +151,7 @@ export default function ExpensesScreen() {
         </Card>
       ) : null}
 
-      <Button title="Add expense" icon="plus" onPress={() => void openNew()} testID="expense-add" />
+      <Button title="Add expense" icon="plus" onPress={openNew} testID="expense-add" />
 
       <SectionTitle title={category ? `${category} · ${range.label}` : range.label} count={shown.length} />
       {shown.length ? (
@@ -170,7 +177,7 @@ export default function ExpensesScreen() {
       )}
 
       <Sheet
-        visible={Boolean(draft)}
+        visible={Boolean(draft) && !away}
         onClose={() => setDraft(null)}
         title={draft?.id ? 'Edit expense' : 'Add expense'}
         subtitle="Choose a category, then the amount"

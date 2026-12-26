@@ -14,7 +14,7 @@ const STEPS: { title: string; body: string }[] = [
   { title: 'Log in to the e-way bill portal', body: 'Open ewaybillgst.gov.in and sign in with your normal e-way bill username and password.' },
   { title: 'Open Registration → For GSP', body: 'In the left menu choose Registration, then For GSP. Tap Send OTP and enter the OTP sent to your registered mobile.' },
   { title: 'Add a new GSP login', body: 'Choose Add/New and select the GSP "Chartered Information Systems Pvt. Ltd." from the list. Then create a new API username and password. This is different from your normal portal login.' },
-  { title: 'Enter it in E-Way Easy', body: 'Come back here and save the API username and password. We check it with the portal before saving it securely.' },
+  { title: 'Enter it in EwayEasy', body: 'Come back here and save the API username and password. We check it with the portal before saving it securely.' },
 ];
 
 /** Numbered steps; used in the guide sheet and on the portal login screen. */
@@ -76,7 +76,7 @@ export function EwbLoginGuide({ visible, gstin, onClose }: { visible: boolean; g
     >
       <View style={{ gap: 14, paddingHorizontal: 18 }}>
         <TextBlock size={13} color={colors.mutedForeground} style={{ lineHeight: 19 }}>
-          E-Way Easy files e-way bills on the government portal using an API login that you create once for each GSTIN. It takes about 5 minutes.
+          EwayEasy files e-way bills on the government portal using an API login that you create once for each GSTIN. It takes about 5 minutes.
         </TextBlock>
         <Card onPress={() => void video.open()} accessibilityLabel="Watch the setup video" style={{ ...styles.video, backgroundColor: colors.primary }}>
           <View style={styles.play}><TextBlock size={20} color={colors.primary}>▶</TextBlock></View>

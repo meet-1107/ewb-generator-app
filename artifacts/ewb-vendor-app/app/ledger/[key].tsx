@@ -85,7 +85,7 @@ export default function PartyStatementScreen() {
     ${statement.rows.map((row) => `<tr><td>${esc(formatDate(row.date))}</td><td>${esc(row.title)}${row.detail ? `<div class="muted">${esc(row.detail)}</div>` : ''}</td><td class="n">${num(row.debit)}</td><td class="n">${num(row.credit)}</td><td class="n">${num(Math.abs(row.balance)) || '0'} ${drCr(row.balance)}</td></tr>`).join('')}
     </table>
     <div class="box"><span>${balance > 0 ? 'Balance due to us' : balance < 0 ? 'Balance payable by us' : 'Account settled'} · as on ${esc(formatDate(asOf))}</span><span class="big">${formatInr(Math.abs(balance))} ${drCr(balance)}</span></div>
-    <p class="muted" style="margin-top:18px">Computer-generated statement from E-Way Easy.</p>
+    <p class="muted" style="margin-top:18px">Computer-generated statement from EwayEasy.</p>
   </body></html>`;
 
   const sharePdf = async () => {

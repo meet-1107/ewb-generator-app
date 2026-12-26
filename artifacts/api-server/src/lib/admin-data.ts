@@ -1,7 +1,8 @@
 import { directory, type DirectoryUser } from "./admin-directory";
 import { metricsReady } from "./admin-counters";
 import { listWorkspaceIds, peekWorkspace, queryLogs, queryUserIndex, readDoc, type CreditPurchase, type EwbRecord, type LogRecord, type WalletEntry, type Workspace } from "./store";
-import { planState } from "./account-plan";
+import { planFactsOf, planStateOf, type PlanFacts } from "./plan-facts";
+import { planCounts, subscriptionRows } from "./admin-plans";
 import { suspendedAccounts } from "./suspensions";
 import { clientMixOf, clientsOf, type ClientKind, type ClientMix } from "./clients";
 
@@ -16,7 +17,7 @@ import { clientMixOf, clientsOf, type ClientKind, type ClientMix } from "./clien
  * write time (see docs/ADMIN.md).
  */
 
-export type UserRow = {
+export type UserRow = PlanFacts & {
   uid: string;
   email: string | null;
   name: string | null;
@@ -49,7 +50,7 @@ export type UserRow = {
   invoicesLast30: number;
   lastInvoiceAt: string | null;
   lastActivityAt: string | null;
-  planId: string;
+  /** Its plan (lib/plan-facts.ts): "none" when no app with plans has opened the account yet. */
   planState: string;
   /** Which apps the account uses (lib/clients.ts); accounts from before it was recorded count as mobile (`signupLegacy`). */
   clients: ClientKind[];
@@ -160,6 +161,7 @@ export function rowFor(uid: string, account: DirectoryUser | undefined, workspac
     const paid = ownPurchases.filter((purchase) => purchase.status === "paid" && purchase.provider !== "sandbox");
     const business = workspace?.sync["business"]?.["profile"]?.data as { name?: string; gstin?: string } | undefined;
     const docs = invoiceStats(workspace);
+    const plan = planFactsOf(workspace);
     const activity = [account?.lastSignInAt, ...own.map((ewb) => ewb.updatedAt), entries.at(-1)?.at, docs.lastAt].filter(Boolean) as string[];
     return {
       uid,
@@ -192,9 +194,8 @@ export function rowFor(uid: string, account: DirectoryUser | undefined, workspac
       invoicesLast30: docs.last30,
       lastInvoiceAt: docs.lastAt,
       lastActivityAt: activity.sort().at(-1) ?? null,
-      // "credits": no plan yet (used only from the website or an app from before plans).
-      planId: workspace?.plan?.id ?? "credits",
-      planState: workspace?.plan ? planState(workspace.plan) : "credits",
+      ...plan,
+      planState: planStateOf(plan),
       clients: clientsOf(workspace ?? {}),
       clientMix: clientMixOf(clientsOf(workspace ?? {})),
       signupClient: workspace?.signupClient ?? "android",
@@ -599,6 +600,7 @@ export async function overview(range: Range) {
       heldNow: users.reduce((total, user) => total + user.heldCredits, 0),
       ledgerTrimmed: snap.ledgerTrimmed,
     },
+    plans: planCounts(subscriptionRows(snap, now), users, now),
     payments: {
       paidCount: paidIn.length,
       grossPaise: paidIn.reduce((total, purchase) => total + purchase.amountPaise, 0),
@@ -639,6 +641,12 @@ export async function reconcile(): Promise<{ builtAt: string; findings: Finding[
     const topups = entries.filter((entry) => entry.kind === "topup" && entry.status === "credited");
     for (const purchase of Object.values(workspace.purchases)) {
       const linked = topups.filter((entry) => entry.targetId === purchase.id || (purchase.paymentId && entry.note?.includes(purchase.paymentId)));
+      // A plan's payment gives a plan, not credits.
+      if (purchase.plan) {
+        if (purchase.status === "paid" && !workspace.plan) findings.push({ severity: "high", kind: "paid_without_plan", uid, target: purchase.id, detail: `${purchase.plan.name} plan (₹${(purchase.amountPaise / 100).toFixed(2)}) is paid, but the account has no plan.` });
+        if (purchase.amountSource === "list") findings.push({ severity: "low", kind: "amount_not_from_google", uid, target: purchase.id, detail: "Google did not tell the amount charged, so the plan's list price is recorded and invoiced. Compare it with the order in Play Console." });
+        continue;
+      }
       if (purchase.status === "paid" && !linked.length && !trimmed) {
         // Top-ups made before purchase links were recorded carry only a note; flag them for a manual look.
         findings.push({ severity: "high", kind: "paid_not_credited", uid, target: purchase.id, detail: `Purchase of ${purchase.credits} credits (₹${(purchase.amountPaise / 100).toFixed(2)}) is paid but no matching credit entry was found.` });

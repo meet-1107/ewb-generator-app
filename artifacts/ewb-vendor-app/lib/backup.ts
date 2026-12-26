@@ -38,7 +38,7 @@ export type BackupSummary = {
   total: number;
 };
 
-/** Thrown for a file that is not an E-Way Easy backup; the message is for the user. */
+/** Thrown for a file that is not an EwayEasy backup; the message is for the user. */
 export class BackupError extends Error {}
 
 const isRecord = (value: unknown): value is Rec =>
@@ -50,11 +50,11 @@ export function parseBackup(text: string): BackupFile {
   try {
     raw = JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch {
-    throw new BackupError('This file is not an E-Way Easy backup. Choose the .json file saved from Backup & security.');
+    throw new BackupError('This file is not an EwayEasy backup. Choose the .json file saved from Backup & security.');
   }
   const data = raw as Partial<BackupFile> | null;
   if (!data || typeof data !== 'object' || data.schema !== BACKUP_SCHEMA) {
-    throw new BackupError('This file is not an E-Way Easy backup. Choose the .json file saved from Backup & security.');
+    throw new BackupError('This file is not an EwayEasy backup. Choose the .json file saved from Backup & security.');
   }
   const file = {
     schema: BACKUP_SCHEMA,
@@ -85,11 +85,11 @@ export function summarizeBackup(file: BackupFile): BackupSummary {
   };
 }
 
-/** "EWayEasy-backup-Sharma Traders-2026-12-22.json": the firm and the day, nothing a file system refuses. */
+/** "EwayEasy-backup-Sharma Traders-2026-12-22.json": the firm and the day, nothing a file system refuses. */
 export function backupFileName(business: Business | null, at = new Date()) {
   const day = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`;
   const firm = (business?.name ?? '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
-  return `EWayEasy-backup-${firm ? `${firm}-` : ''}${day}.json`;
+  return `EwayEasy-backup-${firm ? `${firm}-` : ''}${day}.json`;
 }
 
 /** The part of the app's saved data a restore reads and changes. */

@@ -1,21 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  Image,
-  Keyboard,
-  Pressable,
-  Platform,
-  StyleSheet,
-  View,
-  ActivityIndicator,
-  Linking,
-} from 'react-native';
+import { ActivityIndicator, Keyboard, Linking, Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { router } from 'expo-router';
-import { LinearGradient } from 'expo-linear-gradient';
-import { Feather } from '@expo/vector-icons';
+import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Button, Card, Checkbox, Field, Notice, TextBlock } from '@/components/AppUI';
+import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
+import { Button, TextBlock } from '@/components/AppUI';
+import { AgreeBox, AUTH, AUTH_MAX_WIDTH, AuthButton, AuthCorner, AuthField, AuthHero, AuthLink, AuthNote, AuthOr, authScale, AuthWaves, SIDE } from '@/components/AuthParts';
 import { PENDING_CONSENT_KEY, PRIVACY_URL, TERMS_URL, pendingConsent } from '@/lib/legal';
 import { useAuth } from '@/state/auth';
 import { ApiError } from '@/lib/api';
@@ -25,13 +16,24 @@ import { useColors } from '@/hooks/useColors';
 
 type Mode = 'sign-in' | 'register' | 'code' | 'reset';
 const CODE_PATTERN = /^\d{6}$/;
+/** The sign-up form's parts without the gaps between them. */
+const FORM_HEIGHT = 362;
+/** Set once an account was signed in on this phone: after signing out, its owner is asked to sign in, not to sign up. */
+const SIGNED_IN_BEFORE_KEY = 'ewb-vendor-v1:signed-in-before';
 
+/**
+ * The first screen. Someone new on this phone gets the sign-up form (after the owner's design): nothing on it
+ * works before the Terms and Privacy Policy box is ticked. A phone that was signed in before gets the sign-in form.
+ */
 export default function LoginScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const screen = useWindowDimensions();
   const auth = useAuth();
   const store = useAppStore();
-  const [mode, setMode] = useState<Mode>('sign-in');
+  /** Null until it is known whether this phone was signed in before. */
+  const [firstMode, setFirstMode] = useState<Mode | null>(null);
+  const [mode, setMode] = useState<Mode>('register');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
@@ -40,12 +42,37 @@ export default function LoginScreen() {
   const [googleBusy, setGoogleBusy] = useState(false);
   /** Terms & Privacy Policy accepted at sign-up (required to create an account). */
   const [agreed, setAgreed] = useState(false);
-  const AGREE_FIRST = 'Tick the box to agree to the Terms & Conditions and Privacy Policy.';
+  /** Taps on something that waits for the box. */
+  const [nudge, setNudge] = useState(0);
+  const locked = mode === 'register' && !agreed;
+  const onLocked = () => { Keyboard.dismiss(); setNudge((count) => count + 1); };
   // Recorded on the server by ConsentGate once the new account is signed in.
   const rememberConsent = (forEmail = '') => AsyncStorage.setItem(PENDING_CONSENT_KEY, pendingConsent(forEmail)).catch(() => undefined);
   const [message, setMessage] = useState<{ text: string; tone: 'info' | 'warning' | 'success' } | null>(null);
   const [pending, setPending] = useState(false);
+  const [emailTaken, setEmailTaken] = useState(false);
   const submitting = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    void AsyncStorage.getItem(SIGNED_IN_BEFORE_KEY).catch(() => null).then((saved) => {
+      if (!active) return;
+      const start: Mode = saved === '1' ? 'sign-in' : 'register';
+      setMode(start);
+      setFirstMode(start);
+    });
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    if (!auth.signedIn || auth.previewMode) return;
+    void AsyncStorage.setItem(SIGNED_IN_BEFORE_KEY, '1').catch(() => undefined);
+    // Whoever signs out while this screen is still open comes back to the sign-in form, not to the code step.
+    // Their tick does not count for the next person.
+    setMode('sign-in');
+    setAgreed(false);
+    setPassword('');
+    setMessage(null);
+  }, [auth.signedIn, auth.previewMode]);
 
   // Session-aware routing: a restored or new verified session goes straight to the app.
   useEffect(() => {
@@ -67,6 +94,7 @@ export default function LoginScreen() {
     setMode(next);
     setMessage(note);
     setPending(false);
+    setEmailTaken(false);
     if (next !== 'code') setCode('');
   };
   const warn = (text: string) => setMessage({ text, tone: 'warning' });
@@ -78,11 +106,14 @@ export default function LoginScreen() {
     Keyboard.dismiss();
     setBusy(true);
     setMessage(null);
+    setPending(false);
+    setEmailTaken(false);
     try {
       await step();
     } catch (error) {
       const codeName = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : '';
       if (codeName === 'auth/pending-registration') setPending(true);
+      if (codeName === 'auth/email-already-in-use') setEmailTaken(true);
       warn(error instanceof ApiError ? error.message : authErrorMessage(error));
     } finally {
       submitting.current = false;
@@ -94,10 +125,8 @@ export default function LoginScreen() {
   const continueWithGoogle = async () => {
     Keyboard.dismiss();
     // Creating an account (this screen) needs the box; signing in asks after sign-in if needed.
-    if (mode === 'register') {
-      if (!agreed) return warn(AGREE_FIRST);
-      await rememberConsent();
-    }
+    if (locked) return onLocked();
+    if (mode === 'register') await rememberConsent();
     setGoogleBusy(true);
     setMessage(null);
     try {
@@ -118,9 +147,9 @@ export default function LoginScreen() {
   });
 
   const sendCode = (resend = false) => run(async () => {
+    if (!agreed) return onLocked();
     if (!validEmail()) return warn('Enter a valid email address.');
     if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) return warn('Use at least 8 characters with letters and numbers.');
-    if (!agreed) return warn(AGREE_FIRST);
     const cooldown = await auth.sendRegistrationCode(email);
     setResendIn(cooldown);
     setMode('code');
@@ -131,8 +160,13 @@ export default function LoginScreen() {
     if (!CODE_PATTERN.test(code.trim())) return warn('Enter the 6-digit code from the email.');
     await auth.completeRegistration(email, password, code);
     await rememberConsent(email);
-    setPassword('');
-    go('sign-in', { text: 'Account created and email verified. Sign in to continue.', tone: 'success' });
+    // Straight into the app: the password was typed a minute ago. The routing effect opens the next screen.
+    try {
+      await auth.signIn(email, password);
+    } catch {
+      setPassword('');
+      go('sign-in', { text: 'Account created and email verified. Sign in to continue.', tone: 'success' });
+    }
   });
 
   const reset = () => run(async () => {
@@ -150,7 +184,7 @@ export default function LoginScreen() {
 
   // Signed in: the loader stays while this phone's saved data loads and the routing effect
   // opens the app, so the sign-in form never flashes on the way to the dashboard.
-  if (auth.isLoading || (auth.signedIn && (!store.isHydrated || store.business || store.accountLoaded))) {
+  if (firstMode === null || auth.isLoading || (auth.signedIn && (!store.isHydrated || store.business || store.accountLoaded))) {
     return <View style={[styles.loading, { backgroundColor: colors.background }]}><ActivityIndicator color={colors.primary} /></View>;
   }
   if (auth.signedIn && store.isHydrated && !store.business && !store.accountLoaded) {
@@ -170,184 +204,101 @@ export default function LoginScreen() {
     );
   }
 
-  const title = { 'sign-in': 'Welcome back', register: 'Create your account', code: 'Verify your email', reset: 'Reset your password' }[mode];
-  const subtitle = {
-    'sign-in': 'Sign in to continue to your account',
-    register: "Enter your email and choose a password. We'll email you a 6-digit code.",
-    code: `Enter the code we sent to ${email.trim().toLowerCase()}`,
-    reset: "We'll email you a link to choose a new password.",
+  const ABOUT = 'We provide Eway Bill, GST Invoice, e-Invoice, Product Catalogue and Customer Order Management.';
+  const { title, size, subtitle, action } = {
+    register: { title: 'Welcome', size: 38, subtitle: ABOUT, action: 'Send verification code' },
+    'sign-in': { title: 'Welcome back', size: 30, subtitle: ABOUT, action: 'Sign in' },
+    code: { title: 'Verify your email', size: 26, subtitle: `Enter the code we sent to ${email.trim().toLowerCase()}`, action: 'Verify and create account' },
+    reset: { title: 'Reset your password', size: 26, subtitle: "We'll email you a link to choose a new password.", action: 'Send reset link' },
   }[mode];
-  const action = { 'sign-in': 'Sign in', register: 'Send verification code', code: 'Verify and create account', reset: 'Send reset link' }[mode];
   const primary = () => (mode === 'sign-in' ? signIn() : mode === 'register' ? sendCode() : mode === 'code' ? verifyCode() : reset());
   const localPreview = !auth.firebaseConfigured && __DEV__;
+  const off = !auth.firebaseConfigured;
+  // The sign-up form fills the screen like the design: a tall phone gets more air between the parts, a short one scrolls.
+  const scale = authScale(screen.width);
+  const top = insets.top + (Platform.OS === 'web' ? 40 : 20);
+  const waves = Math.max(250 * scale, 66 + insets.bottom);
+  const gap = Math.min(18, Math.max(10, (screen.height - top - 474 * scale - FORM_HEIGHT - waves) / 9));
+
+  const google = <AuthButton google title="Continue with Google" onPress={() => void continueWithGoogle()} loading={googleBusy} disabled={off || busy} locked={locked} onLocked={onLocked} testID="auth-google" />;
 
   return (
-    <KeyboardAwareScrollViewCompat
-      style={{ flex: 1, backgroundColor: colors.background }}
-      contentContainerStyle={[styles.container, {
-        paddingTop: (Platform.OS === 'web' ? 67 : insets.top) + 20,
-        paddingBottom: (Platform.OS === 'web' ? 34 : insets.bottom) + 24,
-      }]}
-      keyboardShouldPersistTaps="handled"
-      bottomOffset={70}
-    >
-      <View style={styles.topline}>
-        <View style={[styles.brandMark, { backgroundColor: colors.primary }]}><Image source={require('@/assets/images/icon.png')} style={styles.logo} /></View>
-        <View style={{ gap: 2 }}>
-          <TextBlock size={17} weight="bold" color={colors.primary}>E-way Easy</TextBlock>
-          <TextBlock size={10} weight="medium" color={colors.mutedForeground}>INVOICE TO MOVEMENT</TextBlock>
-        </View>
-      </View>
-      <LinearGradient colors={[colors.heroStart, colors.heroEnd]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.heroCard}>
-        <View style={styles.heroTop}>
-          <View style={[styles.heroBadge, { backgroundColor: colors.heroDecoration }]}>
-            <Feather name="truck" size={14} color={colors.warmAccent} />
-            <TextBlock size={10} weight="bold" color={colors.heroMuted}>THE EWB WORKSPACE</TextBlock>
-          </View>
-          <View style={[styles.heroOrbit, { borderColor: colors.heroDecoration }]} />
-        </View>
-        <TextBlock size={25} weight="bold" color={colors.heroText} style={styles.heroTitle}>Paperwork that keeps work moving.</TextBlock>
-        <TextBlock size={13} color={colors.heroMuted} style={styles.heroBody}>Create an invoice, review the journey, and keep each next step clear.</TextBlock>
-        <View style={styles.heroSteps}>
-          {['01  INVOICE', '02  REVIEW', '03  RECORD'].map((step, index) => (
-            <View key={step} style={[styles.heroStep, { borderColor: colors.heroDecoration }]}>
-              <TextBlock size={9} weight="bold" color={index === 0 ? colors.warmAccent : colors.heroMuted}>{step}</TextBlock>
-            </View>
-          ))}
-        </View>
-      </LinearGradient>
-      {auth.sessionExpired && !auth.user && mode === 'sign-in' && !message ? (
-        <Notice title="Please sign in again" body="Your password or account changed, so this device was signed out." tone="info" />
-      ) : null}
-      {auth.user && !auth.user.verified && mode === 'sign-in' ? (
-        <Notice title="Finish creating your account" body="This account's email is not verified yet." action="Verify email" onAction={() => void finishPending()} tone="warning" />
-      ) : null}
-      {localPreview ? (
-        <>
-          <Card style={styles.previewCard}>
-            <View style={styles.previewHeader}>
-              <View style={[styles.previewIcon, { backgroundColor: colors.accent }]}><Feather name="layers" size={18} color={colors.primary} /></View>
-              <View style={{ flex: 1, gap: 3 }}>
-                <TextBlock size={17} weight="bold">Step into your workspace</TextBlock>
-                <TextBlock size={12} color={colors.mutedForeground}>Explore the invoice flow before connecting an account.</TextBlock>
-              </View>
-            </View>
-            <Button title="Open local preview" icon="arrow-right" onPress={auth.enterPreview} testID="preview-entry" />
-            <View style={styles.previewFoot}>
-              <Feather name="shield" size={14} color={colors.warningForeground} />
-              <TextBlock size={11} color={colors.mutedForeground} style={{ flex: 1, lineHeight: 16 }}>Test details only. Drafts stay on this device; no invoices are submitted.</TextBlock>
-            </View>
-          </Card>
-          <View style={[styles.setupHint, { borderColor: colors.border }]}>
-            <Feather name="lock" size={15} color={colors.mutedForeground} />
-            <TextBlock size={11} color={colors.mutedForeground} style={{ flex: 1 }}>Connect Firebase to enable Google and email sign-in.</TextBlock>
-          </View>
-        </>
-      ) : (
-        <Card style={styles.authCard}>
-          {!auth.firebaseConfigured ? <Notice title="Firebase setup required" body="Connect this app to your Firebase project to enable sign-in." tone="warning" /> : null}
-          <View style={styles.authTitle}>
-            <TextBlock size={20} weight="bold">{title}</TextBlock>
-            <TextBlock size={12} color={colors.mutedForeground}>{subtitle}</TextBlock>
-          </View>
-          <View style={styles.form}>
-            {mode === 'code' ? (
-              <Field label="6-digit code" value={code} onChangeText={(value) => setCode(value.replace(/\D/g, '').slice(0, 6))} placeholder="••••••" keyboardType="number-pad" maxLength={6} autoComplete="one-time-code" textContentType="oneTimeCode" returnKeyType="done" onSubmitEditing={() => void verifyCode()} testID="auth-code" />
-            ) : (
-              <Field label="Email address" value={email} onChangeText={setEmail} placeholder="you@business.com" keyboardType="email-address" autoCapitalize="none" autoComplete="email" textContentType="emailAddress" returnKeyType="next" testID="auth-email" />
-            )}
-            {mode === 'sign-in' || mode === 'register' ? (
-              <Field label="Password" value={password} onChangeText={setPassword} placeholder={mode === 'register' ? 'At least 8 characters, letters and numbers' : 'Your password'} secureTextEntry autoComplete={mode === 'register' ? 'new-password' : 'current-password'} textContentType={mode === 'register' ? 'newPassword' : 'password'} returnKeyType="go" onSubmitEditing={() => void (mode === 'sign-in' ? signIn() : sendCode())} testID="auth-password" />
-            ) : null}
-            {mode === 'sign-in' ? (
-              <Pressable onPress={() => go('reset')} style={styles.forgot} accessibilityRole="link"><TextBlock size={13} color={colors.primary} weight="semibold">Forgot password?</TextBlock></Pressable>
-            ) : null}
-            {mode === 'register' ? (
-              <View style={{ gap: 6 }}>
-                <Checkbox checked={agreed} onToggle={() => setAgreed((value) => !value)} label="I agree to the Terms & Conditions and the Privacy Policy." testID="auth-agree" />
-                <View style={styles.legalLinks}>
-                  <Pressable onPress={() => void Linking.openURL(TERMS_URL)} accessibilityRole="link" hitSlop={6}><TextBlock size={12} weight="semibold" color={colors.primary}>Read Terms & Conditions</TextBlock></Pressable>
-                  <Pressable onPress={() => void Linking.openURL(PRIVACY_URL)} accessibilityRole="link" hitSlop={6}><TextBlock size={12} weight="semibold" color={colors.primary}>Read Privacy Policy</TextBlock></Pressable>
-                </View>
-              </View>
-            ) : null}
-            {message ? <Notice title={message.tone === 'success' ? 'Done' : message.tone === 'warning' ? 'Check this' : 'Next step'} body={message.text} tone={message.tone} action={pending ? 'Verify email' : undefined} onAction={pending ? () => go('register', { text: 'Enter your password and we will email you a new code.', tone: 'info' }) : undefined} /> : null}
-            <Button title={action} onPress={() => void primary()} loading={busy} disabled={!auth.firebaseConfigured || googleBusy} testID="auth-submit" />
-            {mode === 'code' ? (
-              <View style={styles.links}>
-                <Pressable onPress={() => go('register')}><TextBlock color={colors.primary} weight="semibold">Change email</TextBlock></Pressable>
-                <Pressable onPress={() => void sendCode(true)} disabled={busy || resendIn > 0} testID="auth-resend">
-                  <TextBlock color={resendIn > 0 ? colors.mutedForeground : colors.primary} weight="semibold">{resendIn > 0 ? `Resend code in ${resendIn}s` : 'Resend code'}</TextBlock>
-                </Pressable>
-              </View>
-            ) : null}
-          </View>
+    <View style={{ flex: 1, backgroundColor: AUTH.background }}>
+      <StatusBar style="dark" />
+      <KeyboardAwareScrollViewCompat
+        style={{ flex: 1 }}
+        contentContainerStyle={{ flexGrow: 1 }}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        bottomOffset={70}
+      >
+        <AuthCorner />
+        <View style={[styles.body, { paddingTop: top, gap }]}>
+          <AuthHero title={title} size={size} subtitle={subtitle} />
+          {auth.sessionExpired && !auth.user && mode === 'sign-in' && !message ? <AuthNote tone="info" text="Please sign in again. Your password or account changed, so this device was signed out." /> : null}
+          {auth.user && !auth.user.verified && (mode === 'sign-in' || mode === 'register') && !message ? <AuthNote tone="warning" text="This account's email is not verified yet." action="Verify email" onAction={() => void finishPending()} /> : null}
+          {localPreview ? <AuthButton title="Open local preview" onPress={auth.enterPreview} testID="preview-entry" /> : null}
+          {off && !localPreview ? <AuthNote tone="warning" text="Connect this app to your Firebase project to enable sign-in." /> : null}
+
+          {mode === 'register' ? (
+            <AgreeBox checked={agreed} onToggle={() => setAgreed((value) => !value)} nudge={nudge} onTerms={() => void Linking.openURL(TERMS_URL)} onPrivacy={() => void Linking.openURL(PRIVACY_URL)} />
+          ) : null}
+          {mode === 'register' || mode === 'sign-in' ? google : null}
+
+          {mode === 'code' ? (
+            <AuthField icon="hash" label="6-digit code" value={code} onChangeText={(value) => setCode(value.replace(/\D/g, '').slice(0, 6))} placeholder="••••••" keyboardType="number-pad" maxLength={6} autoComplete="one-time-code" textContentType="oneTimeCode" returnKeyType="done" onSubmitEditing={() => void verifyCode()} testID="auth-code" />
+          ) : (
+            <AuthField icon="mail" label="Email address" value={email} onChangeText={setEmail} placeholder="you@business.com" keyboardType="email-address" autoCapitalize="none" autoComplete="email" textContentType="emailAddress" returnKeyType="next" locked={locked} onLocked={onLocked} testID="auth-email" />
+          )}
           {mode === 'sign-in' || mode === 'register' ? (
-            <>
-              <View style={styles.divider}>
-                <View style={[styles.rule, { backgroundColor: colors.border }]} />
-                <TextBlock size={11} weight="medium" color={colors.mutedForeground}>or</TextBlock>
-                <View style={[styles.rule, { backgroundColor: colors.border }]} />
-              </View>
-              <Button title="Continue with Google" icon="log-in" variant="outline" onPress={() => void continueWithGoogle()} loading={googleBusy} disabled={!auth.firebaseConfigured || busy} testID="auth-google" />
-            </>
+            <AuthField icon="lock" label="Password" value={password} onChangeText={setPassword} placeholder={mode === 'register' ? 'Min. 8 letters and numbers' : 'Your password'} secureTextEntry autoCapitalize="none" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} textContentType={mode === 'register' ? 'newPassword' : 'password'} returnKeyType="go" onSubmitEditing={() => void primary()} locked={locked} onLocked={onLocked} testID="auth-password" />
           ) : null}
-          {auth.firebaseConfigured ? (
-            <View style={styles.switchRow}>
-              {mode === 'sign-in' ? (
-                <>
-                  <TextBlock size={13} color={colors.mutedForeground}>Don't have an account?</TextBlock>
-                  <Pressable onPress={() => go('register')} testID="auth-create"><TextBlock size={13} color={colors.primary} weight="semibold">Create account</TextBlock></Pressable>
-                </>
-              ) : (
-                <>
-                  <TextBlock size={13} color={colors.mutedForeground}>{mode === 'reset' ? 'Remembered it?' : 'Already have an account?'}</TextBlock>
-                  <Pressable onPress={() => go('sign-in')} testID="auth-back"><TextBlock size={13} color={colors.primary} weight="semibold">Sign in</TextBlock></Pressable>
-                </>
-              )}
+          {mode === 'sign-in' || mode === 'register' ? <View style={{ alignSelf: 'flex-end' }}><AuthLink onPress={() => go('reset')} testID="auth-forgot">Forgot password?</AuthLink></View> : null}
+
+          {message ? (
+            <AuthNote
+              tone={message.tone}
+              text={message.text}
+              action={pending ? 'Verify email' : emailTaken ? 'Sign in' : undefined}
+              onAction={pending ? () => go('register', { text: 'Enter your password and we will email you a new code.', tone: 'info' }) : emailTaken ? () => go('sign-in') : undefined}
+            />
+          ) : null}
+          <AuthButton title={action} onPress={() => void primary()} loading={busy} disabled={off || googleBusy} locked={locked} onLocked={onLocked} testID="auth-submit" />
+
+          {mode === 'code' ? (
+            <View style={styles.links}>
+              <AuthLink onPress={() => go('register')}>Change email</AuthLink>
+              <AuthLink onPress={() => void sendCode(true)} disabled={busy || resendIn > 0} testID="auth-resend">{resendIn > 0 ? `Resend code in ${resendIn}s` : 'Resend code'}</AuthLink>
+            </View>
+          ) : (
+            <>
+              <AuthOr />
+              <View style={styles.switchRow}>
+                <TextBlock size={14} color={AUTH.text}>{mode === 'sign-in' ? "Don't have an account?" : mode === 'reset' ? 'Remembered it?' : 'Already have an account?'}</TextBlock>
+                {mode === 'sign-in'
+                  ? <AuthLink size={15} onPress={() => go('register')} testID="auth-create">Create account</AuthLink>
+                  : <AuthLink size={15} onPress={() => go('sign-in')} testID="auth-back">Sign in</AuthLink>}
+              </View>
+            </>
+          )}
+          {/* The sign-up form has these links in the box above. */}
+          {mode === 'sign-in' ? (
+            <View style={styles.legalLinks}>
+              <Pressable onPress={() => void Linking.openURL(TERMS_URL)} accessibilityRole="link" hitSlop={8}><TextBlock size={11} color={AUTH.text} style={{ textDecorationLine: 'underline' }}>Terms & Conditions</TextBlock></Pressable>
+              <Pressable onPress={() => void Linking.openURL(PRIVACY_URL)} accessibilityRole="link" hitSlop={8}><TextBlock size={11} color={AUTH.text} style={{ textDecorationLine: 'underline' }}>Privacy Policy</TextBlock></Pressable>
             </View>
           ) : null}
-        </Card>
-      )}
-      <View style={styles.footer}>
-        {auth.firebaseConfigured ? (
-          <View style={styles.legalLinks}>
-            <Pressable onPress={() => void Linking.openURL(TERMS_URL)} accessibilityRole="link"><TextBlock size={11} color={colors.mutedForeground} style={{ textDecorationLine: 'underline' }}>Terms & Conditions</TextBlock></Pressable>
-            <Pressable onPress={() => void Linking.openURL(PRIVACY_URL)} accessibilityRole="link"><TextBlock size={11} color={colors.mutedForeground} style={{ textDecorationLine: 'underline' }}>Privacy Policy</TextBlock></Pressable>
-          </View>
-        ) : null}
-      </View>
-    </KeyboardAwareScrollViewCompat>
+        </View>
+        <View style={{ marginTop: 'auto', paddingTop: gap }}><AuthWaves height={waves} /></View>
+      </KeyboardAwareScrollViewCompat>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flexGrow: 1, paddingHorizontal: 22, gap: 18 },
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  topline: { flexDirection: 'row', alignItems: 'center', gap: 11 },
-  brandMark: { width: 38, height: 38, borderRadius: 13, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
-  logo: { width: 38, height: 38 },
-  heroCard: { minHeight: 208, borderRadius: 24, overflow: 'hidden', padding: 19, justifyContent: 'space-between', gap: 12 },
-  heroTop: { flexDirection: 'row', justifyContent: 'space-between', height: 24 },
-  heroBadge: { alignSelf: 'flex-start', height: 24, borderRadius: 99, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  heroOrbit: { position: 'absolute', top: -42, right: -29, width: 114, height: 114, borderRadius: 57, borderWidth: 1 },
-  heroTitle: { lineHeight: 31, letterSpacing: -0.7, maxWidth: 300 },
-  heroBody: { lineHeight: 19, maxWidth: 290 },
-  heroSteps: { flexDirection: 'row', gap: 6, marginTop: 2 },
-  heroStep: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 7, paddingVertical: 5 },
-  previewCard: { gap: 14, padding: 16 },
-  previewHeader: { flexDirection: 'row', alignItems: 'center', gap: 11 },
-  previewIcon: { width: 43, height: 43, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
-  previewFoot: { flexDirection: 'row', alignItems: 'flex-start', gap: 7 },
-  setupHint: { borderWidth: 1, borderRadius: 14, padding: 11, flexDirection: 'row', alignItems: 'center', gap: 9 },
-  authCard: { gap: 17, padding: 17 },
-  authTitle: { gap: 5 },
-  form: { gap: 14 },
+  body: { width: '100%', maxWidth: AUTH_MAX_WIDTH, alignSelf: 'center', paddingHorizontal: SIDE },
   links: { flexDirection: 'row', justifyContent: 'space-between', minHeight: 24 },
-  divider: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  rule: { flex: 1, height: StyleSheet.hairlineWidth },
-  forgot: { alignSelf: 'flex-end', marginTop: -4 },
-  legalLinks: { flexDirection: 'row', flexWrap: 'wrap', gap: 16, paddingLeft: 2 },
-  switchRow: { flexDirection: 'row', justifyContent: 'center', gap: 6, flexWrap: 'wrap' },
-  footer: { marginTop: 'auto', paddingTop: 4 },
+  switchRow: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 7, flexWrap: 'wrap' },
+  legalLinks: { flexDirection: 'row', justifyContent: 'center', gap: 18 },
 });

@@ -213,9 +213,13 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
       <ScreenHeader back={!tab} title={meta.title} subtitle={kind === 'products' && manyFirms && firmName ? `${firmName} · ${items.length} saved` : `${items.length} saved · synced to your account`} right={tab ? <AccountButton /> : undefined} />
       <KeyboardAwareScrollViewCompat contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + (tab ? 180 : 100) }]} keyboardShouldPersistTaps="handled" onScroll={(event) => { if (nearEnd(event.nativeEvent)) list.more(listed); }} scrollEventThrottle={120}>
         {tabs ? <Segmented options={tabs.map((tab, which) => ({ value: String(which), label: `${tab.label} · ${counts[which]}` }))} value={String(side)} onChange={(value) => { setSide(Number(value)); setQuery(''); list.reset(); }} /> : null}
-        {kind === 'products' && counts[side] ? (
+        {kind === 'products' ? (
           <Card style={{ padding: 0, gap: 0 }}>
-            <ListRow icon="book-open" title={side ? 'Services catalogue' : 'Catalogue'} detail="A PDF with your logo, photos and rates, to share on WhatsApp" onPress={() => router.push({ pathname: '/catalogue', params: { kind: side ? 'service' : 'goods' } })} testID="open-catalogue" />
+            {counts[side] ? <>
+              <ListRow icon="book-open" title={side ? 'Services catalogue' : 'Catalogue'} detail="A PDF with your logo, photos and rates, to share on WhatsApp" onPress={() => router.push({ pathname: '/catalogue', params: { kind: side ? 'service' : 'goods' } })} testID="open-catalogue" />
+              <Divider inset={64} />
+            </> : null}
+            <ListRow icon="upload" title="Import from a CSV file" detail="Many products at once: rate, HSN, stock, SKU and variants" onPress={() => router.push('/import-products')} testID="open-import" />
           </Card>
         ) : null}
         {items.length > 5 ? <SearchBar value={query} onChangeText={(value) => { setQuery(value); list.reset(); }} placeholder={`Search ${label.toLowerCase()}`} /> : null}

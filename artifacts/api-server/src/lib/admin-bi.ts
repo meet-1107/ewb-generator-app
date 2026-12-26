@@ -1,5 +1,6 @@
 import { maskEmail, maskGstin } from "./admin-auth";
 import type { PurchaseRow, Range, Snapshot, UserRow } from "./admin-data";
+import { boughtText, subscriptionRows, subscriptionSummary } from "./admin-plans";
 import { apiLoginOf, firstVerifiedAtOf, istDay, isRevenuePurchase, REVENUE_PROVIDERS, type ApiLoginState } from "./metrics";
 import type { LogRecord, Workspace } from "./store";
 import type { UpiClaim } from "./upi";
@@ -204,7 +205,7 @@ export function apiSetup(data: BiData, input: { range: Range; logs: LogRecord[];
     { key: "apiStarted", label: "API login tried", test: (fact) => fact.apiStarted },
     { key: "activated", label: "API login verified (activated)", test: (fact) => fact.apiLogin === "verified" },
     { key: "firstEwb", label: "First e-way bill", test: (fact) => fact.ewbCount > 0 },
-    { key: "paid", label: "Paid for credits", test: (fact) => fact.revenuePurchases.length > 0 },
+    { key: "paid", label: "Paid (a plan or credits)", test: (fact) => fact.revenuePurchases.length > 0 },
   ];
   // Cumulative: an account counts at a step only when it passed every earlier step.
   let remaining = counted;
@@ -368,7 +369,7 @@ export function businessOverview(data: BiData, input: { range: Range; withRevenu
   const previous = periodMetrics(data, facts, requests, previousRange(range));
   const errors = new Map<string, number>();
   for (const request of requests) if ((request.state === "rejected" || request.state === "unknown") && within(request.at, range)) errors.set(request.code ?? request.state, (errors.get(request.code ?? request.state) ?? 0) + 1);
-  const outstanding = facts.reduce((sum, fact) => sum + (fact.workspace?.wallet.balance ?? 0), 0);
+  const plans = subscriptionSummary(subscriptionRows(data), data.users);
   const revenueKpi = input.withRevenue ? { value: current.revenuePaise, paidCount: current.paidCount, ...delta(current.revenuePaise, previous.revenuePaise) } : undefined;
   return {
     range,
@@ -382,7 +383,7 @@ export function businessOverview(data: BiData, input: { range: Range; withRevenu
       successRate: { value: current.successRate, ...current.requests, ...delta(current.successRate, previous.successRate) },
       payingCustomers: { value: current.payingCustomers, ever: facts.filter((fact) => fact.revenuePurchases.length > 0).length, ...delta(current.payingCustomers, previous.payingCustomers) },
       ...(revenueKpi ? { revenue: revenueKpi } : {}),
-      creditsOutstanding: { value: outstanding, ...(input.withRevenue ? { liabilityPaise: outstanding * input.creditPricePaise } : {}) },
+      activePlans: { value: plans.views.paid, autopay: plans.autopay, trial: plans.views.trial, ...(input.withRevenue ? { monthlyPaise: plans.monthlyPaise } : {}) },
     },
     topErrors: [...errors.entries()].map(([code, count]) => ({ code, count })).sort((a, b) => b.count - a.count).slice(0, 10),
     series: {
@@ -396,8 +397,8 @@ export function businessOverview(data: BiData, input: { range: Range; withRevenu
       "New accounts = workspaces created in the period; sign-ins that never opened the app (no workspace) are not counted.",
       "Activated = first verified API login in the period; logins verified before dates were recorded have no date and are not in the period counts.",
       "E-way bills generated = bills on record; success rate = generated ÷ (generated + rejected + unknown) submissions in the period. Rejected and unknown never count as generated.",
-      "Revenue and paying customers count paid Razorpay, UPI (dated at admin approval) and Google Play (list price, before Google's fee/GST) purchases; sandbox is excluded.",
-      "Credits outstanding is the wallets' balance now (including free/welcome credits), not for the period.",
+      "Revenue and paying customers count paid Google Play plans (the amount Google charged, before its fee), and older credit purchases through Razorpay, UPI (dated at admin approval) and Google Play; test purchases are excluded.",
+      "Plans and free trials are the ones on now, not for the period.",
       ...(input.withRevenue ? [] : ["Revenue is hidden for your role."]),
     ],
   };
@@ -422,15 +423,19 @@ export function revenueIntelligence(data: BiData, input: { range: Range; claims:
   const before = summarize(prev);
   const byProvider = REVENUE_PROVIDERS.map((provider) => {
     const rows = current.paid.filter((purchase) => purchase.provider === provider);
-    return { provider, paise: rows.reduce((sum, purchase) => sum + purchase.amountPaise, 0), count: rows.length, credits: rows.reduce((sum, purchase) => sum + purchase.credits, 0), listPrice: provider === "play" };
+    return { provider, paise: rows.reduce((sum, purchase) => sum + purchase.amountPaise, 0), count: rows.length, credits: rows.reduce((sum, purchase) => sum + purchase.credits, 0), listPriceCount: rows.filter((purchase) => purchase.amountSource === "list").length };
   });
-  const packs = new Map<number, { count: number; paise: number }>();
+  // Each plan and period on its own; credit packs (from before plans) after them.
+  const sold = new Map<string, { label: string; plan: boolean; count: number; paise: number }>();
   for (const purchase of current.paid) {
-    const entry = packs.get(purchase.credits) ?? { count: 0, paise: 0 };
+    const label = boughtText(purchase);
+    const entry = sold.get(label) ?? { label, plan: Boolean(purchase.plan), count: 0, paise: 0 };
     entry.count += 1;
     entry.paise += purchase.amountPaise;
-    packs.set(purchase.credits, entry);
+    sold.set(label, entry);
   }
+  const planPaid = current.paid.filter((purchase) => purchase.plan);
+  const plans = subscriptionSummary(subscriptionRows(data, now), data.users, now);
   const first = current.paid.filter((purchase) => firstByUid.get(purchase.uid) === purchase.id);
   const repeat = current.paid.filter((purchase) => firstByUid.get(purchase.uid) !== purchase.id);
   const pending = input.claims.filter((claim) => claim.status === "pending");
@@ -451,27 +456,28 @@ export function revenueIntelligence(data: BiData, input: { range: Range; claims:
       paidCount: { value: current.count, ...delta(current.count, before.count) },
       payingCustomers: { value: current.payers, ...delta(current.payers, before.payers) },
       arppu: { value: current.arppu, ...delta(current.arppu, before.arppu) },
-      creditsSold: { value: current.paid.reduce((sum, purchase) => sum + purchase.credits, 0) },
+      planRevenue: { value: planPaid.reduce((sum, purchase) => sum + purchase.amountPaise, 0), count: planPaid.length },
     },
     byProvider,
     firstPurchase: { count: first.length, paise: first.reduce((sum, purchase) => sum + purchase.amountPaise, 0) },
     repeatPurchase: { count: repeat.length, paise: repeat.reduce((sum, purchase) => sum + purchase.amountPaise, 0) },
-    packMix: [...packs.entries()].map(([credits, entry]) => ({ credits, ...entry })).sort((a, b) => a.credits - b.credits),
+    soldMix: [...sold.values()].sort((a, b) => Number(b.plan) - Number(a.plan) || b.paise - a.paise),
     pendingUpi: { count: pending.length, paise: pending.reduce((sum, claim) => sum + claim.amountPaise, 0), oldestAt: oldest, oldestAgeHours: oldest ? Math.round((now - Date.parse(oldest)) / 3_600_000) : null },
     razorpayLinks: { created: links.length, paid: links.filter((purchase) => purchase.status === "paid").length, expired: links.filter((purchase) => purchase.status === "expired").length, cancelled: links.filter((purchase) => purchase.status === "cancelled").length, open: links.filter((purchase) => purchase.status === "created").length },
     sandboxExcluded: { count: sandbox.length, paise: sandbox.reduce((sum, purchase) => sum + purchase.amountPaise, 0) },
     liability: { credits: outstanding, paise: outstanding * input.creditPricePaise, creditPricePaise: input.creditPricePaise },
     trailing30Paise: trailing30,
-    mrr: null,
-    mrrReason: "Credits are pay-as-you-go; there are no recurring plans, so there is no MRR. Trailing 30-day revenue is shown instead (not recurring).",
+    /** What the plans on autopay bring in a month (6 months and 1 year spread over their months), now. */
+    mrr: { paise: plans.monthlyPaise, autopay: plans.autopay, active: plans.views.paid },
+    due30: plans.due30,
     series: { total: dailySeries(range, current.paid.map((purchase) => ({ at: purchase.paidAt!, value: purchase.amountPaise }))), byProvider: providerSeries },
     limitations: [
-      "Revenue = paid purchases from Razorpay, UPI and Google Play, by payment date; sandbox purchases are excluded (shown apart).",
+      "Revenue = plans paid in Google Play, and older credit purchases (Razorpay, UPI, Google Play), by payment date; test purchases are excluded (shown apart).",
       "UPI is dated when an admin approved it, not when the customer paid. Pending UPI claims are not revenue.",
-      "Google Play amounts are the list price (credits × credit price), before Google's fee/GST; Google does not tell the server the price paid.",
+      "A plan's amount is what Google says the customer paid, before Google's fee. When Google did not tell it, and for credits bought in Google Play, it is our list price (marked).",
       "Gross amounts including GST; gateway fees are not recorded. Refunds are not tracked (no refund flow exists).",
-      "Liability = credits in wallets now × the credit price, including free/welcome credits.",
-      "MRR is not reported: pay-as-you-go, no recurring plans.",
+      "Old credits = credits still in wallets × the credit price, including free/welcome credits.",
+      "MRR = plans with autopay on now, at our list prices; a 6-month or 1-year plan counts for one month of it. Plans given by an admin, testers and free trials are not in it.",
     ],
   };
 }

@@ -168,7 +168,7 @@ export function validateEwb(input: EwbInput, now = new Date()): { issues: FieldI
     push("invoice", "documentType", `The e-way bill portal has no e-way bill for a ${input.documentType.toLowerCase()}. For goods coming back from a buyer, the buyer makes the e-way bill (or use a delivery challan). For goods you send, use a tax invoice, bill of supply or delivery challan.`);
   } else if (docType === "CHL") {
     // Apps before 1.3.21 have no field for it: tell them to update rather than leave them stuck.
-    if (!input.challanType) push("invoice", "challanType", "A delivery challan e-way bill needs the reason the goods move (job work, own use, exhibition, line sales…), as the portal asks. Update E-Way Easy to the latest version, then choose it under Invoice details.");
+    if (!input.challanType) push("invoice", "challanType", "A delivery challan e-way bill needs the reason the goods move (job work, own use, exhibition, line sales…), as the portal asks. Update EwayEasy to the latest version, then choose it under Invoice details.");
     else if (!CHALLAN_TYPES[input.challanType]) push("invoice", "challanType", "Choose why the goods move on this delivery challan (job work, own use, exhibition, line sales…). The portal allows a challan only for these.");
     else if (input.challanType === "Others" && !input.challanDesc?.trim()) push("invoice", "challanDesc", "Describe the movement for a delivery challan of type Others.");
   } else if (docType === "BIL" && input.lines.some((line) => line.taxablePaise > 0 && line.taxRate > 0)) {

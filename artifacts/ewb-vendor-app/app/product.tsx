@@ -241,7 +241,7 @@ export default function ProductScreen() {
     const picked = await pickProductPhoto(source);
     if (!picked) return;
     if ('error' in picked) {
-      dialog.toast(picked.error === 'denied' ? 'Allow camera access for E-Way Easy in your phone settings to take a photo.' : 'Could not open that photo. Try another one.', 'danger');
+      dialog.toast(picked.error === 'denied' ? 'Allow camera access for EwayEasy in your phone settings to take a photo.' : 'Could not open that photo. Try another one.', 'danger');
       return;
     }
     setPhoto(picked.uri);

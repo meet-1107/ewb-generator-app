@@ -27,12 +27,10 @@ const catalogue = {
 
 /** The plan the account is on (the free trial starts with the first call), what is used of it, and the plans on sale. */
 planRouter.get("/plan", async (req, res) => {
-  const { view, paidPurchaseId } = await openPlan(req.workspaceId);
-  // A renewal found just now: its invoice and notice, before the answer (a function may be stopped after it).
-  if (paidPurchaseId) {
-    await issueBillingInvoice(req.workspaceId, paidPurchaseId);
-    await pushNotices(req.workspaceId);
-  }
+  const { view, paidPurchaseIds } = await openPlan(req.workspaceId);
+  // Renewals found just now: their invoices and notice, before the answer (a function may be stopped after it).
+  for (const id of paidPurchaseIds) await issueBillingInvoice(req.workspaceId, id);
+  if (paidPurchaseIds.length) await pushNotices(req.workspaceId);
   return res.json({ ...view, ...catalogue });
 });
 
@@ -41,10 +39,11 @@ planRouter.post("/plan/play", async (req, res) => {
   if (!playBillingEnabled) return res.status(503).json({ error: "play_billing_off", message: "Google Play payments are not available right now." });
   const parsed = z.object({ purchaseToken: z.string().min(10).max(4096) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "bad_request", message: "Send purchaseToken." });
-  await openPlan(req.workspaceId);
+  const { paidPurchaseIds } = await openPlan(req.workspaceId);
   const result = await claimPlaySubscription(req.workspaceId, parsed.data.purchaseToken);
+  if (!result.ok) for (const id of paidPurchaseIds) await issueBillingInvoice(req.workspaceId, id);
   if (!result.ok) return res.status(result.status).json({ error: result.error, message: result.message, ...(result.pending ? { pending: true } : {}) });
-  if (result.paidPurchaseId) await issueBillingInvoice(req.workspaceId, result.paidPurchaseId);
+  for (const id of [...paidPurchaseIds, ...result.paidPurchaseIds]) await issueBillingInvoice(req.workspaceId, id);
   await pushNotices(req.workspaceId);
   return res.json({ ...planView((await peekWorkspace(req.workspaceId))!), ...catalogue });
 });

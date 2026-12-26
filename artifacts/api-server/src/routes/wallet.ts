@@ -241,7 +241,7 @@ walletRouter.get("/wallet/invoices", async (req, res) => {
   const invoices = (await Promise.all(paid.map((purchase) => readDoc<BillingInvoice>("billing_invoices", purchase.id)))).filter((invoice): invoice is BillingInvoice => Boolean(invoice));
   invoices.sort((a, b) => b.paidAt.localeCompare(a.paidAt));
   const payments = purchases.sort((a, b) => (b.paidAt ?? b.createdAt).localeCompare(a.paidAt ?? a.createdAt)).slice(0, 200)
-    .map(({ id, provider, credits, amountPaise, status, createdAt, paidAt, paymentId, invoiceNumber }) => ({ id, provider, credits, amountPaise, status, createdAt, paidAt, paymentId, invoiceNumber }));
+    .map(({ id, provider, credits, plan, amountPaise, status, createdAt, paidAt, paymentId, invoiceNumber }) => ({ id, provider, credits, plan, amountPaise, status, createdAt, paidAt, paymentId, invoiceNumber }));
   res.json({ invoices, payments });
 });
 

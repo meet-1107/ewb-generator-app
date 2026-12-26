@@ -297,7 +297,7 @@ export function ConfidenceTag({ level }: { level: 'high' | 'medium' | 'low' }) {
   return <View style={[styles.tag, { backgroundColor: meta.bg }]}><TextBlock size={10} weight="semibold" color={meta.fg}>{meta.label}</TextBlock></View>;
 }
 
-type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost' | 'outline';
+type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost' | 'outline' | 'gold';
 
 export function Button({
   title,
@@ -332,6 +332,7 @@ export function Button({
     danger: { bg: colors.dangerBackground, fg: colors.dangerForeground, border: colors.dangerBorder },
     ghost: { bg: 'transparent', fg: colors.primary, border: 'transparent' },
     outline: { bg: colors.card, fg: colors.foreground, border: colors.border },
+    gold: { bg: colors.goldEnd, fg: colors.goldText, border: colors.goldEnd },
   }[kind];
   return (
     <Pressable
@@ -390,13 +391,14 @@ export function StatusPill({ label, tone = 'neutral', icon }: { label: string; t
   );
 }
 
-export function Notice({ title, body, tone = 'info', action, onAction }: { title: string; body?: string; tone?: 'info' | 'warning' | 'danger' | 'success'; action?: string; onAction?: () => void }) {
+export function Notice({ title, body, tone = 'info', action, onAction }: { title: string; body?: string; tone?: 'info' | 'warning' | 'danger' | 'success' | 'gold'; action?: string; onAction?: () => void }) {
   const colors = useColors();
   const palette = {
     info: { bg: colors.infoBackground, border: colors.border, fg: colors.primary, icon: 'info' as IconName },
     warning: { bg: colors.warningBackground, border: colors.warningBorder, fg: colors.warningForeground, icon: 'alert-triangle' as IconName },
     danger: { bg: colors.dangerBackground, border: colors.dangerBorder, fg: colors.dangerForeground, icon: 'alert-octagon' as IconName },
     success: { bg: colors.successBackground, border: colors.border, fg: colors.successForeground, icon: 'check-circle' as IconName },
+    gold: { bg: colors.goldSoft, border: colors.goldLine, fg: colors.goldSoftText, icon: 'info' as IconName },
   }[tone];
   return (
     <View style={[styles.notice, { backgroundColor: palette.bg, borderColor: palette.border }]} accessibilityRole={tone === 'danger' ? 'alert' : undefined}>
@@ -488,14 +490,14 @@ export function KeyValue({ label, value, strong = false, mono = false }: { label
 }
 
 /** `alert`: a warning under the lines, in red with a warning sign (e.g. which variants are low on stock). */
-export function ListRow({ icon, title, detail, lines, alert, onPress, right, tone, testID, image }: { icon: IconName; title: string; detail?: string; lines?: string[]; alert?: string; onPress?: () => void; right?: ReactNode; tone?: 'danger'; testID?: string; image?: string | null }) {
+export function ListRow({ icon, title, detail, lines, alert, onPress, right, tone, testID, image }: { icon: IconName; title: string; detail?: string; lines?: string[]; alert?: string; onPress?: () => void; right?: ReactNode; tone?: 'danger' | 'gold'; testID?: string; image?: string | null }) {
   const colors = useColors();
-  const fg = tone === 'danger' ? colors.dangerForeground : colors.primary;
+  const fg = tone === 'danger' ? colors.dangerForeground : tone === 'gold' ? colors.goldText : colors.primary;
   return (
     <Pressable onPress={onPress} disabled={!onPress} testID={testID} accessibilityRole={onPress ? 'button' : undefined} style={({ pressed }) => [styles.listRow, pressed && { backgroundColor: colors.muted }]}>
       {image
         ? <Image source={{ uri: image }} style={[styles.listPhoto, { backgroundColor: colors.muted }]} resizeMode="cover" />
-        : <View style={[styles.listIcon, { backgroundColor: tone === 'danger' ? colors.dangerBackground : colors.accent }]}><Feather name={icon} size={16} color={fg} /></View>}
+        : <View style={[styles.listIcon, { backgroundColor: tone === 'danger' ? colors.dangerBackground : tone === 'gold' ? colors.goldEnd : colors.accent }]}><Feather name={icon} size={16} color={fg} /></View>}
       <View style={{ flex: 1, gap: 3 }}>
         <TextBlock size={14} weight="semibold" color={tone === 'danger' ? colors.dangerForeground : undefined}>{title}</TextBlock>
         {detail ? <TextBlock size={12} color={colors.mutedForeground} numberOfLines={2}>{detail}</TextBlock> : null}

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
+import { logger } from "./logger";
 import { withDoc } from "./store";
 
 /**
@@ -66,11 +67,24 @@ export type PlaySubscription = {
   }[];
 };
 
+type Money = { currencyCode?: string; units?: string; nanos?: number };
+/** orders resource (the fields used here): one payment, with what the buyer really paid. */
+export type PlayOrder = {
+  /** PENDING, PROCESSED, CANCELED, PENDING_REFUND, PARTIALLY_REFUNDED or REFUNDED. */
+  state?: string;
+  createTime?: string;
+  /** What the buyer paid, discounts and taxes included. */
+  total?: Money;
+  lineItems?: { productId?: string; subscriptionDetails?: { basePlanId?: string; servicePeriodStartTime?: string; servicePeriodEndTime?: string } }[];
+  orderHistory?: { processedEvent?: { eventTime?: string } };
+};
+
 export type PlayApi = {
   getProductPurchase(packageName: string, productId: string, token: string): Promise<PlayProductPurchase>;
   consume(packageName: string, productId: string, token: string): Promise<void>;
   getSubscription(packageName: string, token: string): Promise<PlaySubscription>;
   acknowledgeSubscription(packageName: string, productId: string, token: string): Promise<void>;
+  getOrder(packageName: string, orderId: string): Promise<PlayOrder>;
 };
 
 const SCOPE = "https://www.googleapis.com/auth/androidpublisher";
@@ -114,6 +128,9 @@ const googlePlayApi: PlayApi = {
   async acknowledgeSubscription(packageName, productId, token) {
     await call("POST", `${BASE}/${encodeURIComponent(packageName)}/purchases/subscriptions/${encodeURIComponent(productId)}/tokens/${encodeURIComponent(token)}:acknowledge`);
   },
+  async getOrder(packageName, orderId) {
+    return (await call("GET", `${BASE}/${encodeURIComponent(packageName)}/orders/${encodeURIComponent(orderId)}`)) as PlayOrder;
+  },
 };
 
 let api: PlayApi = googlePlayApi;
@@ -123,6 +140,57 @@ export function setPlayApi(next: PlayApi | null) {
 }
 export function playApi() {
   return api;
+}
+
+const isoOf = (time: string | undefined) => (time && !Number.isNaN(Date.parse(time)) ? new Date(time).toISOString() : undefined);
+
+/** What Google took for one payment and what for. `amountPaise` is null when it was not in rupees. */
+export type PaidOrder = { orderId: string; paid: boolean; amountPaise: number | null; paidAt?: string; productId?: string; basePlanId?: string; from?: string; to?: string };
+
+export function readPlayOrder(orderId: string, order: PlayOrder): PaidOrder {
+  const { currencyCode, units, nanos } = order.total ?? {};
+  const line = order.lineItems?.find((item) => item.subscriptionDetails) ?? order.lineItems?.[0];
+  return {
+    orderId,
+    paid: ["PROCESSED", "PENDING_REFUND", "PARTIALLY_REFUNDED"].includes(order.state ?? ""),
+    // Google leaves out a part that is zero ("units" of ₹0.50, "nanos" of ₹49).
+    amountPaise: currencyCode === "INR" ? Math.round(Number(units ?? 0) * 100 + (nanos ?? 0) / 10_000_000) : null,
+    paidAt: isoOf(order.orderHistory?.processedEvent?.eventTime ?? order.createTime),
+    productId: line?.productId,
+    basePlanId: line?.subscriptionDetails?.basePlanId,
+    from: isoOf(line?.subscriptionDetails?.servicePeriodStartTime),
+    to: isoOf(line?.subscriptionDetails?.servicePeriodEndTime),
+  };
+}
+
+/** Asks Google what was paid in an order, twice if it does not answer. Null when it cannot be known. */
+export async function paidOrder(orderId: string): Promise<PaidOrder | null> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return readPlayOrder(orderId, await api.getOrder(playPackageName, orderId));
+    } catch (error) {
+      const refused = ((error as { status?: number }).status ?? 500) < 500;
+      if (!refused && attempt < 2) continue;
+      logger.warn({ err: (error as Error).message, orderId }, "Google Play order not read: our own price is used");
+      return null;
+    }
+  }
+}
+
+/**
+ * The payments made since the last one we know, oldest first. A subscription's first order is GPA.1-2-3 and its
+ * renewals are GPA.1-2-3..0, ..1 and so on, so the ones in between are known from the newest (at most 12 back).
+ */
+export function ordersSince(known: string | null | undefined, newest: string): string[] {
+  const split = (id: string) => {
+    const [base, n] = id.split("..");
+    return { base: base!, n: n === undefined ? -1 : Number(n) };
+  };
+  const last = split(newest);
+  const before = known ? split(known) : null;
+  if (!before || before.base !== last.base || !Number.isInteger(last.n) || !Number.isInteger(before.n) || before.n >= last.n) return [newest];
+  const missing = Array.from({ length: Math.min(12, last.n - before.n) }, (_, index) => last.n - index).reverse();
+  return missing.map((n) => `${last.base}..${n}`);
 }
 
 /** Short stable hash of a purchase token (tokens are long; used for ids). */

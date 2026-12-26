@@ -3,8 +3,8 @@ import { z } from "zod";
 import { adminAudit, allow, can, maskEmail, maskGstin, recentSignIn } from "../lib/admin-auth";
 import { directory } from "../lib/admin-directory";
 import { istDay } from "../lib/metrics";
-import { LOGIN_ISSUE_TEXT, NURTURE_CAMPAIGN_IDS, NURTURE_CAMPAIGNS, type NurtureCampaignId } from "../lib/nurture-templates";
-import { emailReport, emailResults, emailSettings, findCandidates, LOW_CREDIT_BILLS, previewEmail, sendTestEmail, sentToday, unsubscribedList, updateEmailSettings, WINDOW, type SendRow } from "../lib/nurture";
+import { LOGIN_ISSUE_TEXT, NURTURE_CAMPAIGN_IDS, NURTURE_CAMPAIGNS, RETIRED_CAMPAIGNS, type NurtureCampaignId } from "../lib/nurture-templates";
+import { emailReport, emailResults, emailSettings, findCandidates, previewEmail, sendTestEmail, sentToday, unsubscribedList, updateEmailSettings, WINDOW, type SendRow } from "../lib/nurture";
 import { nurtureMailer } from "../lib/smtp-mailer";
 import { rateLimit } from "../lib/rate-limit";
 
@@ -39,7 +39,7 @@ router.get("/overview", allow("email"), async (req, res) => {
     settings,
     smtp: { configured: mailer.configured(), sender: mailer.sender() },
     today: { day: istDay(new Date().toISOString()), sent: today, cap: settings.dailyCap },
-    schedule: { window: `${WINDOW.start}:00–${WINDOW.end}:00 IST`, lowCreditBills: LOW_CREDIT_BILLS },
+    schedule: { window: `${WINDOW.start}:00–${WINDOW.end}:00 IST` },
     range,
     kpis: report.kpis,
     days: report.days,
@@ -67,7 +67,7 @@ router.get("/sends", allow("email"), async (req, res) => {
     email: pii ? row.email : maskEmail(row.email),
     name: pii ? row.name : row.name ? `${row.name.slice(0, 1)}•••` : null,
     gstin: pii ? row.gstin : maskGstin(row.gstin),
-    campaignName: NURTURE_CAMPAIGNS[row.campaign]?.name ?? row.campaign,
+    campaignName: NURTURE_CAMPAIGNS[row.campaign]?.name ?? RETIRED_CAMPAIGNS[row.campaign] ?? row.campaign,
     // API login help: why the portal most likely refused the login, in words.
     reasonText: row.reason?.length ? row.reason.map((issue) => LOGIN_ISSUE_TEXT[issue]?.label ?? issue).join("; ") : null,
   });

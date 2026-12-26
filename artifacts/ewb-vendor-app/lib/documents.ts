@@ -96,7 +96,7 @@ export function ewbHtml(ewb: EwbRecord, sandbox: boolean, invoice?: Invoice | nu
     </table>
   </div>
   <div class="barcode">${code128Svg(ewb.ewbNumber)}<div>${esc(ewb.ewbNumber)}</div></div>
-  <div class="note">Note*: If any discrepancy in information please try after sometimes. Printed from E-Way Easy; the e-way bill portal (ewaybillgst.gov.in) is the authoritative record.</div>
+  <div class="note">Note*: If any discrepancy in information please try after sometimes. Printed from EwayEasy; the e-way bill portal (ewaybillgst.gov.in) is the authoritative record.</div>
   </body></html>`;
 }
 
@@ -162,7 +162,7 @@ export function cewbHtml(cewb: CewbRecord, bills: EwbRecord[], sandbox: boolean,
     </table>
   </div>
   <div class="barcode">${code128Svg(cewb.cewbNumber)}<div>${esc(cewb.cewbNumber)}</div></div>
-  <div class="note">Note*: Carry this consolidated e-way bill with the vehicle. Printed from E-Way Easy; the e-way bill portal (ewaybillgst.gov.in) is the authoritative record.</div>
+  <div class="note">Note*: Carry this consolidated e-way bill with the vehicle. Printed from EwayEasy; the e-way bill portal (ewaybillgst.gov.in) is the authoritative record.</div>
   </body></html>`;
 }
 

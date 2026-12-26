@@ -13,9 +13,11 @@ import { authMode } from "../lib/auth";
 import { distanceConfigured } from "../lib/distance";
 import { gstinApiConfigured, gstinApiTestMode } from "../lib/gstinapi";
 import { creditPacks, creditPricePaise, fetchPaymentLink, razorpayConfigured } from "../lib/payments";
-import { givePlan, planState, planView } from "../lib/account-plan";
+import { givePlan, planView } from "../lib/account-plan";
+import { boughtText, filterSubscriptions, planPaymentsOf, subscriptionRows, subscriptionSummary, type SubscriptionRow } from "../lib/admin-plans";
+import { planState } from "../lib/plan-facts";
 import { playBillingEnabled } from "../lib/play-billing";
-import { PERIOD_NAMES, planById } from "../lib/plans";
+import { PERIOD_NAMES, planById, PLANS, TRIAL } from "../lib/plans";
 import { rateLimit } from "../lib/rate-limit";
 import { peekWorkspace, queryLogs, readDoc, withWorkspace } from "../lib/store";
 import { verdictFor, type LoginAttempt } from "../lib/login-checks";
@@ -83,6 +85,11 @@ function ewbView(admin: AdminIdentity, ewb: EwbRow, users: Map<string, UserRow>)
   const user = users.get(ewb.uid);
   const pii = can(admin, "pii");
   return { ...ewb, userEmail: pii ? user?.email ?? null : maskEmail(user?.email ?? null), businessName: user?.businessName ?? null, sellerGstin: pii ? ewb.sellerGstin : maskGstin(ewb.sellerGstin), buyerName: pii ? ewb.buyerName : "•••" };
+}
+
+function subscriptionView(admin: AdminIdentity, row: SubscriptionRow): SubscriptionRow {
+  if (can(admin, "pii")) return row;
+  return { ...row, email: maskEmail(row.email), name: row.name ? `${row.name.slice(0, 1)}•••` : null, gstin: maskGstin(row.gstin) };
 }
 
 function purchaseView(purchase: PurchaseRow, users: Map<string, UserRow>) {
@@ -243,6 +250,7 @@ router.get("/activity", allow("users"), async (req, res) => {
       const user = {
         ...row,
         paidPayments: account?.paidPayments ?? 0, paidPaise: account?.paidPaise ?? 0, purchasedCredits: account?.purchasedCredits ?? 0, pendingPayments: account?.pendingPayments ?? 0, balance: account?.balance ?? 0,
+        planId: account?.planId ?? "none", planState: account?.planState ?? "none", planEndsAt: account?.planEndsAt ?? null, planRenews: account?.planRenews ?? false,
         lastPaymentStep: journey?.lastStep ?? null, lastPaymentStepAt: journey?.lastStepAt ?? null, cameBackUnpaid: journey?.cameBackUnpaid ?? 0, closedAtCheckout: journey?.closedAtCheckout ?? 0,
       };
       return pii ? user : { ...user, email: maskEmail(user.email), name: user.name ? `${user.name.slice(0, 1)}•••` : null, gstin: maskGstin(user.gstin) };
@@ -289,6 +297,7 @@ function filterUsers(req: Request, users: UserRow[]) {
   const invoices = text(req, "invoices");
   const credits = text(req, "credits");
   const client = text(req, "client");
+  const plan = text(req, "plan");
   const range = text(req, "from") || text(req, "to") ? rangeOf(req) : null;
   return users.filter((user) => {
     if (q && ![user.uid, user.email, user.name, user.businessName, user.gstin].some((value) => value?.toLowerCase().includes(q))) return false;
@@ -305,6 +314,7 @@ function filterUsers(req: Request, users: UserRow[]) {
     if (invoices === "recent" && !user.invoicesLast30) return false;
     if (credits === "low" && user.balance > creditCosts.generate * 2) return false;
     if (credits === "zero" && user.balance > 0) return false;
+    if (plan === "paid" ? user.planState !== "active" : plan === "on_trial" ? user.planState !== "trial" : plan === "over" ? user.planState !== "ended" : plan && user.planId !== plan) return false;
     // Mobile app only / website only / both (accounts from before the website count as mobile).
     if ((client === "mobile" || client === "web" || client === "both") && user.clientMix !== client) return false;
     if (range && !inRange(user.createdAt, range)) return false;
@@ -385,7 +395,12 @@ router.get("/users/:uid", allow("users"), async (req, res) => {
   return res.json({
     user: userView(admin, user),
     business: can(admin, "pii") ? workspace?.sync["business"]?.["profile"]?.data ?? null : null,
-    plan: workspace?.plan ? planView(workspace) : null,
+    plan: workspace?.plan ? {
+      ...planView(workspace),
+      // What the money side of the plan is, for the roles that see payments.
+      ...(can(admin, "payments") ? { payments: planPaymentsOf(workspace).map(({ id, paidAt, amountPaise, amountSource, paymentId, invoiceNumber, plan }) => ({ id, paidAt, amountPaise, amountSource, paymentId, invoiceNumber, plan })) } : { history: undefined }),
+      play: workspace.plan.play ? { orderId: workspace.plan.play.orderId, checkedAt: workspace.plan.play.checkedAt, test: workspace.plan.play.test ?? false } : null,
+    } : null,
     // When the account first and last used each app (analytics only; null before it was recorded).
     clientsSeen: workspace?.clients ?? null,
     deletionRequest: workspace?.deletionRequest ? { at: workspace.deletionRequest.at, reason: workspace.deletionRequest.reason ?? null, email: can(admin, "pii") ? workspace.deletionRequest.email ?? null : null } : null,
@@ -451,7 +466,7 @@ router.post("/users/:uid/credits", allow("credits.adjust"), recentSignIn(), sens
     const outcome = adjustCredits(workspace, { ...parsed.data, actor: `${admin.email} (${admin.uid})` });
     if (outcome.ok && !outcome.replay) {
       workspace.audit.push({ at: new Date().toISOString(), actor: `admin:${admin.uid}`, action: "wallet.adjust", targetId: outcome.entry.id, outcome: String(parsed.data.credits) });
-      noticeCreditsChanged(workspace, parsed.data.credits, parsed.data.credits > 0 ? "Added by E-Way Easy support" : "Adjusted by E-Way Easy support");
+      noticeCreditsChanged(workspace, parsed.data.credits, parsed.data.credits > 0 ? "Added by EwayEasy support" : "Adjusted by EwayEasy support");
     }
     return { ...outcome, before };
   });
@@ -490,7 +505,7 @@ router.post("/users/:uid/plan", allow("credits.adjust"), recentSignIn(), sensiti
     const before = workspace.plan ? { planId: workspace.plan.id, endsAt: workspace.plan.endsAt } : null;
     const record = givePlan(workspace, planId, period, "admin", `ADMIN-${randomUUID().slice(0, 8).toUpperCase()}`, endsAt?.toISOString());
     workspace.audit.push({ at: new Date().toISOString(), actor: `admin:${admin.uid}`, action: "plan.give", targetId: planId, outcome: record.endsAt });
-    addNotice(workspace, { kind: "payment", route: "wallet", title: `${planById(planId)!.name} plan is on`, body: `Given by E-Way Easy support (${PERIOD_NAMES[period]}).` });
+    addNotice(workspace, { kind: "payment", route: "wallet", title: `${planById(planId)!.name} plan is on`, body: `Given by EwayEasy support (${PERIOD_NAMES[period]}).` });
     return { before, view: planView(workspace) };
   });
   if (!result) return res.status(409).json({ error: "play_subscription", message: "This account pays for a plan in Google Play, which renews by itself. It has to be cancelled in Google Play first." });
@@ -590,11 +605,14 @@ router.get("/payments", allow("payments"), async (req, res) => {
   const users = userIndex(snap.users);
   const status = text(req, "status");
   const provider = text(req, "provider");
+  const kind = text(req, "kind");
   const q = text(req, "q").toLowerCase();
   const range = text(req, "from") || text(req, "to") ? rangeOf(req) : null;
   const rows = snap.purchases.filter((purchase) => {
     if (status && purchase.status !== status) return false;
-    if (provider && purchase.provider !== provider) return false;
+    // "real": every gateway but the test one.
+    if (provider === "real" ? purchase.provider === "sandbox" : provider && purchase.provider !== provider) return false;
+    if (kind && (kind === "plan") !== Boolean(purchase.plan)) return false;
     if (range && !inRange(purchase.paidAt ?? purchase.createdAt, range)) return false;
     if (q && ![purchase.id, purchase.paymentId, users.get(purchase.uid)?.email, users.get(purchase.uid)?.name].some((value) => value?.toLowerCase().includes(q))) return false;
     return true;
@@ -607,6 +625,8 @@ router.get("/payments", allow("payments"), async (req, res) => {
     totals: {
       paidCount: real.filter((purchase) => purchase.status === "paid").length,
       grossPaise: real.filter((purchase) => purchase.status === "paid").reduce((total, purchase) => total + purchase.amountPaise, 0),
+      planCount: real.filter((purchase) => purchase.status === "paid" && purchase.plan).length,
+      planPaise: real.filter((purchase) => purchase.status === "paid" && purchase.plan).reduce((total, purchase) => total + purchase.amountPaise, 0),
       pending: real.filter((purchase) => purchase.status === "created").length,
       expiredOrCancelled: real.filter((purchase) => purchase.status === "expired" || purchase.status === "cancelled").length,
     },
@@ -632,7 +652,7 @@ router.get("/payments/:uid/:id", allow("payments"), async (req, res) => {
   });
 });
 
-/* ---------- Billing invoices (for credit purchases) ---------- */
+/* ---------- Billing invoices (for plans, and older credit purchases) ---------- */
 
 /** A user's billing invoices, newest first. Paid purchases without one get it now (without emailing). */
 router.get("/users/:uid/invoices", allow("payments"), async (req, res) => {
@@ -831,11 +851,17 @@ router.get("/ledger", allow("credits"), async (req, res) => {
   res.json({ ...result, items: result.items.map((entry) => ({ ...entry, userEmail: can(req.admin!, "pii") ? users.get(entry.uid)?.email ?? null : maskEmail(users.get(entry.uid)?.email ?? null) })), costs: creditCosts, pricing: { creditPricePaise, packs: creditPacks }, ledgerTrimmed: snap.ledgerTrimmed });
 });
 
+/** Who is on which plan, from when to when, and what renews (the Subscriptions page). */
 router.get("/subscriptions", allow("payments"), async (req, res) => {
-  const snap = await snapshot();
-  const counts: Record<string, number> = {};
-  for (const user of snap.users.filter((item) => item.hasWorkspace)) counts[`${user.planId}:${user.planState}`] = (counts[`${user.planId}:${user.planState}`] ?? 0) + 1;
-  res.json({ sold: playBillingEnabled, counts });
+  const snap = await snapshot(req.query["fresh"] === "1");
+  const rows = subscriptionRows(snap);
+  const result = page(req, filterSubscriptions(rows, { q: text(req, "q"), plan: text(req, "plan"), view: text(req, "view") }));
+  res.json({ ...result, items: result.items.map((row) => subscriptionView(req.admin!, row)), sold: playBillingEnabled, summary: subscriptionSummary(rows, snap.users), builtAt: snap.builtAt });
+});
+
+/** The plans as the server knows them: prices and limits (lib/plans.ts). */
+router.get("/plans", allow("overview"), (_req, res) => {
+  res.json({ sold: playBillingEnabled, trial: TRIAL, plans: PLANS });
 });
 
 /* ---------- Reconciliation, audit, health ---------- */
@@ -934,11 +960,17 @@ router.get("/export/:report", allow("export"), async (req, res) => {
   const email = (uid: string) => users.get(uid)?.email ?? "";
   let rows: Record<string, unknown>[];
   if (report === "users") {
-    rows = filterUsers(req, snap.users).map((user) => ({ uid: user.uid, name: user.name, email: user.email, verified: user.emailVerified, status: user.suspended || user.disabled ? "suspended" : "active", registered: user.createdAt, lastSignIn: user.lastSignInAt, business: user.businessName, gstin: user.gstin, invoices: user.invoiceCount, purchaseBills: user.purchaseCount, draftInvoices: user.draftCount, invoicesLast30Days: user.invoicesLast30, lastInvoiceAt: user.lastInvoiceAt, ewbs: user.ewbTotal, balance: user.balance, purchasedCredits: user.purchasedCredits, consumedCredits: user.consumedCredits, paidPayments: user.paidPayments, paidRupees: (user.paidPaise / 100).toFixed(2), uses: user.clientMix, signedUpOn: user.signupLegacy ? "mobile (before website launch)" : user.signupClient, mobileLastAt: user.androidLastAt ?? "", websiteLastAt: user.webLastAt ?? "" }));
+    rows = filterUsers(req, snap.users).map((user) => ({ uid: user.uid, name: user.name, email: user.email, verified: user.emailVerified, status: user.suspended || user.disabled ? "suspended" : "active", registered: user.createdAt, lastSignIn: user.lastSignInAt, business: user.businessName, gstin: user.gstin, invoices: user.invoiceCount, purchaseBills: user.purchaseCount, draftInvoices: user.draftCount, invoicesLast30Days: user.invoicesLast30, lastInvoiceAt: user.lastInvoiceAt, ewbs: user.ewbTotal, plan: user.planId === "none" ? "" : planById(user.planId)?.name ?? user.planId, planState: user.planState, planPeriod: user.planPeriod ? PERIOD_NAMES[user.planPeriod] : "", planStart: user.planStartedAt ?? "", planEnd: user.planEndsAt ?? "", autopay: user.planRenews ? "on" : "off", balance: user.balance, purchasedCredits: user.purchasedCredits, consumedCredits: user.consumedCredits, paidPayments: user.paidPayments, paidRupees: (user.paidPaise / 100).toFixed(2), uses: user.clientMix, signedUpOn: user.signupLegacy ? "mobile (before website launch)" : user.signupClient, mobileLastAt: user.androidLastAt ?? "", websiteLastAt: user.webLastAt ?? "" }));
+  } else if (report === "subscriptions") {
+    rows = filterSubscriptions(subscriptionRows(snap), { q: text(req, "q"), plan: text(req, "plan"), view: text(req, "view") }).map((row) => ({
+      uid: row.uid, name: row.name, email: row.email, business: row.businessName, gstin: row.gstin, plan: row.planName, state: row.state, period: row.period ? PERIOD_NAMES[row.period] : "",
+      startDate: istDay(row.startedAt), endDate: istDay(row.endsAt), daysLeft: row.daysLeft, autopay: row.renews ? "on" : "off", renewalRupees: row.renewalPaise === null ? "" : (row.renewalPaise / 100).toFixed(2), paymentProblem: row.paymentProblem,
+      paidThrough: row.source ?? "", test: row.test, lastPaidOn: row.lastPaidAt ?? "", lastPaidRupees: row.lastPaidPaise === null ? "" : (row.lastPaidPaise / 100).toFixed(2), planPayments: row.planPayments, planPaidRupees: (row.planPaidPaise / 100).toFixed(2), ewbUsed: row.used.ewb, einvoiceUsed: row.used.einvoice,
+    }));
   } else if (report === "ewbs") {
     rows = snap.ewbs.filter((ewb) => inRange(ewb.generatedAt, range)).map((ewb) => ({ ewbNumber: ewb.ewbNumber, generatedAt: ewb.generatedAt, status: ewb.status, provider: ewb.provider, invoiceNumber: ewb.invoiceNumber, invoiceDate: ewb.invoiceDate, totalRupees: (ewb.totalPaise / 100).toFixed(2), creditsCharged: ewb.creditsCharged, userEmail: email(ewb.uid), sellerGstin: ewb.sellerGstin, buyerName: ewb.buyerName }));
   } else if (report === "payments") {
-    rows = snap.purchases.filter((purchase) => inRange(purchase.paidAt ?? purchase.createdAt, range)).map((purchase) => ({ id: purchase.id, provider: purchase.provider, status: purchase.status, credits: purchase.credits, amountRupees: (purchase.amountPaise / 100).toFixed(2), createdAt: purchase.createdAt, paidAt: purchase.paidAt ?? "", paymentId: purchase.paymentId ?? "", userEmail: email(purchase.uid) }));
+    rows = snap.purchases.filter((purchase) => inRange(purchase.paidAt ?? purchase.createdAt, range)).map((purchase) => ({ id: purchase.id, provider: purchase.provider, status: purchase.status, for: boughtText(purchase), planStart: purchase.plan?.from ?? "", planEnd: purchase.plan?.to ?? "", credits: purchase.credits, amountRupees: (purchase.amountPaise / 100).toFixed(2), amountIsListPrice: purchase.amountSource === "list", invoiceNumber: purchase.invoiceNumber ?? "", createdAt: purchase.createdAt, paidAt: purchase.paidAt ?? "", paymentId: purchase.paymentId ?? "", userEmail: email(purchase.uid) }));
   } else if (report === "ledger") {
     rows = snap.ledger.filter((entry) => inRange(entry.at, range)).map((entry) => ({ id: entry.id, at: entry.at, kind: entry.kind, status: entry.status, credits: entry.credits, ewbNumber: entry.ewbNumber ?? "", target: entry.targetId ?? "", note: entry.note ?? "", actor: entry.actor ?? "", userEmail: email(entry.uid) }));
   } else if (report === "api-calls") {

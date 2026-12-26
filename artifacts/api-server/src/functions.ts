@@ -5,7 +5,9 @@ import { onDocumentWritten } from "firebase-functions/firestore";
 import { defineSecret } from "firebase-functions/params";
 import { runNudges } from "./lib/nudges";
 import { runLoginRechecks } from "./lib/login-recheck";
-import { balanceInDoc, onBalanceChange, onLoginRefused, runNurtureBatch, sendWelcome } from "./lib/nurture";
+import { runPlanChecks } from "./lib/account-plan";
+import { onLoginRefused, onPlanLimit, runNurtureBatch, sendWelcome } from "./lib/nurture";
+import { logger } from "./lib/logger";
 import { nurtureMailer } from "./lib/smtp-mailer";
 import app from "./app";
 
@@ -26,8 +28,13 @@ export const api = onRequest(
   app,
 );
 
-/** Every hour: reminders for users who stopped opening the app, at their usual hour (lib/nudges.ts). */
+/**
+ * Every hour: subscription plans whose end has come are checked with Google Play, so a renewal gets its invoice and new
+ * end date without the app being opened (lib/account-plan.ts); then the reminders for users who stopped opening the
+ * app, at their usual hour (lib/nudges.ts).
+ */
 export const nudges = onSchedule({ schedule: "0 * * * *", timeZone: "Asia/Kolkata", region: "asia-south1", memory: "512MiB", timeoutSeconds: 540, maxInstances: 1 }, async () => {
+  await runPlanChecks().catch((error) => logger.error({ err: (error as Error).message }, "Plan checks failed"));
   await runNudges();
 });
 
@@ -47,7 +54,7 @@ export const emailNurture = onSchedule({ schedule: "*/15 9-10 * * *", timeZone: 
 /**
  * On every change to an account document (workspaces/<uid>; the big sections live in subcollections and do not fire it):
  * - created: the welcome email, right after sign-up (the account's first write creates it)
- * - wallet balance dropped under 15 credits: the low-credits email for paying customers, right away (8 AM–9 PM IST)
+ * - the last e-way bill or e-invoice of the trial or the month was used: the plan-limit email, right away (8 AM–9 PM IST)
  * - the portal refused an API login the user just tried to save (PUT /ewb-credentials, web or Android):
  *   the API login help email, right away. The route only records the attempt, so the user's answer is not slowed down.
  * 180 s: room for one send plus its one repeat after a dropped connection, even if both hit the
@@ -66,7 +73,7 @@ export const emailAccountEvents = onDocumentWritten({ document: "workspaces/{wor
     }
     // Both checks run even if one fails; a failure still shows in the function's logs.
     const outcomes = await Promise.allSettled([
-      onBalanceChange(id, balanceInDoc(before.get("data")), balanceInDoc(after.get("data"))),
+      onPlanLimit(id, before.get("data"), after.get("data")),
       onLoginRefused(id, before.get("data"), after.get("data")),
     ]);
     for (const outcome of outcomes) if (outcome.status === "rejected") throw outcome.reason;

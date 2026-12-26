@@ -344,6 +344,71 @@ describe("admin panel API", () => {
     assert.ok(audit.body.items.length >= 1);
   });
 
+  it("shows who is on which plan, from when to when, what renews and what was paid", async () => {
+    const { withWorkspace } = await import("../src/lib/store");
+    const at = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
+    const [from, to] = [at(-25), at(5)];
+    const trial = { startedAt: at(-60), endsAt: at(-30), had: { parties: 0, products: 0 } };
+    const usage = { period: "2020-01", ewb: 9, einvoice: 0, orders: 0 };
+    await withWorkspace("custaaa1", (w) => {
+      w.plan = { id: "basic_plus", period: "month", source: "play", startedAt: from, endsAt: to, trial, usage, history: [], play: { token: "secret-play-token", tokenHash: "h", productId: "plan_basic_plus", orderId: "GPA.1111-2222-3333-44444..0", renews: true, state: "SUBSCRIPTION_STATE_ACTIVE", acknowledged: true, checkedAt: from } };
+      const plan = { id: "basic_plus", name: "Basic+", period: "month" as const };
+      w.purchases["play_1"] = { id: "play_1", provider: "play", credits: 0, plan: { ...plan, from: at(-55), to: from }, amountPaise: 9_900, status: "paid", createdAt: at(-55), paidAt: at(-55), paymentId: "GPA.1111-2222-3333-44444" };
+      w.purchases["play_2"] = { id: "play_2", provider: "play", credits: 0, plan: { ...plan, from, to }, amountPaise: 14_900, amountSource: "list", status: "paid", createdAt: from, paidAt: from, paymentId: "GPA.1111-2222-3333-44444..0" };
+    });
+
+    const list = (query: string, who = T.boss()) => call("GET", `/admin/subscriptions?fresh=1&${query}`, who);
+    assert.equal((await list("", T.tec())).status, 403);
+    const all = await list("");
+    assert.equal(all.status, 200, all.text);
+    assert.ok(!all.text.includes("secret-play-token"));
+    // The plan given in the test above (Basic, 9 days) and the one paid in Google Play; the one ending first comes first.
+    assert.deepEqual(all.body.items.map((row: any) => [row.uid, row.planName, row.state, row.source, row.renews]), [["custaaa1", "Basic+", "active", "play", true], ["custbbb1", "Basic", "active", "admin", false]]);
+    const row = all.body.items[0];
+    assert.deepEqual([row.startedAt, row.endsAt, row.daysLeft, row.period], [from, to, 5, "month"]);
+    assert.deepEqual([row.renewalPaise, row.lastPaidPaise, row.lastPaidIsListPrice, row.planPaidPaise, row.planPayments], [14_900, 14_900, true, 24_800, 2]);
+    assert.deepEqual(row.used, { ewb: 0, ewbLimit: 20, einvoice: 0, einvoiceLimit: 0 }, "another month's use is not this month's");
+    const { summary } = all.body;
+    assert.deepEqual([summary.views.paid, summary.views.renewing, summary.views.given, summary.views.autopay_off, summary.autopay, summary.monthlyPaise, summary.due30], [2, 1, 1, 0, 1, 14_900, { count: 1, paise: 14_900 }]);
+    assert.deepEqual((await list("view=renewing")).body.items.map((item: any) => item.uid), ["custaaa1"]);
+    assert.deepEqual((await list("plan=basic")).body.items.map((item: any) => item.uid), ["custbbb1"]);
+    assert.equal((await list("view=over")).body.total, 0);
+
+    // The same on the other pages.
+    const users = async (plan: string) => (await call("GET", `/admin/users?plan=${plan}`, T.boss())).body.items.map((item: any) => item.uid).sort();
+    assert.deepEqual(await users("paid"), ["custaaa1", "custbbb1"]);
+    assert.deepEqual(await users("basic_plus"), ["custaaa1"]);
+    const detail = (await call("GET", "/admin/users/custaaa1", T.boss())).body;
+    assert.deepEqual([detail.user.planStartedAt, detail.user.planEndsAt, detail.user.planRenews], [from, to, true]);
+    assert.deepEqual(detail.plan.payments.map((payment: any) => payment.amountPaise), [14_900, 9_900]);
+    assert.equal((await call("GET", "/admin/users/custaaa1", T.tec())).body.plan.payments, undefined);
+    const payments = (await call("GET", `/admin/payments?provider=real&kind=plan`, T.boss())).body;
+    assert.deepEqual([payments.total, payments.totals.planPaise], [2, 24_800]);
+    const findings = (await call("GET", "/admin/reconciliation", T.fin())).body.findings.filter((finding: any) => finding.uid === "custaaa1");
+    assert.deepEqual(findings.filter((finding: any) => finding.severity === "high"), [], "a plan's payment has no credits to look for");
+    assert.deepEqual(findings.filter((finding: any) => finding.kind === "amount_not_from_google").map((finding: any) => finding.target), ["play_2"]);
+    const revenue = (await call("GET", `/admin/bi/revenue?fresh=1`, T.boss())).body;
+    assert.deepEqual(revenue.mrr, { paise: 14_900, autopay: 1, active: 2 });
+    assert.ok(revenue.soldMix.some((item: any) => item.label === "Basic+ plan, 1 month" && item.paise === 14_900));
+    const csv = (await call("GET", "/admin/export/subscriptions", T.fin())).text.split("\r\n");
+    assert.match(csv[0]!, /plan,state,period,startDate,endDate,daysLeft,autopay/);
+    assert.equal(csv.length, 3);
+    assert.deepEqual((await call("GET", "/admin/plans", T.tec())).body.plans.map((plan: any) => plan.prices.month), [4_900, 14_900, 29_900, 39_900, 99_900]);
+
+    // From the user index, without reading every account, the overview counts the same.
+    const fromAll = (await call("GET", "/admin/overview", T.boss())).body;
+    const { setMetricsReady } = await import("../src/lib/admin-counters");
+    let next: string | undefined;
+    do next = (await call("POST", "/admin/metrics/rebuild", T.boss(), { after: next, reset: !next })).body.next; while (next);
+    const fromIndex = (await call("GET", "/admin/overview", T.boss())).body;
+    assert.equal(fromIndex.fromCounters, true);
+    assert.deepEqual(fromIndex.plans, fromAll.plans);
+    assert.deepEqual([fromIndex.plans.active, fromIndex.plans.autopay, fromIndex.plans.renewingSoon, fromIndex.plans.endingSoon], [2, 1, 1, 0]);
+    assert.deepEqual(await users("paid"), ["custaaa1", "custbbb1"]);
+    assert.deepEqual(await users("over"), []);
+    await setMetricsReady(false, "test");
+  });
+
   it("never returns server secrets", async () => {
     for (const route of ["/admin/health", "/admin/overview", "/admin/users/custaaa1", "/admin/api-usage", "/admin/payments"]) {
       const result = await call("GET", route, T.boss());
@@ -359,7 +424,7 @@ describe("admin: onboarding emails", () => {
       const overview = await call("GET", "/admin/email/overview", who());
       assert.equal(overview.status, 200);
       assert.equal(overview.body.settings.enabled, false, "off until turned on");
-      assert.equal(overview.body.campaigns.length, 7);
+      assert.equal(overview.body.campaigns.length, 11);
       assert.equal(overview.body.smtp.configured, false);
     }
     assert.equal((await call("GET", "/admin/email/overview", T.a())).status, 403, "customers: no");

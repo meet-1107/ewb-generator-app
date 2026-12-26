@@ -13,18 +13,33 @@
  */
 
 import type { LoginIssue } from './login-checks';
-import { TRIAL } from './plans';
+import { PLANS, TRIAL } from './plans';
 
-export type NurtureCampaignId = 'welcome' | 'api_setup' | 'api_login_help' | 'first_invoice' | 'first_ewb' | 'add_credits' | 'low_credits';
+export type NurtureCampaignId = 'welcome' | 'api_setup' | 'api_login_help' | 'first_invoice' | 'first_ewb'
+  | 'trial_ending' | 'trial_ended' | 'plan_limit' | 'plan_ending' | 'plan_ended' | 'payment_problem';
+
+/** Emails about wallet credits, sent until plans replaced credits: their names, for old sends in the admin panel. */
+export const RETIRED_CAMPAIGNS: Record<string, string> = { add_credits: 'Add credits (old)', low_credits: 'Low credits (old)' };
 
 /** Screens an email button can open. ewayeasy.in/open/<target> sends the reader to the app or the web app. */
-export type OpenTarget = 'home' | 'wallet' | 'invoice' | 'ewaybill' | 'api-setup';
+export type OpenTarget = 'home' | 'subscription' | 'invoice' | 'ewaybill' | 'api-setup';
+
+export type PlanUnit = 'ewb' | 'einvoice';
+
+/** The person's plan, for the emails about it. */
+export type PlanFacts = {
+  /** "Free trial", "Standard"… */
+  name: string;
+  trial: boolean;
+  startedAt: string;
+  endsAt: string;
+  /** What is used up (plan_limit), and the next plan that has more of it. */
+  full?: { unit: PlanUnit; limit: number; next: { name: string; limit: number | null; monthPaise: number } | null } | null;
+};
 
 export type NurtureVars = {
   firstName: string;
   email: string;
-  /** Wallet balance in credits; null when unknown. */
-  credits: number | null;
   /** Tracked link behind the main button. */
   ctaUrl: string;
   /** Tracked link to the public API-setup guide (used by api_setup). */
@@ -39,14 +54,10 @@ export type NurtureVars = {
   logoSrc: string;
   /** Open-tracking pixel; null in previews and test sends that should not count. */
   pixelUrl: string | null;
-  /** Price of one e-way bill, in rupees. */
-  ewbPriceRupees: number;
-  /** Credits one e-way bill uses. */
-  ewbCostCredits: number;
-  /** Free credits given once the first API login is verified (0 when this person can no longer get them). */
-  welcomeCredits: number;
-  /** How this person pays: "plan" (a subscription, starting with the free trial), "credits" (website), or null when not known yet. */
-  pays?: "plan" | "credits" | null;
+  /** On the free trial: the welcome says what is in it. */
+  trial?: boolean;
+  /** The plan, for the emails about it (an example in previews). */
+  plan?: PlanFacts | null;
   /** api_login_help: the GSTIN whose API login the portal refused. */
   gstin?: string | null;
   /** api_login_help: what the refused login most likely got wrong (never the username or password itself). */
@@ -69,8 +80,12 @@ export const NURTURE_CAMPAIGNS: Record<NurtureCampaignId, CampaignMeta> = {
   api_login_help: { name: 'API login help', subjectLabel: 'API Login verify नहीं हुआ: सही API Username और Password ऐसे बनाएं', target: 'api-setup', when: 'Right after the portal refuses an API login (wrong username or password, API user not made for our GSP); at most once a day and 3 times per GSTIN, never once it is verified' },
   first_invoice: { name: 'First invoice', subjectLabel: 'आपका पहला GST Invoice बनाना अब आसान है!', target: 'invoice', when: 'Day 3 (9–11 AM), if no invoice yet' },
   first_ewb: { name: 'First e-way bill', subjectLabel: 'आपका Invoice तैयार है! अब E-Way Bill बनाएं', target: 'ewaybill', when: '1 day after the first invoice (9–11 AM), if no e-way bill yet' },
-  add_credits: { name: 'Add credits', subjectLabel: 'अगले Dispatch से पहले E-Way Easy Wallet में Credits रखें', target: 'wallet', when: 'Day 7 (9–11 AM): API login verified, never paid, under 15 credits (3 e-way bills)' },
-  low_credits: { name: 'Low credits', subjectLabel: 'आपके Wallet में Credits कम हो रहे हैं!', target: 'wallet', when: 'Paid customers: as soon as the balance drops under 15 credits (3 e-way bills), 8 AM–9 PM; at most once a week, stops once recharged' },
+  trial_ending: { name: 'Trial ending', subjectLabel: 'आपका Free Trial पूरा हो रहा है', target: 'subscription', when: '5 days before the free trial ends (9–11 AM), once' },
+  trial_ended: { name: 'Trial ended', subjectLabel: 'आपका Free Trial पूरा हो गया: अपना Plan चुनें', target: 'subscription', when: 'The morning after the free trial ended (9–11 AM), once, if no plan was taken' },
+  plan_limit: { name: 'Plan limit reached', subjectLabel: 'आपके Plan के E-Way Bill पूरे हो गए', target: 'subscription', when: 'As soon as all e-way bills or e-invoices of the trial or the month are used, 8 AM–9 PM; at most once a month' },
+  plan_ending: { name: 'Plan ending', subjectLabel: 'आपका Plan खत्म हो रहा है', target: 'subscription', when: '3 days before a paid plan ends (9–11 AM), only when it does not renew by itself' },
+  plan_ended: { name: 'Plan ended', subjectLabel: 'आपका Plan खत्म हो गया है', target: 'subscription', when: 'The morning after a paid plan ended (9–11 AM)' },
+  payment_problem: { name: 'Renewal payment failed', subjectLabel: 'आपके Plan का Renewal Payment नहीं हो पाया', target: 'subscription', when: 'The next morning (9–11 AM) after Google Play could not take a renewal payment' },
 };
 
 export const NURTURE_CAMPAIGN_IDS = Object.keys(NURTURE_CAMPAIGNS) as NurtureCampaignId[];
@@ -109,7 +124,10 @@ type Block =
   | { kind: 'steps'; items: string[] }
   | { kind: 'tip'; text: string }
   | { kind: 'warn'; text: string }
-  | { kind: 'balance'; credits: number | null }
+  /** The person's plan with its dates. */
+  | { kind: 'plan' }
+  /** All plans on sale with their monthly price. */
+  | { kind: 'plans' }
   | { kind: 'cta'; label: string }
   | { kind: 'link'; label: string; url: string }
   | { kind: 'small'; text: string }
@@ -120,22 +138,19 @@ type Draft = { subject: string; preheader: string; heading: string; blocks: Bloc
 
 const p = (text: string): Block => ({ kind: 'p', text });
 
-function credits(n: number | null): string {
-  return n === null ? '' : new Intl.NumberFormat('en-IN').format(Math.max(0, Math.floor(n)));
-}
+const EXAMPLE_PLAN: PlanFacts = { name: TRIAL.name, trial: true, startedAt: '2026-12-01T06:00:00.000Z', endsAt: '2027-01-01T06:00:00.000Z' };
+const planOf = (v: NurtureVars) => v.plan ?? EXAMPLE_PLAN;
+/** "26 Jan 2027", in India. */
+const date = (iso: string) => new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
+const rupees = (paise: number) => `₹${new Intl.NumberFormat('en-IN').format(paise / 100)}`;
+const UNIT: Record<PlanUnit, string> = { ewb: 'E-Way Bill', einvoice: 'E-Invoice' };
+const perMonth = (limit: number | null) => (limit === null ? 'Unlimited' : limit === 0 ? '–' : String(limit));
+/** The cheapest plan's price for a month. */
+const fromPrice = () => rupees(Math.min(...PLANS.map((plan) => plan.prices!.month)));
 
-/** " (यानी 1 free E-Way Bill)" when the welcome credits cover at least one bill. */
-function freeBills(v: NurtureVars): string {
-  const bills = v.ewbCostCredits > 0 ? Math.floor(v.welcomeCredits / v.ewbCostCredits) : 0;
-  return bills >= 1 ? `, यानी ${bills} free E-Way Bill` : '';
-}
-
-/** What a balance is good for, in e-way bills. */
-function billsLeft(n: number, cost: number): string {
-  if (cost <= 0) return '';
-  const bills = Math.floor(Math.max(0, n) / cost);
-  return bills < 1 ? 'अगले E-Way Bill के लिए काफी नहीं' : `लगभग ${bills} E-Way Bill${bills === 1 ? '' : 's'} के लिए`;
-}
+const KEEPS = 'आपका save किया हुआ data कहीं नहीं जाएगा: अपने invoices और E-Way Bills आप बाद में भी देख, print और share कर सकते हैं।';
+const CHOOSE_TIP = '**Business tip:** महीने में आप कितने E-Way Bill और E-Invoice बनाते हैं, उसी हिसाब से plan चुनें। ज़रूरत बढ़े तो plan बाद में बदल भी सकते हैं।';
+const HOW_PAID = 'Payment Google Play से होता है। Plan अपने-आप renew होता है, और आप उसे Google Play से कभी भी cancel कर सकते हैं।';
 
 function hello(v: NurtureVars): string {
   return v.firstName ? `नमस्ते ${v.firstName},` : 'नमस्ते,';
@@ -165,9 +180,9 @@ const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
       },
       { kind: 'tip', text: '**Business tip:** पहले अपनी regular parties और products save कर लें। अगला invoice कुछ ही seconds में बन जाएगा।' },
       { kind: 'cta', label: 'E-Way Easy खोलें' },
-      ...(v.pays === 'plan'
+      ...(v.trial
         ? [{ kind: 'small', text: `आपका 1 महीने का free trial चालू है: ${TRIAL.limits.invoices} GST Invoices, ${TRIAL.limits.ewb} E-Way Bills और ${TRIAL.limits.einvoice} E-Invoices इसमें शामिल हैं।` } as Block]
-        : v.pays === 'credits' ? [{ kind: 'small', text: `Invoice बनाना free है। E-Way Bill सिर्फ ₹${v.ewbPriceRupees} प्रति successful bill।` } as Block] : []),
+        : []),
     ],
   }),
 
@@ -190,7 +205,6 @@ const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
       },
       { kind: 'username', given: 'ABC@2020_API_', yours: 'XYZ' },
       { kind: 'tip', text: '**Business tip:** API Username/Password और आपका normal portal login अलग-अलग होते हैं। E-Way Easy में API वाला username और password ही डालें।' },
-      ...(v.welcomeCredits > 0 ? [p(`🎁 Login verify होते ही आपके wallet में **${v.welcomeCredits} free credits** आ जाएंगे${freeBills(v)}।`)] : []),
       { kind: 'cta', label: 'API Setup पूरा करें' },
       ...(v.videoUrl ? [{ kind: 'link', label: '▶ Setup का video देखें', url: v.videoUrl } as Block] : []),
       { kind: 'link', label: 'हर step screenshot के साथ देखें', url: v.guideUrl },
@@ -239,7 +253,6 @@ const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
           ],
         },
         { kind: 'tip', text: '**Business tip:** API Username और Password बनते ही कहीं safe जगह note कर लें। हर GSTIN के लिए यह setup सिर्फ एक बार करना होता है।' },
-        ...(v.welcomeCredits > 0 ? [p(`🎁 Login verify होते ही आपके wallet में **${v.welcomeCredits} free credits** आ जाएंगे${freeBills(v)}।`)] : []),
         { kind: 'cta', label: 'API Login दोबारा डालें' },
         ...(v.videoUrl ? [{ kind: 'link', label: '▶ Setup का video देखें', url: v.videoUrl } as Block] : []),
         { kind: 'link', label: 'हर step screenshot के साथ देखें', url: v.guideUrl },
@@ -292,47 +305,126 @@ const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
     ],
   }),
 
-  add_credits: (v) => ({
-    subject: 'अगले Dispatch से पहले E-Way Easy Wallet में Credits रखें',
-    preheader: `E-Way Bill सिर्फ ₹${v.ewbPriceRupees} में। पहले से credits add रखें ताकि transporter को E-Way Bill समय पर भेज सकें।`,
-    heading: 'अगले Dispatch से पहले Wallet में Credits रखें',
-    blocks: [
-      p(hello(v)),
-      p(`**E-Way Bill सिर्फ ₹${v.ewbPriceRupees} में।** पहले से credits add रखें ताकि जरूरत पड़ने पर transporter को E-Way Bill समय पर भेज सकें।`),
-      { kind: 'balance', credits: v.credits },
-      {
-        kind: 'list',
-        items: [
-          `1 E-Way Bill = ${v.ewbCostCredits} credits = सिर्फ **₹${v.ewbPriceRupees}**`,
-          'Credits सिर्फ successful E-Way Bill पर कटते हैं',
-          'UPI से तुरंत recharge, और invoice बनाना हमेशा free',
-        ],
-      },
-      { kind: 'tip', text: '**Business tip:** Dispatch से पहले wallet में पर्याप्त balance रखें। हफ़्ते भर के dispatch का अंदाज़ा लगाकर उतने credits एक साथ add कर लें।' },
-      { kind: 'cta', label: 'Credits Add करें' },
-      { kind: 'small', text: 'आपका समय कीमती है। Dispatch के समय paperwork की वजह से रुकना न पड़े!' },
-    ],
-  }),
+  trial_ending: (v) => {
+    const plan = planOf(v);
+    return {
+      subject: withName(v, `${v.firstName}, आपका Free Trial ${date(plan.endsAt)} को पूरा हो रहा है`, `आपका Free Trial ${date(plan.endsAt)} को पूरा हो रहा है`),
+      preheader: `Invoice और E-Way Bill बनाते रहने के लिए अपना plan चुनें: ${fromPrice()} महीने से शुरू।`,
+      heading: 'आपका Free Trial पूरा होने वाला है',
+      blocks: [
+        p(hello(v)),
+        p(`E-Way Easy का आपका Free Trial **${date(plan.endsAt)}** को पूरा हो रहा है। इसके बाद नए invoice और E-Way Bill बनाने के लिए एक plan चाहिए होगा।`),
+        { kind: 'plan' },
+        p('**अपने काम के हिसाब से plan चुनें:**'),
+        { kind: 'plans' },
+        { kind: 'tip', text: CHOOSE_TIP },
+        { kind: 'cta', label: 'Plans देखें' },
+        { kind: 'small', text: `${KEEPS} ${HOW_PAID}` },
+      ],
+    };
+  },
 
-  low_credits: (v) => ({
-    subject: withName(v, `${v.firstName}, आपके Wallet में Credits कम हो रहे हैं!`, 'आपके Wallet में Credits कम हो रहे हैं!'),
-    preheader: v.credits !== null
-      ? `अभी ${credits(v.credits)} credits बचे हैं। अगला E-Way Bill बनाने से पहले Wallet Recharge कर लें।`
-      : 'अगला E-Way Bill बनाने से पहले Wallet Recharge कर लें।',
-    heading: withName(v, `${v.firstName}, आपके Wallet में Credits कम हो रहे हैं!`, 'आपके Wallet में Credits कम हो रहे हैं!'),
-    blocks: [
-      p(hello(v)),
-      p(v.credits !== null
-        ? `अभी आपके wallet में **${credits(v.credits)} credits** बचे हैं। अगला E-Way Bill बनाने से पहले Wallet Recharge कर लें।`
-        : 'अगला E-Way Bill बनाने से पहले Wallet Recharge कर लें।'),
-      { kind: 'balance', credits: v.credits },
-      p('Wallet ready रहेगा तो जब भी माल dispatch करना हो, आप तुरंत E-Way Bill बनाकर transporter को भेज सकेंगे, बिना समय गंवाए।'),
-      { kind: 'warn', text: '**याद रखें:** बिना valid E-Way Bill के माल ले जाने पर penalty और गाड़ी रुकने का खतरा रहता है। समय पर E-Way Bill, समय पर delivery।' },
-      { kind: 'tip', text: '**Business tip:** अपने अगले planned dispatch से पहले ही recharge कर लें, ताकि आखिरी समय पर रुकना न पड़े।' },
-      { kind: 'cta', label: 'अभी Recharge करें' },
-      { kind: 'small', text: 'Wallet ready रखिए, business चलता रखिए! E-Way Easy चुनने के लिए धन्यवाद।' },
-    ],
-  }),
+  trial_ended: (v) => {
+    const plan = planOf(v);
+    return {
+      subject: withName(v, `${v.firstName}, आपका Free Trial पूरा हो गया: अपना Plan चुनें`, 'आपका Free Trial पूरा हो गया: अपना Plan चुनें'),
+      preheader: `नए invoice और E-Way Bill बनाने के लिए plan चुनें: ${fromPrice()} महीने से शुरू। आपका data safe है।`,
+      heading: 'आपका Free Trial पूरा हो गया',
+      blocks: [
+        p(hello(v)),
+        p(`E-Way Easy का आपका Free Trial **${date(plan.endsAt)}** को पूरा हो गया है। नए invoice और E-Way Bill बनाने के लिए अपना plan चुनें।`),
+        p('**आपका सारा data safe है:** अपने invoices और E-Way Bills आप अब भी देख, print और share कर सकते हैं।'),
+        { kind: 'plans' },
+        { kind: 'tip', text: CHOOSE_TIP },
+        { kind: 'cta', label: 'अपना Plan चुनें' },
+        { kind: 'small', text: HOW_PAID },
+      ],
+    };
+  },
+
+  plan_limit: (v) => {
+    const plan = planOf(v);
+    const full = plan.full ?? { unit: 'ewb' as const, limit: TRIAL.limits.ewb!, next: null };
+    const what = `${full.limit} ${UNIT[full.unit]}`;
+    const subject = plan.trial ? `Free Trial के सभी ${what} पूरे हो गए` : `${plan.name} Plan के इस महीने के सभी ${what} पूरे हो गए`;
+    return {
+      subject,
+      preheader: full.next ? `आगे बनाते रहने के लिए ${full.next.name} plan देखें: ${rupees(full.next.monthPaise)} महीना।` : `अगले महीने की 1 तारीख से ${UNIT[full.unit]} की गिनती फिर शुरू होगी।`,
+      heading: subject,
+      blocks: [
+        p(hello(v)),
+        p(plan.trial
+          ? `आपने Free Trial के सभी **${what}** बना लिए हैं। अगला ${UNIT[full.unit]} बनाने के लिए अपना plan चुनें।`
+          : `आपने **${plan.name}** plan के इस महीने के सभी **${what}** बना लिए हैं।`),
+        ...(full.next ? [p(`**${full.next.name}** plan में हर महीने **${full.next.limit === null ? 'unlimited' : full.next.limit} ${UNIT[full.unit]}** मिलते हैं, **${rupees(full.next.monthPaise)} महीने** में।`)] : []),
+        ...(plan.trial ? [] : [p(`Plan न बदलना चाहें तो गिनती अगले महीने की **1 तारीख** से अपने-आप फिर शुरू हो जाएगी।`)]),
+        ...(full.next ? [{ kind: 'plans' } as Block] : [p('इससे ज़्यादा की ज़रूरत है? हमें WhatsApp करें।')]),
+        { kind: 'tip', text: '**Business tip:** Dispatch से पहले देख लें कि महीने के कितने E-Way Bill बचे हैं। App के dashboard और Subscription page पर गिनती दिखती है।' },
+        { kind: 'cta', label: full.next ? 'Plans देखें' : 'अपना Plan देखें' },
+        { kind: 'small', text: plan.trial ? KEEPS : 'इस plan में GST Invoice unlimited हैं: invoice बनाना, देखना और share करना चलता रहेगा।' },
+      ],
+    };
+  },
+
+  plan_ending: (v) => {
+    const plan = planOf(v);
+    return {
+      subject: `आपका ${plan.name} Plan ${date(plan.endsAt)} को खत्म हो रहा है`,
+      preheader: 'यह plan अपने-आप renew नहीं होगा। काम रुके नहीं, इसलिए plan जारी रखें।',
+      heading: `आपका ${plan.name} Plan खत्म होने वाला है`,
+      blocks: [
+        p(hello(v)),
+        p(`आपका **${plan.name}** plan **${date(plan.endsAt)}** को खत्म हो रहा है, और यह **अपने-आप renew नहीं होगा**। इसके बाद नए invoice और E-Way Bill बनाने के लिए plan फिर से चालू करना होगा।`),
+        { kind: 'plan' },
+        { kind: 'tip', text: '**Business tip:** Autopay चालू रखें, ताकि plan समय पर अपने-आप renew हो जाए और dispatch के दिन काम न रुके।' },
+        { kind: 'cta', label: 'Plan जारी रखें' },
+        { kind: 'small', text: KEEPS },
+      ],
+    };
+  },
+
+  plan_ended: (v) => {
+    const plan = planOf(v);
+    return {
+      subject: withName(v, `${v.firstName}, आपका ${plan.name} Plan खत्म हो गया है`, `आपका ${plan.name} Plan खत्म हो गया है`),
+      preheader: 'नए invoice और E-Way Bill बनाने के लिए plan फिर से चालू करें। आपका data safe है।',
+      heading: `आपका ${plan.name} Plan खत्म हो गया है`,
+      blocks: [
+        p(hello(v)),
+        p(`आपका **${plan.name}** plan **${date(plan.endsAt)}** को खत्म हो गया। नए invoice और E-Way Bill बनाने के लिए plan फिर से चालू करें।`),
+        p('**आपका सारा data safe है:** अपने invoices और E-Way Bills आप अब भी देख, print और share कर सकते हैं।'),
+        { kind: 'plans' },
+        { kind: 'tip', text: CHOOSE_TIP },
+        { kind: 'cta', label: 'Plan फिर से चालू करें' },
+        { kind: 'small', text: HOW_PAID },
+      ],
+    };
+  },
+
+  payment_problem: (v) => {
+    const plan = planOf(v);
+    return {
+      subject: `आपके ${plan.name} Plan का Renewal Payment नहीं हो पाया`,
+      preheader: 'Google Play में अपना payment method check करें, ताकि आपका plan चलता रहे।',
+      heading: 'Renewal Payment नहीं हो पाया',
+      blocks: [
+        p(hello(v)),
+        p(`Google Play आपके **${plan.name}** plan का renewal payment नहीं ले पाया। Payment method ठीक करते ही Google Play payment ले लेगा और plan चलता रहेगा।`),
+        p('**ऐसे ठीक करें:**'),
+        {
+          kind: 'steps',
+          items: [
+            '**Google Play Store** खोलें और ऊपर अपनी **profile photo** दबाएं।',
+            '**Payments & subscriptions → Subscriptions** में **E-Way Easy** चुनें।',
+            'Payment method check करें या बदलें। UPI है तो देखें कि **Autopay चालू** हो और account में balance हो।',
+          ],
+        },
+        { kind: 'tip', text: '**Business tip:** Renewal की तारीख से पहले account में balance रखें। तारीख app के **Subscription** page पर दिखती है।' },
+        { kind: 'cta', label: 'अपना Plan देखें' },
+        { kind: 'small', text: 'Payment हो चुका है? तो इस email पर कुछ करने की ज़रूरत नहीं।' },
+      ],
+    };
+  },
 };
 
 // ---------------------------------------------------------------- rendering
@@ -383,6 +475,8 @@ function button(label: string, url: string): string {
 </td></tr></table>`;
 }
 
+const PLANS_NOTE = 'सभी plans में GST Invoice unlimited हैं। 6 महीने और 1 साल के plan पर बचत होती है।';
+
 function blockHtml(b: Block, v: NurtureVars): string {
   switch (b.kind) {
     case 'p':
@@ -403,13 +497,23 @@ function blockHtml(b: Block, v: NurtureVars): string {
       return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:6px 0 14px;"><tr><td style="background:${C.amberSoft};border-left:4px solid ${C.amber};border-radius:10px;padding:14px 16px;font-family:${FONT};font-size:15px;line-height:1.6;color:${C.ink};">💡 ${inline(b.text)}</td></tr></table>`;
     case 'warn':
       return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:6px 0 14px;"><tr><td style="background:${C.redSoft};border-left:4px solid ${C.red};border-radius:10px;padding:14px 16px;font-family:${FONT};font-size:15px;line-height:1.6;color:${C.ink};">${inline(b.text)}</td></tr></table>`;
-    case 'balance':
-      if (b.credits === null) return '';
-      return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 16px;"><tr><td align="center" style="background:${C.mint};border-radius:14px;padding:16px;">
-<div style="font-family:${FONT};font-size:13px;line-height:1.4;color:${C.muted};">आपका current balance</div>
-<div style="font-family:${FONT};font-size:30px;line-height:1.3;font-weight:800;color:${C.green};">${credits(b.credits)} credits</div>
-<div style="font-family:${FONT};font-size:13px;line-height:1.4;color:${C.muted};">${esc(billsLeft(b.credits, v.ewbCostCredits))}</div>
+    case 'plan': {
+      const plan = planOf(v);
+      return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 16px;"><tr><td align="center" style="background:${C.amberSoft};border-radius:14px;padding:16px;">
+<div style="font-family:${FONT};font-size:13px;line-height:1.4;color:${C.muted};">आपका plan</div>
+<div style="font-family:${FONT};font-size:26px;line-height:1.3;font-weight:800;color:${C.ink};">${esc(plan.name)}</div>
+<div style="font-family:${FONT};font-size:14px;line-height:1.5;color:${C.muted};">${esc(date(plan.startedAt))} से <strong style="color:${C.ink}">${esc(date(plan.endsAt))}</strong> तक</div>
 </td></tr></table>`;
+    }
+    case 'plans': {
+      const head = `padding:9px 8px;font-family:${FONT};font-size:12px;line-height:1.35;font-weight:700;color:#ffffff;background:${C.green};`;
+      const cell = `padding:10px 8px;font-family:${FONT};font-size:14px;line-height:1.4;color:${C.ink};border-top:1px solid ${C.line};`;
+      return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 8px;border:1px solid ${C.line};border-radius:12px;border-collapse:separate;overflow:hidden;">
+<tr><td style="${head}">Plan</td><td align="center" style="${head}">E-Way Bill<br>/ महीना</td><td align="center" style="${head}">E-Invoice<br>/ महीना</td><td align="right" style="${head}">1 महीना</td></tr>
+${PLANS.map((plan) => `<tr><td style="${cell}font-weight:700;">${esc(plan.name)}</td><td align="center" style="${cell}">${perMonth(plan.limits.ewb)}</td><td align="center" style="${cell}">${perMonth(plan.limits.einvoice)}</td><td align="right" style="${cell}font-weight:700;color:${C.green};white-space:nowrap;">${rupees(plan.prices!.month)}</td></tr>`).join('\n')}
+</table>
+<p style="margin:0 0 14px;font-family:${FONT};font-size:13px;line-height:1.6;color:${C.muted};">${esc(PLANS_NOTE)}</p>`;
+    }
     case 'cta':
       return button(b.label, v.ctaUrl);
     case 'link':
@@ -441,8 +545,15 @@ function blockText(b: Block, v: NurtureVars): string {
       return `💡 ${plain(b.text)}`;
     case 'warn':
       return plain(b.text);
-    case 'balance':
-      return b.credits === null ? '' : `आपका current balance: ${credits(b.credits)} credits (${billsLeft(b.credits, v.ewbCostCredits)})`;
+    case 'plan': {
+      const plan = planOf(v);
+      return `आपका plan: ${plan.name}, ${date(plan.startedAt)} से ${date(plan.endsAt)} तक`;
+    }
+    case 'plans':
+      return [
+        ...PLANS.map((plan) => `${plan.name}: ${rupees(plan.prices!.month)} / महीना (E-Way Bill ${perMonth(plan.limits.ewb)}, E-Invoice ${perMonth(plan.limits.einvoice)} हर महीने)`),
+        PLANS_NOTE,
+      ].join('\n');
     case 'cta':
       return `${b.label}: ${v.ctaUrl}`;
     case 'link':

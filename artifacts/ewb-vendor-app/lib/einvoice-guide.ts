@@ -58,8 +58,8 @@ export const EINVOICE_GUIDE_STEPS: GuideStep[] = [
     image: require('@/assets/images/einvoice-guide/step-9.jpg'),
   },
   {
-    title: 'Enter it in E-Way Easy',
-    points: ['Come back to E-Way Easy: E-invoice → your GSTIN → Add login.', 'Enter the same username and password. They are checked with the portal when you save.'],
+    title: 'Enter it in EwayEasy',
+    points: ['Come back to EwayEasy: E-invoice → your GSTIN → Add login.', 'Enter the same username and password. They are checked with the portal when you save.'],
   },
 ];
 
@@ -67,7 +67,7 @@ export const EINVOICE_GUIDE_STEPS: GuideStep[] = [
 export function einvoiceGuideText(gstin?: string, business?: string) {
   const who = [business, gstin].filter(Boolean).join(', ');
   return [
-    `Please create the e-invoice API login${who ? ` for ${who}` : ''} (needed to make e-invoices in E-Way Easy):`,
+    `Please create the e-invoice API login${who ? ` for ${who}` : ''} (needed to make e-invoices in EwayEasy):`,
     ...EINVOICE_GUIDE_STEPS.map((step, index) => `${index + 1}. ${step.title}: ${step.points.join(' ')}`),
     'Then send me the API username and password.',
   ].join('\n');

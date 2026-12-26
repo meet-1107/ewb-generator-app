@@ -53,7 +53,7 @@ const WORKFLOW: { title: string; text: string }[] = [
   { title: 'Choose our GSP', text: `Add/New → GSP → GSP Name: ${GSP_NAME}.` },
   { title: 'Create API username & password', text: 'Type 3 letters after the grey part (both boxes). New password, up to 15 characters (both boxes): write it down exactly.' },
   { title: 'Tap Add', text: 'The portal confirms the GSP. Note down the API username and password.' },
-  { title: 'Enter it in E-Way Easy', text: 'Come back here, enter the API username and password, tap Save. We verify it with the portal.' },
+  { title: 'Enter it in EwayEasy', text: 'Come back here, enter the API username and password, tap Save. We verify it with the portal.' },
 ];
 
 /** A waving hand: a short wave, a pause, again. */

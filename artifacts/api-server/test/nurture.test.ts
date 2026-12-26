@@ -7,11 +7,11 @@ import type { Server } from "node:http";
 import { createServer as createTcpServer, type Socket } from "node:net";
 import type { DirectoryUser } from "../src/lib/admin-directory";
 import type { NurtureMessage } from "../src/lib/smtp-mailer";
+import type { AccountPlan } from "../src/lib/store";
 
 process.env["DATA_DIR"] = mkdtempSync(path.join(tmpdir(), "ewb-nurture-"));
 process.env["EWB_CREDENTIALS_SECRET"] = "test-secret-0123456789";
 process.env["CREDIT_COSTS_JSON"] = '{"generate":5}';
-process.env["CREDIT_PRICE_PAISE"] = "100";
 process.env["WELCOME_CREDITS"] = "5";
 process.env["TUTORIAL_VIDEO_URL"] = "https://youtu.be/example";
 process.env["SMTP_PASSWORD"] = "test-password";
@@ -69,7 +69,15 @@ setDirectory({
   async setAdminRole() {},
 });
 
-type Shape = { ageDays: number; invoices?: number; ewbs?: number; lastInvoiceDaysAgo?: number; verified?: boolean; balance?: number; paid?: boolean };
+type Shape = { ageDays: number; invoices?: number; ewbs?: number; lastInvoiceDaysAgo?: number; verified?: boolean; balance?: number; paid?: boolean; plan?: PlanShape };
+/** A plan that started and ends so many days from NOW (negative: ago). */
+type PlanShape = { id?: string; from: number; to: number; renews?: boolean; state?: string; ewb?: number; einvoice?: number };
+const at = (days: number) => new Date(NOW + days * DAY).toISOString();
+const planRecord = ({ id = "trial", from, to, renews, state, ewb = 0, einvoice = 0 }: PlanShape): AccountPlan => ({
+  id, startedAt: at(from), endsAt: at(to), trial: { startedAt: at(from), endsAt: at(to), had: { parties: 0, products: 0 } },
+  usage: { period: id === "trial" ? "trial" : "2026-12", ewb, einvoice, orders: 0 }, history: [],
+  ...(id === "trial" ? {} : { period: "month" as const, source: "play" as const, play: { token: "t", tokenHash: "h", productId: `plan_${id}`, orderId: "o", renews: renews ?? true, state: state ?? "SUBSCRIPTION_STATE_ACTIVE", acknowledged: true, checkedAt: at(0) } }),
+});
 async function account(uid: string, shape: Shape) {
   person(uid);
   await store.withWorkspace(uid, (workspace) => {
@@ -78,6 +86,7 @@ async function account(uid: string, shape: Shape) {
     workspace.wallet.balance = shape.balance ?? 0;
     if (shape.verified) workspace.ewbCredentials["24AAACC1206D1ZM"] = { gstin: "24AAACC1206D1ZM", username: "u", passwordEnc: "x", updatedAt: workspace.createdAt, status: "verified", verifiedAt: workspace.createdAt };
     if (shape.paid) workspace.purchases["p1"] = { id: "p1", provider: "upi", credits: 100, amountPaise: 10_000, status: "paid", createdAt: workspace.createdAt, paidAt: workspace.createdAt };
+    if (shape.plan) workspace.plan = planRecord(shape.plan);
   });
 }
 
@@ -88,9 +97,14 @@ const signals = (shape: Shape) => ({
   invoices: shape.invoices ?? 0,
   ewbs: shape.ewbs ?? 0,
   lastInvoiceAt: shape.lastInvoiceDaysAgo === undefined ? null : NOW - shape.lastInvoiceDaysAgo * DAY,
-  balance: shape.balance ?? 0,
-  paid: shape.paid ?? false,
+  plan: null,
 });
+/** The signals of an account as it is saved, plan and bought credits included. */
+const savedSignals = (shape: Shape) => nurture.signalsOf({
+  createdAt: at(-shape.ageDays), counts: { invoices: shape.invoices ?? 0, ewbs: shape.ewbs ?? 0, lastInvoiceAt: null }, ewbCredentials: {},
+  wallet: { balance: shape.balance ?? 0, ledger: [] }, purchases: shape.paid ? { p1: { id: "p1", provider: "upi", credits: 100, amountPaise: 10_000, status: "paid", createdAt: at(-60), paidAt: at(-60) } } : {},
+  ...(shape.plan ? { plan: planRecord(shape.plan) } : {}),
+} as never, NOW);
 const stateWith = (sent: Record<string, number[]>, extra: object = {}) => {
   const times = Object.entries(sent).flatMap(([campaign, days]) => days.map((d) => ({ campaign, at: new Date(NOW - d * DAY).toISOString() }))).sort((a, b) => a.at.localeCompare(b.at));
   return { workspaceId: "x", email: "x@example.com", sent: Object.fromEntries(Object.entries(sent).map(([c, days]) => [c, days.map((d) => new Date(NOW - d * DAY).toISOString())])), lastSentAt: times.at(-1)?.at ?? null, lastCampaign: (times.at(-1)?.campaign ?? null) as never, ...extra };
@@ -100,9 +114,8 @@ describe("onboarding email templates", () => {
   it("renders every email with the unsubscribe link at the top and bottom, a preheader and a text part", () => {
     for (const id of templates.NURTURE_CAMPAIGN_IDS) {
       const email = templates.renderNurtureEmail(id, {
-        firstName: "Ramesh", email: "r@example.com", credits: 4, ctaUrl: "https://x/cta", guideUrl: "https://x/guide", videoUrl: "https://x/video",
+        firstName: "Ramesh", email: "r@example.com", ctaUrl: "https://x/cta", guideUrl: "https://x/guide", videoUrl: "https://x/video",
         websiteUrl: "https://x/site", whatsappUrl: "https://x/wa", unsubscribeUrl: "https://x/unsub", logoSrc: "cid:logo@ewayeasy.in", pixelUrl: "https://x/o.gif",
-        ewbPriceRupees: 5, ewbCostCredits: 5, welcomeCredits: 5,
       });
       assert.equal(email.html.split('href="https://x/unsub"').length - 1, 2, `${id}: unsubscribe in header and footer`);
       assert.match(email.html, /https:\/\/x\/cta/, id);
@@ -122,16 +135,33 @@ describe("onboarding email templates", () => {
     assert.equal(templates.firstNameFrom(null), "");
   });
 
-  it("shows the balance in e-way bills", () => {
-    const email = templates.renderNurtureEmail("low_credits", { firstName: "", email: "r@example.com", credits: 12, ctaUrl: "c", guideUrl: "g", videoUrl: null, websiteUrl: "w", whatsappUrl: "wa", unsubscribeUrl: "u", logoSrc: "l", pixelUrl: null, ewbPriceRupees: 5, ewbCostCredits: 5, welcomeCredits: 5 });
-    assert.equal(email.subject, "आपके Wallet में Credits कम हो रहे हैं!");
-    assert.match(email.preheader, /अभी 12 credits बचे हैं/);
-    assert.match(email.html, /<strong[^>]*>12 credits<\/strong> बचे हैं/);
-    assert.match(email.html, /लगभग 2 E-Way Bills के लिए/);
+  it("says nothing about credits, a wallet or a recharge in any email", async () => {
+    for (const id of templates.NURTURE_CAMPAIGN_IDS) {
+      const email = await nurture.previewEmail(id, { name: "Ramesh", email: "r@example.com" });
+      assert.doesNotMatch(`${email.subject} ${email.preheader} ${email.html} ${email.text}`, /credit|wallet|recharge/i, id);
+      assert.doesNotMatch(`${email.subject} ${email.html} ${email.text}`, /undefined|null|NaN|Invalid Date/, id);
+    }
+  });
+
+  it("names the plan, its last day and every plan's price", () => {
+    const vars = { firstName: "Ramesh", email: "r@example.com", ctaUrl: "c", guideUrl: "g", videoUrl: null, websiteUrl: "w", whatsappUrl: "wa", unsubscribeUrl: "u", logoSrc: "l", pixelUrl: null };
+    const trial = { name: "Free trial", trial: true, startedAt: "2026-12-26T06:00:00.000Z", endsAt: "2027-01-26T06:00:00.000Z" };
+    const ending = templates.renderNurtureEmail("trial_ending", { ...vars, plan: trial });
+    assert.equal(ending.subject, "Ramesh, आपका Free Trial 26 Jan 2027 को पूरा हो रहा है");
+    assert.match(ending.preheader, /₹49 महीने से शुरू/);
+    assert.match(ending.text, /आपका plan: Free trial, 26 Dec 2026 से 26 Jan 2027 तक/);
+    for (const line of [/Basic: ₹49 \/ महीना \(E-Way Bill –, E-Invoice –/, /Basic\+: ₹149 \/ महीना \(E-Way Bill 20/, /Pro: ₹399 \/ महीना \(E-Way Bill 50, E-Invoice 50/, /Enterprise: ₹999/]) assert.match(ending.text, line);
+    const full = templates.renderNurtureEmail("plan_limit", { ...vars, plan: { ...trial, name: "Standard", trial: false, full: { unit: "ewb", limit: 20, next: { name: "Pro", limit: 50, monthPaise: 39_900 } } } });
+    assert.equal(full.subject, "Standard Plan के इस महीने के सभी 20 E-Way Bill पूरे हो गए");
+    assert.match(full.text, /Pro plan में हर महीने 50 E-Way Bill मिलते हैं, ₹399 महीने में/);
+    assert.match(full.text, /1 तारीख/);
+    const welcome = (trialOn: boolean) => templates.renderNurtureEmail("welcome", { ...vars, trial: trialOn }).text;
+    assert.match(welcome(true), /1 महीने का free trial चालू है: 20 GST Invoices, 5 E-Way Bills और 5 E-Invoices/);
+    assert.doesNotMatch(welcome(false), /trial|₹/);
   });
 
   it("shows the API username format and that the app verifies the login", () => {
-    const email = templates.renderNurtureEmail("api_setup", { firstName: "", email: "r@example.com", credits: null, ctaUrl: "c", guideUrl: "g", videoUrl: null, websiteUrl: "w", whatsappUrl: "wa", unsubscribeUrl: "u", logoSrc: "l", pixelUrl: null, ewbPriceRupees: 5, ewbCostCredits: 5, welcomeCredits: 5 });
+    const email = templates.renderNurtureEmail("api_setup", { firstName: "", email: "r@example.com", ctaUrl: "c", guideUrl: "g", videoUrl: null, websiteUrl: "w", whatsappUrl: "wa", unsubscribeUrl: "u", logoSrc: "l", pixelUrl: null });
     assert.match(email.text, /API Username का format \(example\): ABC@2020_API_XYZ/);
     assert.match(email.text, /बिल्कुल वैसा ही डालें/);
     assert.doesNotMatch(email.text, /सिर्फ letters/);
@@ -141,7 +171,7 @@ describe("onboarding email templates", () => {
 
   it("puts one business tip and the brand line in every email, and promises no setup time", () => {
     for (const id of templates.NURTURE_CAMPAIGN_IDS) {
-      const email = templates.renderNurtureEmail(id, { firstName: "Ramesh", email: "r@example.com", credits: 4, ctaUrl: "c", guideUrl: "g", videoUrl: null, websiteUrl: "w", whatsappUrl: "wa", unsubscribeUrl: "u", logoSrc: "l", pixelUrl: null, ewbPriceRupees: 5, ewbCostCredits: 5, welcomeCredits: 5 });
+      const email = templates.renderNurtureEmail(id, { firstName: "Ramesh", email: "r@example.com", ctaUrl: "c", guideUrl: "g", videoUrl: null, websiteUrl: "w", whatsappUrl: "wa", unsubscribeUrl: "u", logoSrc: "l", pixelUrl: null });
       assert.equal((email.text.match(/^💡 /gm) ?? []).length, 1, `${id}: one tip`);
       assert.match(email.text, /E-Way Easy – GST Invoice & E-Way Bill Made Simple\. Website: ewayeasy\.in/, id);
       assert.doesNotMatch(`${email.subject} ${email.text}`, /\d+ मिनट/, `${id}: no minutes promised`);
@@ -158,8 +188,7 @@ describe("who gets which email", () => {
     assert.equal(nurture.nextCampaign(signals({ ageDays: 4 }), stateWith({ welcome: [4], api_setup: [2] }), NOW, allOn), "first_invoice");
     assert.equal(nurture.nextCampaign(signals({ ageDays: 9, invoices: 2, lastInvoiceDaysAgo: 2 }), stateWith({ first_invoice: [5] }), NOW, allOn), "api_setup");
     assert.equal(nurture.nextCampaign(signals({ ageDays: 9, invoices: 2, lastInvoiceDaysAgo: 2, verified: true }), stateWith({ first_invoice: [5] }), NOW, allOn), "first_ewb");
-    assert.equal(nurture.nextCampaign(signals({ ageDays: 9, invoices: 2, ewbs: 1, verified: true, balance: 0 }), stateWith({ first_ewb: [3] }), NOW, allOn), "add_credits");
-    assert.equal(nurture.nextCampaign(signals({ ageDays: 9, invoices: 2, ewbs: 1, verified: true, balance: 500 }), stateWith({ first_ewb: [3] }), NOW, allOn), null);
+    assert.equal(nurture.nextCampaign(signals({ ageDays: 9, invoices: 2, ewbs: 1, verified: true }), stateWith({ first_ewb: [3] }), NOW, allOn), null, "nothing left to say");
   });
 
   it("existing accounts start at the step that fits them, with no welcome", () => {
@@ -167,12 +196,36 @@ describe("who gets which email", () => {
     assert.equal(nurture.nextCampaign(signals({ ageDays: 60, verified: true }), null, NOW, allOn), "first_invoice");
   });
 
-  it("warns paying customers about low credits at most weekly, even right after another email", () => {
-    const paidLow = signals({ ageDays: 90, invoices: 50, ewbs: 40, verified: true, balance: 10, paid: true });
-    assert.equal(nurture.nextCampaign(paidLow, stateWith({ api_setup: [0.2] }), NOW, allOn), "low_credits");
-    assert.equal(nurture.nextCampaign(paidLow, stateWith({ low_credits: [3] }), NOW, allOn), null);
-    assert.equal(nurture.nextCampaign(paidLow, stateWith({ low_credits: [8] }), NOW, allOn), "low_credits");
-    assert.equal(nurture.nextCampaign({ ...paidLow, balance: 15 }, null, NOW, allOn), null, "15 credits = 3 bills is not low");
+  it("tells about the end of the free trial 5 days before it, and once after it", () => {
+    const next = (plan: PlanShape, sent: Record<string, number[]> = {}, extra: Partial<Shape> = {}) => nurture.nextCampaign(savedSignals({ ageDays: 40, invoices: 3, ewbs: 1, plan, ...extra }), stateWith(sent), NOW, allOn);
+    assert.equal(next({ from: -20, to: 10 }, { api_setup: [10] }), null);
+    assert.equal(next({ from: -26, to: 5 }, { api_setup: [3] }), "trial_ending");
+    assert.equal(next({ from: -26, to: 5 }, { api_setup: [0.5] }), null, "not on the day of another email");
+    assert.equal(next({ from: -27, to: 4 }, { trial_ending: [1], api_setup: [9] }), null);
+    assert.equal(next({ from: -31, to: -0.2 }, { trial_ending: [5] }), "trial_ended");
+    assert.equal(next({ from: -40, to: -10 }, { trial_ended: [9] }), null, "said once; no email asks to make a bill after the trial");
+    assert.equal(next({ from: -100, to: -70 }), null, "too long ago");
+    // Credits bought before plans still pay for bills: told when they are used up.
+    assert.equal(next({ from: -31, to: -1 }, { api_setup: [9] }, { paid: true, balance: 40 }), null);
+    assert.equal(next({ from: -31, to: -1 }, { api_setup: [9] }, { paid: true, balance: 4 }), "trial_ended");
+  });
+
+  it("tells about a paid plan: limit used up, ending without renewal, over, payment failed", () => {
+    const next = (plan: PlanShape, sent: Record<string, number[]> = {}, enabled = allOn) => nurture.nextCampaign(savedSignals({ ageDays: 90, invoices: 50, ewbs: 40, plan: { id: "standard", ...plan } }), stateWith({ api_setup: [0.1], ...sent }), NOW, enabled);
+    assert.equal(next({ from: -20, to: 10, ewb: 19 }), null);
+    assert.equal(next({ from: -20, to: 10, ewb: 20 }), "plan_limit", "not held back by another email");
+    assert.equal(next({ from: -40, to: 10, ewb: 20 }, { plan_limit: [9] }), null, "said this month (it is 11 December)");
+    assert.equal(next({ from: -40, to: 10, ewb: 20 }, { plan_limit: [12] }), "plan_limit", "that was November");
+    assert.equal(next({ from: -20, to: 2 }, { api_setup: [9] }), null, "renews by itself");
+    assert.equal(next({ from: -28, to: 2, renews: false }, { api_setup: [9] }), "plan_ending");
+    assert.equal(next({ from: -28, to: 2, renews: false }, { plan_ending: [1], api_setup: [9] }), null);
+    assert.equal(next({ from: -31, to: -1, renews: false }, { plan_ending: [4], api_setup: [9] }), "plan_ended");
+    assert.equal(next({ from: -31, to: -2, renews: false }, { plan_ended: [1], api_setup: [9] }), null);
+    assert.equal(next({ from: -31, to: 1, state: "SUBSCRIPTION_STATE_IN_GRACE_PERIOD" }), "payment_problem");
+    assert.equal(next({ from: -31, to: -1, state: "SUBSCRIPTION_STATE_ON_HOLD" }, { payment_problem: [2] }), null);
+    assert.equal(next({ from: -31, to: -1, renews: false }, { api_setup: [9] }, { ...allOn, plan_ended: false }), null, "not approved");
+    // Basic has no e-way bills: nothing about the portal login or a first e-way bill.
+    assert.equal(nurture.nextCampaign(savedSignals({ ageDays: 9, invoices: 2, plan: { id: "basic", from: -5, to: 25 } }), null, NOW, allOn), null);
   });
 
   it("skips emails that are not approved, and everyone who unsubscribed", () => {
@@ -191,10 +244,14 @@ describe("signed links", () => {
     assert.equal(nurture.readLink(`${forged}.${sig}`), null);
     assert.equal(nurture.readLink(`${body}.AAAA`), null);
     assert.equal(nurture.readLink("nonsense"), null);
+    // Emails about credits are not sent any more, but unsubscribing from an old one still works.
+    assert.equal(nurture.readLink(nurture.signLink({ w: "ws1", s: "send1", c: "low_credits" as never }))?.w, "ws1");
+    assert.equal(nurture.readLink(nurture.signLink({ w: "ws1", s: "send1", c: "made_up" as never })), null);
   });
 
   it("redirects only to fixed destinations", () => {
     assert.match(nurture.destination("wallet", "low_credits"), /^https:\/\/ewayeasy\.in\/open\/wallet\?src=email_low_credits&utm_source=email/);
+    assert.match(nurture.destination("subscription", "trial_ended"), /^https:\/\/ewayeasy\.in\/open\/subscription\?src=email_trial_ended&utm_source=email/);
     assert.match(nurture.destination("website", "welcome"), /^https:\/\/ewayeasy\.in\/login\?src=email_welcome/);
     assert.equal(nurture.destination("video", "api_setup"), "https://youtu.be/example");
     assert.match(nurture.destination("whatsapp", "welcome"), /^https:\/\/wa\.me\/919265507206\?text=/);
@@ -267,7 +324,7 @@ describe("sending", () => {
     await store.withWorkspace("new-1", (workspace) => { workspace.createdAt = new Date(NOW - 2 * DAY).toISOString(); });
     const settings = await nurture.emailSettings();
     assert.equal((await nurture.findCandidates(NOW, settings)).some((c) => c.workspaceId === "new-1"), false);
-    assert.deepEqual(await nurture.sendCampaign("new-1", "api_setup", { user: users.get("new-1")!, credits: 0, settings }), { ok: false, reason: "unsubscribed" });
+    assert.deepEqual(await nurture.sendCampaign("new-1", "api_setup", { user: users.get("new-1")!, settings }), { ok: false, reason: "unsubscribed" });
 
     const report = await nurture.emailReport({ from: new Date(Date.now() - DAY).toISOString(), to: new Date(Date.now() + DAY).toISOString() });
     const row = report.rows.find((r) => r.workspaceId === "new-1")!;
@@ -351,36 +408,33 @@ describe("sending", () => {
     await nurture.updateEmailSettings({ dailyCap: cap }, "admin@example.com");
   });
 
-  it("sends the low-credits email the moment a paying customer's balance drops under 15 credits", async () => {
-    await account("paid-1", { ageDays: 90, invoices: 40, ewbs: 30, verified: true, balance: 10, paid: true });
+  it("sends the limit email the moment the last e-way bill of the trial is made", async () => {
+    await account("trial-1", { ageDays: 9, invoices: 6, ewbs: 5, verified: true, plan: { from: -9, to: 21, ewb: 5 } });
+    const doc = (ewb: number) => JSON.stringify({ plan: planRecord({ from: -9, to: 21, ewb }) });
     const before = outbox.length;
-    assert.equal(await nurture.onBalanceChange("paid-1", 20, 16, NOW), null, "still 3 bills' worth");
-    assert.equal(await nurture.onBalanceChange("paid-1", 12, 7, NOW), null, "was already low: no repeat on every bill");
-    assert.equal(await nurture.onBalanceChange("paid-1", 15, 10, Date.UTC(2026, 11, 11, 17, 0)), null, "22:30 IST: waits for the morning run");
-    const sent = await nurture.onBalanceChange("paid-1", 15, 10, NOW);
-    assert.equal(sent?.ok, true);
+    assert.equal(await nurture.onPlanLimit("trial-1", doc(3), doc(4), NOW), null, "one left");
+    assert.equal(await nurture.onPlanLimit("trial-1", doc(5), doc(5), NOW), null, "was already used up");
+    assert.equal(await nurture.onPlanLimit("trial-1", undefined, "not json \"usage\"", NOW), null);
+    assert.equal(await nurture.onPlanLimit("trial-1", doc(4), doc(5), Date.UTC(2026, 11, 11, 17, 0)), null, "22:30 IST: waits for the morning run");
+    assert.equal((await nurture.onPlanLimit("trial-1", doc(4), doc(5), NOW))?.ok, true);
     assert.equal(outbox.length - before, 1);
-    assert.match(outbox.at(-1)!.subject, /Wallet में Credits कम हो रहे हैं/);
-    assert.match(outbox.at(-1)!.html, /10 credits/);
-    assert.equal(await nurture.onBalanceChange("paid-1", 15, 10, NOW + 3_600_000), null, "at most once a week");
-  });
-
-  it("reads the balance from a stored account document", () => {
-    assert.equal(nurture.balanceInDoc(JSON.stringify({ wallet: { balance: 42 } })), 42);
-    assert.equal(nurture.balanceInDoc("not json"), null);
-    assert.equal(nurture.balanceInDoc(undefined), null);
+    assert.equal(outbox.at(-1)!.subject, "Free Trial के सभी 5 E-Way Bill पूरे हो गए");
+    assert.match(outbox.at(-1)!.text, /Basic\+ plan में हर महीने 20 E-Way Bill/);
+    assert.equal(await nurture.onPlanLimit("trial-1", doc(4), doc(5), NOW + 3_600_000), null, "once");
   });
 
   it("counts what each email led to", async () => {
     const sentAt = NOW - 2 * DAY;
-    const workspace = await store.peekWorkspace("paid-1");
+    const workspace = await store.peekWorkspace("trial-1");
     assert.ok(workspace);
     assert.equal(nurture.reachedGoal("first_invoice", { ...workspace, counts: { ...workspace.counts!, lastInvoiceAt: new Date(NOW - DAY).toISOString() } }, sentAt), true);
     assert.equal(nurture.reachedGoal("first_invoice", { ...workspace, counts: { ...workspace.counts!, lastInvoiceAt: new Date(NOW - 3 * DAY).toISOString() } }, sentAt), false);
-    assert.equal(nurture.reachedGoal("low_credits", workspace, sentAt), false, "paid before the email");
-    // The low-credits email above was sent at NOW (11 Dec 2026): the range must include it on any day the tests run.
+    const paid = (day: number) => ({ ...workspace, purchases: { p: { id: "p", provider: "play" as const, credits: 0, plan: { id: "pro", name: "Pro", period: "month" as const }, amountPaise: 39_900, status: "paid" as const, createdAt: at(day), paidAt: at(day) } } });
+    assert.equal(nurture.reachedGoal("plan_limit", paid(-3), sentAt), false, "paid before the email");
+    assert.equal(nurture.reachedGoal("plan_limit", paid(-1), sentAt), true);
+    // The plan-limit email above was sent at NOW (11 Dec 2026): the range must include it on any day the tests run.
     const results = await nurture.emailResults({ from: new Date(Math.min(NOW, Date.now()) - DAY).toISOString(), to: new Date(Math.max(NOW, Date.now()) + DAY).toISOString() });
-    assert.equal(results.campaigns.find((c) => c.id === "low_credits")!.sent, 1);
+    assert.equal(results.campaigns.find((c) => c.id === "plan_limit")!.sent, 1);
   });
 
   it("a welcome is never held back by the daily limit", async () => {
@@ -394,7 +448,7 @@ describe("API login help email", () => {
   const T0 = Date.now();
   const G1 = "24AAACC1206D1ZM";
   const G2 = "27AAPFU0939F1ZV";
-  const vars = { firstName: "Ramesh", email: "r@example.com", credits: null, ctaUrl: "https://x/cta", guideUrl: "https://x/guide", videoUrl: null, websiteUrl: "https://x/site", whatsappUrl: "https://x/wa", unsubscribeUrl: "https://x/unsub", logoSrc: "l", pixelUrl: null, ewbPriceRupees: 5, ewbCostCredits: 5, welcomeCredits: 5 };
+  const vars = { firstName: "Ramesh", email: "r@example.com", ctaUrl: "https://x/cta", guideUrl: "https://x/guide", videoUrl: null, websiteUrl: "https://x/site", whatsappUrl: "https://x/wa", unsubscribeUrl: "https://x/unsub", logoSrc: "l", pixelUrl: null };
   // A login attempt as routes/ewb.ts keeps it: the username and the password's shape, never the password.
   const attempt = (gstin: string, outcome: string, at: number, username = "SHREE2020") => ({
     at: new Date(at).toISOString(), gstin, username, userHash: "u", passHash: "p",
@@ -413,16 +467,15 @@ describe("API login help email", () => {
 
   it("explains how to create the API login, with the likely mistake, the guide and the setup screen", () => {
     const email = templates.renderNurtureEmail("api_login_help", { ...vars, gstin: G1, loginIssues: ["username_no_api"] });
-    for (const words of ["normal portal login से अलग", "ewaybillgst.gov.in", "Registration → For GSP", "OTP", "Add/New", "Chartered Information Systems Private Limited", "ABC@2020_API_XYZ", "15 characters", "Add दबाएं", "E-Way Easy में डालें", G1, "_API_ नहीं था", "बिल्कुल वैसा ही", "ये गलतियां सबसे ज़्यादा होती हैं", "5 free credits", "password नहीं मांगेंगे"]) {
+    for (const words of ["normal portal login से अलग", "ewaybillgst.gov.in", "Registration → For GSP", "OTP", "Add/New", "Chartered Information Systems Private Limited", "ABC@2020_API_XYZ", "15 characters", "Add दबाएं", "E-Way Easy में डालें", G1, "_API_ नहीं था", "बिल्कुल वैसा ही", "ये गलतियां सबसे ज़्यादा होती हैं", "password नहीं मांगेंगे"]) {
       assert.ok(email.text.includes(words), `text has: ${words}`);
     }
     assert.match(email.text, /API Login दोबारा डालें: https:\/\/x\/cta/);
     assert.match(email.text, /हर step screenshot के साथ देखें: https:\/\/x\/guide/);
     assert.match(email.html, /&#10007;/, "mistakes are crossed out");
     // Nothing specific found: says the portal refused it, and why that happens.
-    const refused = templates.renderNurtureEmail("api_login_help", { ...vars, gstin: G1, loginIssues: ["portal_refused"], welcomeCredits: 0 });
+    const refused = templates.renderNurtureEmail("api_login_help", { ...vars, gstin: G1, loginIssues: ["portal_refused"] });
     assert.match(refused.text, /password गलत/);
-    assert.doesNotMatch(refused.text, /free credits/, "no credits promised when they cannot be had");
     // The admin preview has an example GSTIN and mistake, never a real person's.
     assert.match(templates.renderNurtureEmail("api_login_help", vars).subject, /API Login verify नहीं हुआ/);
   });

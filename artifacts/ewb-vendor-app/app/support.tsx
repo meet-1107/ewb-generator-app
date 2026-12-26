@@ -26,7 +26,7 @@ const WELCOME: SupportMessage = {
   id: 'welcome',
   at: '',
   from: 'bot',
-  text: 'Hi! I am the E-Way Easy assistant.\n• Choose a topic below, or type your question.\n• I reply straight away.\n• Our support team also replies here within 24 hours.',
+  text: 'Hi! I am the EwayEasy assistant.\n• Choose a topic below, or type your question.\n• I reply straight away.\n• Our support team also replies here within 24 hours.',
 };
 
 /** Shown when "Something else" is tapped, before the user types. */
@@ -117,7 +117,7 @@ export default function SupportScreen() {
         <IconButton icon="arrow-left" accessibilityLabel="Go back" onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))} />
         <View style={[styles.avatar, { backgroundColor: colors.primary }]}><Feather name="message-circle" size={18} color={colors.primaryForeground} /></View>
         <View style={{ flex: 1, gap: 1 }}>
-          <TextBlock size={16} weight="bold">E-Way Easy support</TextBlock>
+          <TextBlock size={16} weight="bold">EwayEasy support</TextBlock>
           <TextBlock size={12} color={colors.mutedForeground}>Instant answers · team replies within 24 hours</TextBlock>
         </View>
       </View>

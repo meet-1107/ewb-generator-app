@@ -29,6 +29,9 @@ const PAYMENT_STATUS: Record<CreditPurchase['status'], { label: string; tone: To
 /** What was paid for: a plan, or credits (sold before plans). */
 const boughtText = (item: BillingInvoice | CreditPurchase) => (item.plan ? `${item.plan.name} · ${periodName(item.plan.period)}` : `${item.credits.toLocaleString('en-IN')} credits`);
 
+/** The days a payment for a plan covers. Payments recorded before 26 Dec 2026 do not have them. */
+const planDays = (plan: BillingInvoice['plan']) => (plan?.from && plan.to ? `${day(plan.from)} – ${day(plan.to)}` : '');
+
 /** Invoices for the subscription (date-wise, searchable) and the full payment history. */
 export default function BillingScreen() {
   const colors = useColors();
@@ -122,7 +125,7 @@ export default function BillingScreen() {
                   <ListRow
                     icon="file-text"
                     title={invoice.number}
-                    detail={`${day(invoice.paidAt)} · ${boughtText(invoice)}`}
+                    detail={`${boughtText(invoice)} · ${planDays(invoice.plan) || day(invoice.paidAt)}`}
                     onPress={() => setOpen(invoice)}
                     right={<TextBlock weight="bold" color={colors.primary}>{inr(invoice.amountPaise)}</TextBlock>}
                     testID={`billing-invoice-${invoice.number}`}
@@ -147,7 +150,7 @@ export default function BillingScreen() {
                     <ListRow
                       icon={payment.status === 'paid' ? 'check-circle' : payment.status === 'created' ? 'clock' : 'x-circle'}
                       title={`${inr(payment.amountPaise)} · ${boughtText(payment)}`}
-                      detail={[formatDate(payment.paidAt ?? payment.createdAt, true), payment.invoiceNumber, payment.paymentId].filter(Boolean).join(' · ')}
+                      detail={[formatDate(payment.paidAt ?? payment.createdAt, true), planDays(payment.plan), payment.invoiceNumber, payment.paymentId].filter(Boolean).join(' · ')}
                       right={<StatusPill label={status.label} tone={status.tone} />}
                       onPress={payment.invoiceNumber ? () => setOpen(invoices.find((invoice) => invoice.purchaseId === payment.id) ?? null) : undefined}
                     />
@@ -230,7 +233,7 @@ function InvoiceSheet({ invoice, onClose }: { invoice: BillingInvoice | null; on
           </View>
           <Card style={{ gap: 8 }}>
             <TextBlock size={11} weight="bold" color={colors.mutedForeground}>BILLED TO</TextBlock>
-            <TextBlock size={15} weight="bold">{buyer.name || 'E-Way Easy customer'}</TextBlock>
+            <TextBlock size={15} weight="bold">{buyer.name || 'EwayEasy customer'}</TextBlock>
             {buyer.gstin ? <TextBlock size={12} color={colors.mutedForeground}>GSTIN: {buyer.gstin}</TextBlock> : null}
             {[buyer.address, [buyer.state, buyer.pincode].filter(Boolean).join(' - ')].filter(Boolean).map((line) => <TextBlock key={line} size={12} color={colors.mutedForeground}>{line}</TextBlock>)}
           </Card>
@@ -238,6 +241,12 @@ function InvoiceSheet({ invoice, onClose }: { invoice: BillingInvoice | null; on
             <KeyValue label="Invoice no." value={invoice.number} strong />
             <Divider />
             <KeyValue label="Date" value={formatDate(invoice.paidAt, true)} />
+            {planDays(invoice.plan) ? (
+              <>
+                <Divider />
+                <KeyValue label="Plan dates" value={planDays(invoice.plan)} />
+              </>
+            ) : null}
             <Divider />
             <KeyValue label="Method" value={invoice.provider === 'razorpay' ? 'Online · Razorpay' : invoice.provider === 'upi' ? 'UPI' : invoice.provider === 'play' ? 'Google Play' : 'Test purchase'} />
             {invoice.paymentId ? <><Divider /><KeyValue label="Payment ID" value={invoice.paymentId} mono /></> : null}

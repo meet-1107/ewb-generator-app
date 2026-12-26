@@ -136,7 +136,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
                 icon="mail"
                 title="Email us"
                 detail={SUPPORT_EMAIL}
-                onPress={() => void Linking.openURL(`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent('E-Way Easy support')}`).catch(() => dialog.toast('No email app found on this phone', 'danger'))}
+                onPress={() => void Linking.openURL(`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent('EwayEasy support')}`).catch(() => dialog.toast('No email app found on this phone', 'danger'))}
                 testID="menu-support-email"
               />
             </Section>
@@ -160,7 +160,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
                 </View>
               </View>
             </Section>
-            <TextBlock size={11} color={colors.mutedForeground} style={{ textAlign: 'center' }}>E-Way Easy · Version {Constants.expoConfig?.version ?? '1.0.0'}</TextBlock>
+            <TextBlock size={11} color={colors.mutedForeground} style={{ textAlign: 'center' }}>EwayEasy · Version {Constants.expoConfig?.version ?? '1.0.0'}</TextBlock>
           </ScrollView>
         </Animated.View>
       </Modal>

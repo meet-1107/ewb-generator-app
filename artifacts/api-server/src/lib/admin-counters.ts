@@ -1,6 +1,7 @@
 import { directory, type DirectoryUser } from "./admin-directory";
 import { istDay, SHARDS, STAT_KEYS, sumShards, type StatKey, type StatTotals, type UserIndex } from "./metrics";
 import { queryLogs, queryUserIndex, readDoc, readStats, withDoc, type IndexQuery } from "./store";
+import { planStateOf } from "./plan-facts";
 import { suspendedAccounts } from "./suspensions";
 
 /**
@@ -56,15 +57,37 @@ export async function counters(range: Range) {
 
 const count = async (where?: IndexQuery["where"]) => (await queryUserIndex({ where, orderBy: "createdAt", direction: "desc", limit: 0 })).total;
 
+/** How many accounts are on which kind of plan, from the index (same shape as `planCounts` in lib/admin-plans.ts). */
+async function planCountsFromIndex(total: Promise<number>, now: number) {
+  const nowIso = new Date(now).toISOString();
+  const soon = new Date(now + 7 * 86_400_000).toISOString();
+  const [active, activeLater, autopay, autopayLater, trial, trialOver, over, problem, none, known, all] = await Promise.all([
+    count({ field: "paidUntil", op: ">", value: nowIso }),
+    count({ field: "paidUntil", op: ">", value: soon }),
+    count({ field: "renewsOn", op: ">", value: nowIso }),
+    count({ field: "renewsOn", op: ">", value: soon }),
+    count({ field: "trialUntil", op: ">", value: nowIso }),
+    count({ field: "trialUntil", op: "<=", value: nowIso }),
+    count({ field: "paidUntil", op: "<=", value: nowIso }),
+    count({ field: "planProblem", op: "==", value: true }),
+    count({ field: "planId", op: "==", value: "none" }),
+    count({ field: "planId", op: ">", value: "" }),
+    total,
+  ]);
+  return { active, autopay, renewingSoon: autopay - autopayLater, endingSoon: Math.max(0, active - activeLater - (autopay - autopayLater)), trial, trialOver, over, problem, none, notCounted: Math.max(0, all - known) };
+}
+
 /** The overview (same shape as the snapshot one; values that need every record are null). */
 export async function overviewFromCounters(range: Range, extras: { api: unknown; quota: unknown }) {
   const now = Date.now();
   const ago = (days: number) => new Date(now - days * 86_400_000).toISOString();
   const startOfToday = new Date(`${istDay(new Date(now).toISOString())}T00:00:00+05:30`).toISOString();
-  const [c, last30, total, newToday, new7d, new30d, newInRange, neverGenerated, usersMaking, usersLast30, suspended, recentEwbs, recentPayments, admin] = await Promise.all([
+  const accounts = count();
+  const [c, last30, plans, total, newToday, new7d, new30d, newInRange, neverGenerated, usersMaking, usersLast30, suspended, recentEwbs, recentPayments, admin] = await Promise.all([
     counters(range),
     counters({ from: ago(30), to: new Date(now).toISOString() }),
-    count(),
+    planCountsFromIndex(accounts, now),
+    accounts,
     count({ field: "createdAt", op: ">=", value: startOfToday }),
     count({ field: "createdAt", op: ">=", value: ago(7) }),
     count({ field: "createdAt", op: ">=", value: ago(30) }),
@@ -105,6 +128,7 @@ export async function overviewFromCounters(range: Range, extras: { api: unknown;
       outstanding: c.allTime.creditsSold + c.allTime.creditsGranted + c.allTime.creditsAdjustedIn - c.allTime.creditsAdjustedOut - c.allTime.creditsConsumed,
       heldNow: null, ledgerTrimmed: false,
     },
+    plans,
     payments: {
       paidCount: c.inRange.paymentsPaid, grossPaise: c.inRange.paidPaise, creditsSold: c.inRange.creditsSold,
       todayCount: c.today.paymentsPaid, todayPaise: c.today.paidPaise, pending: null, expiredOrCancelled: null, sandboxPurchases: null,
@@ -114,8 +138,8 @@ export async function overviewFromCounters(range: Range, extras: { api: unknown;
       // From the logs already kept (no extra documents): the latest bills made and payments credited.
       ewbs: recentEwbs.filter((call) => call["operation"] === "ewb_generate" && call["outcome"] === "ok" && call["ewbNumber"]).slice(0, 8)
         .map((call) => ({ id: String(call["ewbNumber"]), uid: String(call["workspaceId"] ?? ""), ewbNumber: String(call["ewbNumber"]), generatedAt: call.at, status: "active", userEmail: null })),
-      payments: recentPayments.filter((event) => event["credited"] === true).slice(0, 8)
-        .map((event) => ({ id: String(event["linkId"]), uid: String(event["workspaceId"] ?? ""), amountPaise: Number(event["amountPaid"] ?? 0), credits: null, paidAt: event.at, userEmail: null })),
+      payments: recentPayments.filter((event) => event["credited"] === true || event["event"] === "plan.paid").slice(0, 8)
+        .map((event) => ({ id: String(event["linkId"]), uid: String(event["workspaceId"] ?? ""), amountPaise: Number(event["amountPaid"] ?? 0), credits: null, plan: (event["plan"] as { name: string; period: string } | undefined) ?? null, paidAt: event.at, userEmail: null })),
       admin,
     },
   };
@@ -130,8 +154,14 @@ export function indexQueryOf(params: Record<string, string>): IndexQuery {
   const ago30 = new Date(Date.now() - 30 * 86_400_000).toISOString();
   // One filter at a time (the first one set wins); see the panel's note.
   const client = params["client"];
+  const plan = params["plan"];
+  const now = new Date().toISOString();
   const where: IndexQuery["where"] =
     client === "mobile" || client === "web" || client === "both" ? { field: "clientMix", op: "==", value: client }
+    : plan === "paid" ? { field: "paidUntil", op: ">", value: now }
+    : plan === "on_trial" ? { field: "trialUntil", op: ">", value: now }
+    : plan === "over" ? { field: "planEndsAt", op: "<=", value: now }
+    : plan ? { field: "planId", op: "==", value: plan }
     : params["paid"] === "yes" ? { field: "paidPaise", op: ">", value: 0 }
     : params["paid"] === "no" ? { field: "paidPaise", op: "==", value: 0 }
     : params["bills"] === "yes" ? { field: "ewbTotal", op: ">", value: 0 }
@@ -153,6 +183,7 @@ export async function usersPage(query: IndexQuery) {
     const account = accounts.get(row.uid);
     return {
       ...row,
+      planState: planStateOf(row),
       email: account?.email ?? null,
       name: account?.name ?? null,
       emailVerified: account?.emailVerified ?? false,

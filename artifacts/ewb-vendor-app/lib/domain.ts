@@ -115,6 +115,8 @@ export type Invoice = {
   einvoice?: InvoiceEinvoice;
   /** A new invoice not saved from the preview yet: hidden from lists and numbering, deleted if abandoned. */
   unsaved?: boolean;
+  /** Unsaved because the subscription plan had no room for it: it is kept, to go on with once there is a plan. */
+  planWait?: boolean;
   status: InvoiceStatus;
   createdAt: string;
   updatedAt: string;

@@ -1,5 +1,6 @@
 import type { Workspace } from "./store";
 import { clientMixOf, clientsOf, type ClientKind, type ClientMix } from "./clients";
+import { planFactsOf, type PlanFacts } from "./plan-facts";
 
 /**
  * Counters for the admin panel, so it never has to read every account.
@@ -78,7 +79,8 @@ export type UserIndex = {
   /** When the account last used the Android app and the website (null: never, or not recorded). */
   androidLastAt?: string | null;
   webLastAt?: string | null;
-};
+  /* And its plan (lib/plan-facts.ts), missing in the same way on rows from before plans. */
+} & Partial<PlanFacts>;
 
 const PENDING = Symbol("pendingStats");
 type Pending = { day: string; key: StatKey; n: number }[];
@@ -211,6 +213,7 @@ export function indexOf(workspace: Workspace): UserIndex {
     signupLegacy: !workspace.signupClient,
     androidLastAt: workspace.clients?.android?.lastAt ?? null,
     webLastAt: workspace.clients?.web?.lastAt ?? null,
+    ...planFactsOf(workspace),
   };
 }
 

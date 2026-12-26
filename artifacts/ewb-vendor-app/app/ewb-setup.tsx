@@ -169,7 +169,7 @@ export default function EwbSetupScreen() {
                 </View>
                 <TextBlock size={24} weight="bold" color="#fff">Hello Boss! 👋</TextBlock>
                 <TextBlock size={17} weight="bold" color="#f2d48a">One-time setup to start generating e-way bills</TextBlock>
-                <TextBlock size={14} color="rgba(255,255,255,0.85)">Create your e-way bill API login once, and E-Way Easy files every bill for you.</TextBlock>
+                <TextBlock size={14} color="rgba(255,255,255,0.85)">Create your e-way bill API login once, and EwayEasy files every bill for you.</TextBlock>
               </LinearGradient>
               <View style={{ gap: 12 }}>
                 {[

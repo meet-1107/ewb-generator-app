@@ -25,8 +25,8 @@ import {
 import { Card, IconButton, Notice, Page, SectionTitle, StatusPill, TextBlock, SelectSheet } from '@/components/AppUI';
 import InvoiceCard from '@/components/InvoiceCard';
 import { AccountButton, BrandBar } from '@/components/Brand';
+import { PlanBanner } from '@/components/PlanBanner';
 import { SideMenu } from '@/components/SideMenu';
-import { planLine, planStateNow } from '@/lib/plan';
 
 export default function DashboardScreen() {
   const colors = useColors();
@@ -103,11 +103,6 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
   const showEinvoices = einvoiceOn(store.business, store.activeGstin) || stats.einvoiceCount + stats.einvoiceCancelled > 0;
   const difference = stats.sales - stats.purchases;
 
-  const plan = store.plan;
-  const planEnded = Boolean(plan && planStateNow(plan) === 'ended');
-  // Asks to choose a plan: on the free trial, or when the plan has ended.
-  const planWanted = Boolean(plan && (planEnded || plan.plan.id === 'trial'));
-
   const refresh = async () => {
     setRefreshing(true);
     await Promise.allSettled([store.refreshEwbs({ full: true }), store.syncNow(), store.refreshServices(), store.refreshPlan()]);
@@ -123,7 +118,6 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
   }, [invoices, purchases, ewbs]);
 
   const sandbox = store.config?.ewbProvider?.sandbox;
-  const lastSync = store.lastSyncAt ?? store.ewbsFetchedAt;
 
   return (
     <Page contentStyle={styles.page} onRefresh={refresh} refreshing={refreshing}>
@@ -177,30 +171,7 @@ From the GST record. It is printed on sales and purchases made with this GSTIN.`
       )}
       {needsFirm ? <Notice tone="warning" title="Set the firm for this GSTIN" body={`${store.activeGstin} still shows ${firmName}. Fetch this GSTIN's firm name and address from the GST record so sales and purchases print the right firm.`} action="Fetch from GST record" onAction={() => void fetchFirm()} /> : null}
 
-      <View style={{ gap: 3 }}>
-        <View style={styles.syncRow}>
-          <View style={[styles.syncDot, { backgroundColor: store.online === false ? colors.warmAccent : store.syncState === 'error' ? colors.destructive : colors.primary }]} />
-          <TextBlock size={12} color={colors.mutedForeground}>
-            {store.online === false ? `Offline · showing data from ${lastSync ? relativeTime(lastSync) : 'this device'}` : store.syncState === 'syncing' ? 'Syncing…' : lastSync ? `Synced ${relativeTime(lastSync)}` : 'Not synced yet'}
-          </TextBlock>
-        </View>
-      </View>
-
-      <Pressable onPress={() => router.push('/subscription')} accessibilityRole="button" accessibilityLabel={plan ? `Subscription: ${plan.plan.name}. ${planLine(plan)}` : 'Subscription'} testID="dashboard-plan">
-        {({ pressed }) => (
-          <LinearGradient colors={[colors.heroEnd, colors.heroStart]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={[styles.plan, pressed && { opacity: 0.92 }]}>
-            <View style={[styles.planIcon, { backgroundColor: 'rgba(255, 253, 246, 0.12)' }]}><Feather name="award" size={19} color={colors.warmAccent} /></View>
-            <View style={{ flex: 1, gap: 1 }}>
-              <TextBlock size={11} weight="bold" color={colors.heroMuted} style={{ letterSpacing: 1 }}>YOUR PLAN</TextBlock>
-              <TextBlock size={17} weight="bold" color={colors.heroText} numberOfLines={1}>{plan?.plan.name ?? '—'}</TextBlock>
-              {plan ? <TextBlock size={12} color={planEnded ? colors.warmAccent : colors.heroMuted} numberOfLines={2}>{planLine(plan)}</TextBlock> : null}
-            </View>
-            {planWanted ? (
-              <View style={[styles.planButton, { backgroundColor: colors.warmAccent }]}><TextBlock size={13} weight="bold" color="#1b1206">See plans</TextBlock></View>
-            ) : <Feather name="chevron-right" size={18} color={colors.heroMuted} />}
-          </LinearGradient>
-        )}
-      </Pressable>
+      {store.plan ? <PlanBanner info={store.plan} /> : null}
 
       <LinearGradient colors={[colors.heroStart, colors.heroEnd]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.hero}>
         <View style={styles.heroDecor} />
@@ -347,13 +318,8 @@ const styles = StyleSheet.create({
   topline: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   fyChip: { flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 6 },
   gstinRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  syncRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  syncDot: { width: 7, height: 7, borderRadius: 4 },
   hero: { borderRadius: 24, padding: 18, gap: 6, overflow: 'hidden' },
   heroDecor: { position: 'absolute', right: -50, top: -60, width: 180, height: 180, borderRadius: 90, borderWidth: 26, borderColor: 'rgba(247, 236, 216, 0.06)' },
-  plan: { borderRadius: 20, paddingVertical: 12, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  planIcon: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
-  planButton: { minHeight: 38, borderRadius: 12, paddingHorizontal: 12, justifyContent: 'center' },
   heroActions: { flexDirection: 'row', gap: 9, marginTop: 12 },
   heroButton: { flex: 1, minHeight: 48, borderRadius: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingHorizontal: 10 },
   heroGhost: { borderWidth: 1, borderColor: 'rgba(255, 253, 246, 0.28)', backgroundColor: 'rgba(255, 253, 246, 0.06)' },

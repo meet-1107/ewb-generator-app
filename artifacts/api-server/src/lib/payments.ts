@@ -39,7 +39,7 @@ export async function createPaymentLink(args: { workspaceId: string; credits: nu
     currency: "INR",
     accept_partial: false,
     reference_id: reference,
-    description: `${args.credits} E-Way Easy credits`,
+    description: `${args.credits} EwayEasy credits`,
     expire_by: Math.floor(Date.now() / 1000) + 30 * 60,
     customer: args.email ? { email: args.email } : undefined,
     notify: { sms: false, email: false },

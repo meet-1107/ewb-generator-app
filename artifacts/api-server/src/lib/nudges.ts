@@ -27,7 +27,7 @@ type Message = { title: string; body: string; route: Notice["route"] };
 const MESSAGES: Record<Stage, Message[]> = {
   setup: [
     { title: "Boss, setup bas 2 minute ka hai 🚀", body: "GSTIN daalo aur pehla GST invoice 30 second me banao.", route: "home" },
-    { title: "Aapka E-Way Easy account ready hai 📋", body: "Business details poori karo: invoice, e-way bill aur hisaab, sab ek jagah.", route: "home" },
+    { title: "Aapka EwayEasy account ready hai 📋", body: "Business details poori karo: invoice, e-way bill aur hisaab, sab ek jagah.", route: "home" },
     { title: "Pehla invoice abhi banayein? ⚡", body: "Business ka naam aur GSTIN daalte hi GST invoice taiyaar.", route: "home" },
   ],
   apiLogin: [

@@ -82,7 +82,7 @@ export async function claimOwnedPurchases(account: string, current: PlanInfo | n
   for (const purchase of await ownedPlayPurchases()) {
     const owner = purchase.obfuscatedAccountIdAndroid;
     if (isPlanProduct(purchase.productId) && owner && owner !== account) {
-      if (asked) claims.push({ kind: 'problem', message: 'The plan on this phone was bought for another E-Way Easy account. Sign in to that account to use it.' });
+      if (asked) claims.push({ kind: 'problem', message: 'The plan on this phone was bought for another EwayEasy account. Sign in to that account to use it.' });
       continue;
     }
     // Sent before, and the plan is running: the server follows its renewals by itself.

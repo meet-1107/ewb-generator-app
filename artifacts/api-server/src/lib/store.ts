@@ -243,10 +243,10 @@ export type CreditPurchase = {
   provider: "razorpay" | "sandbox" | "upi" | "play";
   credits: number;
   amountPaise: number;
-  /** "list": amountPaise is our own price (credits × credit price, or the plan's), not the amount charged (Google Play does not tell the server the price paid). */
+  /** "list": amountPaise is our own price (credits × credit price, or the plan's), because Google did not tell what was charged. Missing: the amount really paid. */
   amountSource?: "list";
-  /** Paid for a subscription plan (then `credits` is 0). */
-  plan?: { id: string; name: string; period: import("./plans").PlanPeriod };
+  /** Paid for a subscription plan (then `credits` is 0), and the days it paid for. */
+  plan?: { id: string; name: string; period: import("./plans").PlanPeriod; from?: string; to?: string };
   status: "created" | "paid" | "expired" | "cancelled";
   /** UPI transaction reference the user sent (provider upi). */
   utr?: string;
@@ -958,7 +958,8 @@ export type IndexQuery = {
 };
 
 const compare = (a: unknown, b: unknown) => (a === b ? 0 : a === null || a === undefined ? -1 : b === null || b === undefined ? 1 : a < b ? -1 : 1);
-const matches = (value: unknown, op: string, target: unknown) => (op === "==" ? value === target : op === ">" ? compare(value, target) > 0 : op === "<" ? compare(value, target) < 0 : op === ">=" ? compare(value, target) >= 0 : compare(value, target) <= 0);
+// Like Firestore: an empty value is in no "less than" or "more than" list.
+const matches = (value: unknown, op: string, target: unknown) => (op !== "==" && (value === null || value === undefined) ? false : op === "==" ? value === target : op === ">" ? compare(value, target) > 0 : op === "<" ? compare(value, target) < 0 : op === ">=" ? compare(value, target) >= 0 : compare(value, target) <= 0);
 
 /** One page of the user index, and how many accounts match the filter. */
 export async function queryUserIndex(query: IndexQuery): Promise<{ rows: UserIndex[]; total: number; next: string | null }> {

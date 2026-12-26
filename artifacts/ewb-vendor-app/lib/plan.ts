@@ -88,6 +88,49 @@ export function planLine(info: PlanInfo, now = Date.now()): string {
   return `${left} day${left === 1 ? '' : 's'} left · until ${until}`;
 }
 
+/** A plan that does not renew is said to end soon in its last week. */
+const ENDS_SOON_DAYS = 7;
+
+/** The plan at a glance, for the banner on the dashboard. `share`: how much of the time paid for is left, 0 to 1. */
+export function planGlance(info: PlanInfo, now = Date.now()) {
+  const ended = planStateNow(info, now) === 'ended';
+  const left = ended ? 0 : daysLeft(info, now);
+  const months = PERIODS.find((item) => item.value === info.period)?.months;
+  // A renewed plan's `startedAt` is its first purchase: the ring is about the period running now.
+  const days = months ? (months * 365) / 12 : (Date.parse(info.endsAt) - Date.parse(info.startedAt)) / DAY;
+  return {
+    state: ended ? 'ended' as const : !info.renews && left <= ENDS_SOON_DAYS ? 'ending' as const : 'running' as const,
+    left,
+    share: days > 0 ? Math.min(1, left / days) : 0,
+    // The free trial, and a plan given by support, are not bought.
+    startLabel: info.source === 'play' || info.source === 'sandbox' ? 'Purchase date' : 'Start date',
+    endLabel: ended ? 'Ended on' : info.renews ? 'Renews on' : 'End date',
+  };
+}
+
+const monthsOf = (period: PlanPeriod) => PERIODS.find((item) => item.value === period)!.months;
+const pricePerDay = (prices: Record<PlanPeriod, number>, period: PlanPeriod) => prices[period] / ((monthsOf(period) * 365) / 12);
+
+/**
+ * What is left of the running plan when it is changed for another: its days, their worth, and about how many days of
+ * the new plan that buys. Google Play does the real sum when the plan is changed (lib/play-billing: the new plan's
+ * price is charged and the unused part of the old one becomes extra time); this is the same sum, shown before paying.
+ * `days` is null for the same plan in another period: what is left is simply carried over. Null when there is nothing
+ * to carry: the free trial, a plan given by support, a plan that is over.
+ */
+export function planCredit(info: PlanInfo, plan: PlanOnSale, period: PlanPeriod, now = Date.now()) {
+  if (info.source !== 'play' || !info.period || !info.plan.prices || planStateNow(info, now) !== 'active') return null;
+  const same = info.plan.id === plan.id;
+  if (same && info.period === period) return null;
+  const left = daysLeft(info, now);
+  const worth = left * pricePerDay(info.plan.prices, info.period);
+  const days = Math.round(worth / pricePerDay(plan.prices, period));
+  if (!left || worth < 100 || !days) return null;
+  const until = new Date(now + days * DAY);
+  until.setMonth(until.getMonth() + monthsOf(period));
+  return { left, paise: Math.round(worth), days: same ? null : days, until: until.toISOString() };
+}
+
 const monthNow = (now: number) => new Date(now + 330 * 60_000).toISOString().slice(0, 7);
 
 /** GST invoices: finished sales on a tax invoice or bill of supply. Drafts, purchases, proforma invoices, challans and notes are not counted. */
@@ -122,6 +165,13 @@ export function planLimit(limits: PlanLimits, need: PlanNeed): number | null {
     default: return null;
   }
 }
+
+/**
+ * The products the account may keep now. Without a running plan (the free trial or the plan is over) products can
+ * still be added, up to the free trial's number.
+ */
+export const productLimitNow = (info: PlanInfo, now = Date.now()): number | null =>
+  (planStateNow(info, now) === 'ended' ? info.trialPlan : info.plan).limits.products;
 
 /** The next dearer plan with more of `need` than the plan now; one that has just as much is passed over (Basic+ and Standard: 20 e-way bills). */
 export function planWithMore(info: PlanInfo | null | undefined, need: PlanNeed): PlanOnSale | undefined {
@@ -160,9 +210,21 @@ const CREDITS_EACH = 5;
 export function planBlock(info: PlanInfo | null | undefined, need: PlanNeed, counts: PlanCounts, more = 1, now = Date.now()): PlanBlock | null {
   if (!info) return null;
   if ((need === 'ewb' || need === 'einvoice') && info.oldCredits >= CREDITS_EACH * more) return null;
+  // Credits bought earlier are good until they are used up: the invoice their bill is made from can be saved too.
+  if (need === 'invoice' && info.oldCredits >= CREDITS_EACH) return null;
   const trial = info.plan.id === 'trial';
   // Stock is only shown or not: what the plan had stays in view after its end.
   if (need !== 'stock' && planStateNow(info, now) === 'ended') {
+    if (need === 'product') {
+      const free = productLimitNow(info, now);
+      const used = planUsed(info, need, counts, now);
+      if (free === null || used + more <= free) return null;
+      const left = Math.max(0, free - used);
+      return {
+        title: left ? `Only ${left} free products left` : `All ${free} free products are used`,
+        message: `Without a plan you can save up to ${free} products. Choose a plan to add more.`,
+      };
+    }
     return {
       title: trial ? 'Your free trial has ended' : `Your ${info.plan.name} plan has ended`,
       message: 'Choose a plan to make new ones. Everything you saved stays here: you can see, print and share it.',

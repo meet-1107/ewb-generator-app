@@ -75,7 +75,7 @@ export default function BackupScreen() {
       const own = new Set([store.business?.gstin, ...(store.business?.gstRegistrations ?? []).map((item) => item.gstin)].filter(Boolean));
       const otherFirm = Boolean(store.business && summary.gstin && !own.has(summary.gstin));
       // Each line translated on its own: the dialog cannot match the joined message.
-      const firm = `${summary.firmName || 'E-Way Easy'}${summary.gstin ? ` · ${summary.gstin}` : ''}`;
+      const firm = `${summary.firmName || 'EwayEasy'}${summary.gstin ? ` · ${summary.gstin}` : ''}`;
       const lines = [
         summary.exportedAt ? tr(`${firm}, saved ${formatDate(summary.exportedAt, true)}`) : firm,
         tr(`${summary.invoices} invoices and challans, ${summary.purchases} purchase bills, ${summary.products} products, ${summary.parties} parties, ${summary.orders} orders.`),

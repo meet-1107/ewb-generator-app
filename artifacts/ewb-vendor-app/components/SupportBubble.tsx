@@ -41,7 +41,7 @@ export function SupportBubble() {
     <Animated.View pointerEvents="box-none" style={[styles.wrap, { bottom: insets.bottom + 86, opacity: appear, transform: [{ scale: appear.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1] }) }] }]}>
       <Pressable onPress={open} style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]} accessibilityRole="button" accessibilityLabel={`New message from support: ${message.body}`}>
         <View style={{ flex: 1, gap: 2 }}>
-          <TextBlock size={12} weight="bold" color={colors.primary}>E-Way Easy Support</TextBlock>
+          <TextBlock size={12} weight="bold" color={colors.primary}>EwayEasy Support</TextBlock>
           <TextBlock size={13} numberOfLines={2}>{message.body}</TextBlock>
         </View>
         <Pressable onPress={dismiss} hitSlop={12} accessibilityRole="button" accessibilityLabel="Dismiss support message" style={styles.close}>

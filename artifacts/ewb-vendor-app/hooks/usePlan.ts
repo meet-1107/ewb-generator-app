@@ -2,7 +2,7 @@ import { router } from 'expo-router';
 import { useDialog } from '@/components/Dialog';
 import { ApiError } from '@/lib/api';
 import { isGstInvoice, planBlock, planLimit, planUsed, type PlanBlock, type PlanNeed } from '@/lib/plan';
-import type { Invoice } from '@/lib/domain';
+import { sameDocumentType, type Invoice } from '@/lib/domain';
 import { useAppStore } from '@/state/app-store';
 
 /**
@@ -24,10 +24,18 @@ export function usePlan() {
   /** Why `more` of it cannot be made now; null when it can. */
   const blockOf = (need: PlanNeed, more = 1) => planBlock(info, need, counts, more);
 
-  /** True when the plan has room; otherwise says why, with a way to the plans. */
-  const allow = async (need: PlanNeed, more = 1) => {
+  /**
+   * True when the plan has room. Otherwise a document that is `filled` in already goes straight to the plans, which say
+   * why and lead back to it (close a sheet or preview first: the plans open behind it). For the rest the reason comes
+   * first, with a way to the plans.
+   */
+  const allow = async (need: PlanNeed, more = 1, filled = false) => {
     const block = blockOf(need, more);
     if (!block) return true;
+    if (filled) {
+      router.push({ pathname: '/subscription', params: { view: 'plans', need, more: String(more) } });
+      return false;
+    }
     await show(block);
     return false;
   };
@@ -36,7 +44,9 @@ export function usePlan() {
   const allowDocument = async (invoice: Invoice) => {
     const before = store.invoices.find((other) => other.id === invoice.id && !other.unsaved && other.status !== 'draft');
     if (before && (isGstInvoice(before) || !isGstInvoice(invoice))) return true;
-    return allow(isGstInvoice(invoice) ? 'invoice' : 'document');
+    // A delivery challan needs an e-way bill as an invoice does: it can be saved whenever an invoice can.
+    if (sameDocumentType(invoice, 'Delivery challan') && !blockOf('invoice')) return true;
+    return allow(isGstInvoice(invoice) ? 'invoice' : 'document', 1, true);
   };
 
   /** "3 of 10 e-way bills used this month", or null when the plan has no limit on them. */

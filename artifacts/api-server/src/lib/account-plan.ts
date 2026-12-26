@@ -1,9 +1,11 @@
+import { issueBillingInvoice } from "./billing";
 import { logger } from "./logger";
 import { bump } from "./metrics";
-import { addNotice } from "./notify";
-import { claimPlayPurchase, playApi, playPackageName, tokenHash, type PlaySubscription } from "./play-billing";
+import { addNotice, pushNotices } from "./notify";
+import { hasPaymentProblem, planState } from "./plan-facts";
+import { claimPlayPurchase, ordersSince, paidOrder, playApi, playPackageName, tokenHash, type PaidOrder, type PlayClaim, type PlaySubscription } from "./play-billing";
 import { PERIOD_MONTHS, PERIOD_NAMES, periodOfBasePlan, planById, planOfPlayProduct, PLANS, planWithMore, TRIAL, TRIAL_MONTHS, type Plan, type PlanPeriod } from "./plans";
-import { currentPeriod, peekWorkspace, withWorkspace, type AccountPlan, type WalletAction, type Workspace } from "./store";
+import { appendLog, currentPeriod, listDocs, peekWorkspace, withWorkspace, type AccountPlan, type WalletAction, type Workspace } from "./store";
 
 /**
  * The plan an account is on (workspace.plan), what is left of it, and Google Play's word on whether it is paid.
@@ -15,14 +17,11 @@ import { currentPeriod, peekWorkspace, withWorkspace, type AccountPlan, type Wal
  * open the link without the app). Invoices, parties, products and companies are made offline: the app counts them.
  */
 
-export type PlanState = "trial" | "active" | "ended";
 export type PlanFeature = "ewb" | "einvoice" | "orders" | "catalogue";
 /** Why the plan does not allow something. `message` is shown to the user as it is. */
 export type PlanProblem = { code: "plan_ended" | "plan_feature" | "plan_limit"; feature: PlanFeature; message: string };
 
 const DAY = 86_400_000;
-/** A renewing plan stays open this long after its end while Google has not been asked again: the renewal is usually paid. */
-const RENEWAL_GRACE_MS = 2 * DAY;
 
 /** The same day `months` later in India, or that month's last day (31 Jan + 1 month = 28 Feb). */
 export function addMonths(iso: string, months: number) {
@@ -34,20 +33,21 @@ export function addMonths(iso: string, months: number) {
   return new Date(ist.getTime() - 330 * 60_000).toISOString();
 }
 
-export function planState(record: AccountPlan, now = Date.now()): PlanState {
-  const end = Date.parse(record.endsAt);
-  if (record.id === "trial") return now < end ? "trial" : "ended";
-  const unasked = record.play?.renews && Date.parse(record.play.checkedAt) < end;
-  return now < end + (unasked ? RENEWAL_GRACE_MS : 0) ? "active" : "ended";
-}
-
-const planOf = (record: AccountPlan): Plan => planById(record.id) ?? TRIAL;
+export const planOf = (record: Pick<AccountPlan, "id">): Plan => planById(record.id) ?? TRIAL;
 
 /** The count that goes with the plan now: one for the whole trial, then one for each calendar month (India). */
 function usageOf(record: AccountPlan, now = Date.now()) {
   const period = record.id === "trial" ? "trial" : currentPeriod(new Date(now));
   if (record.usage.period !== period) record.usage = { period, ewb: 0, einvoice: 0, orders: 0 };
   return record.usage;
+}
+
+/** Which of the plan's e-way bills or e-invoices are all used up now, for the email about it. Null: none, or the plan is over. */
+export function planFull(record: AccountPlan, now = Date.now()): "ewb" | "einvoice" | null {
+  if (planState(record, now) === "ended") return null;
+  const { limits } = planOf(record);
+  const usage = usageOf(structuredClone(record), now);
+  return (["ewb", "einvoice"] as const).find((unit) => limits[unit] && usage[unit] >= limits[unit]!) ?? null;
 }
 
 const NAMES: Record<PlanFeature, { one: string; many: string }> = {
@@ -63,7 +63,7 @@ export function planProblem(record: AccountPlan, feature: PlanFeature, now = Dat
   const plan = planOf(record);
   const { many } = NAMES[feature];
   if (planState(record, now) === "ended") {
-    return { code: "plan_ended", feature, message: `Your ${record.id === "trial" ? "free trial" : `${plan.name} plan`} has ended. Choose a plan in the E-Way Easy app to go on with ${many}.` };
+    return { code: "plan_ended", feature, message: `Your ${record.id === "trial" ? "free trial" : `${plan.name} plan`} has ended. Choose a plan in the EwayEasy app to go on with ${many}.` };
   }
   const limit = plan.limits[feature];
   if (limit === null) return null;
@@ -152,6 +152,8 @@ function setPlan(workspace: Workspace, next: { id: Plan["id"]; period: PlanPerio
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
 
+const rupees = (paise: number) => `₹${(paise / 100).toLocaleString("en-IN", { minimumFractionDigits: paise % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
+
 function addHistory(record: AccountPlan, item: AccountPlan["history"][number]) {
   record.history = [item, ...record.history.filter((old) => old.reference !== item.reference)].slice(0, HISTORY_KEPT);
 }
@@ -196,7 +198,8 @@ export function readPlaySubscription(subscription: PlaySubscription, now = Date.
   };
 }
 
-type PlayResult = { ok: true; paidPurchaseId: string | null } | { ok: false; status: number; error: string; message: string; pending?: boolean };
+/** `paidPurchaseIds`: payments found just now, to be invoiced, oldest first. */
+type PlayResult = { ok: true; paidPurchaseIds: string[] } | { ok: false; status: number; error: string; message: string; pending?: boolean };
 
 /**
  * Applies what Google says about a subscription to the account. Safe to repeat: a payment (order) is recorded once.
@@ -206,13 +209,19 @@ async function applyPlay(workspaceId: string, token: string, subscription: PlayS
   const read = readPlaySubscription(subscription);
   if (!read) return { ok: false, status: 400, error: "unknown_product", message: "This Google Play subscription is not one of the plans." };
   const owner = subscription.externalAccountIdentifiers?.obfuscatedExternalAccountId;
-  const taken = { ok: false as const, status: 409, error: "purchase_used", message: "This Google Play subscription belongs to another E-Way Easy account. Sign in to that account to use it." };
+  const taken = { ok: false as const, status: 409, error: "purchase_used", message: "This Google Play subscription belongs to another EwayEasy account. Sign in to that account to use it." };
   if (owner && owner !== workspaceId) return taken;
   if (read.pending) return { ok: false, status: 202, error: "pending", pending: true, message: "Payment pending. The plan starts when Google confirms the payment." };
   const { claim } = await claimPlayPurchase({ purchaseToken: token, uid: workspaceId, productId: read.productId, orderId: read.orderId, credits: 0, purchaseId: `play_${tokenHash(token)}`, createdAt: new Date().toISOString() });
   if (claim.uid !== workspaceId) return taken;
 
   const hash = tokenHash(token);
+  // What was really paid, for each payment we do not have yet (asked here: Google cannot be asked inside the transaction).
+  const known = (await peekWorkspace(workspaceId))?.plan?.play;
+  const lastKnown = known?.tokenHash === hash ? known.orderId : null;
+  const orderIds = read.active && !read.test && read.orderId && read.orderId !== lastKnown ? ordersSince(lastKnown, read.orderId) : [];
+  const orders = (await Promise.all(orderIds.map(paidOrder))).flatMap((order) => (order ? [order] : []));
+
   const result = await withWorkspace<PlayResult>(workspaceId, (workspace) => {
     const now = new Date().toISOString();
     const current = workspace.plan;
@@ -227,23 +236,57 @@ async function applyPlay(workspaceId: string, token: string, subscription: PlayS
       return { ok: false, status: 409, error: "plan_inactive", message: "This Google Play subscription is not active any more." };
     }
     // An older subscription still running (another Google account's) does not replace the one bought after it.
-    if (current?.play && !same && planState(current) !== "ended" && (read.startedAt ?? now) < current.startedAt) return { ok: true, paidPurchaseId: null };
+    if (current?.play && !same && planState(current) !== "ended" && (read.startedAt ?? now) < current.startedAt) return { ok: true, paidPurchaseIds: [] };
     const paidBefore = same ? current.play!.orderId : undefined;
+    const endedBefore = same ? current.endsAt : undefined;
     const record = setPlan(workspace, { id: read.plan.id, period: read.period, endsAt: read.endsAt, source: "play", play, startedAt: read.startedAt });
-    if (same && paidBefore === read.orderId) return { ok: true, paidPurchaseId: null };
-    const amountPaise = read.plan.prices![read.period];
-    addHistory(record, { at: now, planId: read.plan.id, period: read.period, amountPaise, reference: read.orderId ?? hash, ...(read.test ? { test: true } : {}) });
-    addNotice(workspace, { kind: "payment", route: "wallet", title: `${read.plan.name} plan is on`, body: `${PERIOD_NAMES[read.period]}, until ${day(read.endsAt)}.${read.test ? " Test purchase: no money was taken." : ""}` });
-    // A tester's purchase takes no money: no payment and no invoice of ours.
-    if (read.test) return { ok: true, paidPurchaseId: null };
-    const id = `play_${read.orderId?.replace(/[^A-Za-z0-9._-]/g, "").slice(0, 100) || hash}`;
-    if (workspace.purchases[id]) return { ok: true, paidPurchaseId: null };
-    // The list price: Google's API does not say what was charged (see the order reports in Play Console).
-    workspace.purchases[id] = { id, provider: "play", credits: 0, plan: { id: read.plan.id, name: read.plan.name, period: read.period }, amountPaise, amountSource: "list", status: "paid", createdAt: now, paidAt: now, ...(read.orderId ? { paymentId: read.orderId } : {}) };
-    bump(workspace, "paymentsPaid");
-    bump(workspace, "paidPaise", amountPaise);
-    return { ok: true, paidPurchaseId: id };
+    if (same && paidBefore === read.orderId) return { ok: true, paidPurchaseIds: [] };
+
+    const paidPurchaseIds: string[] = [];
+    const pay = (order: PaidOrder | undefined, item: { plan: Plan; period: PlanPeriod; from?: string; to?: string }) => {
+      const listPaise = item.plan.prices![item.period];
+      const amountPaise = read.test ? listPaise : order?.amountPaise ?? listPaise;
+      const paidAt = order?.paidAt && order.paidAt < now ? order.paidAt : now;
+      const orderId = order?.orderId ?? read.orderId;
+      addHistory(record, { at: paidAt, planId: item.plan.id, period: item.period, amountPaise, reference: orderId ?? hash, ...(read.test ? { test: true } : {}) });
+      const id = `play_${orderId?.replace(/[^A-Za-z0-9._-]/g, "").slice(0, 100) || hash}`;
+      // A tester's purchase, and one that cost nothing (an offer), take no money: no payment and no invoice of ours.
+      if (read.test || !amountPaise || workspace.purchases[id]) return amountPaise;
+      workspace.purchases[id] = {
+        id, provider: "play", credits: 0,
+        plan: { id: item.plan.id, name: item.plan.name, period: item.period, ...(item.from ? { from: item.from } : {}), ...(item.to ? { to: item.to } : {}) },
+        amountPaise, ...(order && order.amountPaise !== null ? {} : { amountSource: "list" as const }),
+        status: "paid", createdAt: paidAt, paidAt, ...(orderId ? { paymentId: orderId } : {}),
+      };
+      bump(workspace, "paymentsPaid");
+      bump(workspace, "paidPaise", amountPaise);
+      paidPurchaseIds.push(id);
+      return amountPaise;
+    };
+    // Renewals paid while nobody opened the app: each has its own invoice. Only the ones Google itself says were paid.
+    for (const order of orders) {
+      if (order.orderId === read.orderId || !order.paid) continue;
+      const plan = planOfPlayProduct(order.productId) ?? read.plan;
+      pay(order, { plan, period: periodOfBasePlan(order.basePlanId) ?? read.period, from: order.from, to: order.to });
+    }
+    const newest = orders.find((order) => order.orderId === read.orderId);
+    const amountPaise = pay(newest, { plan: read.plan, period: read.period, from: newest?.from ?? endedBefore ?? read.startedAt ?? now, to: read.endsAt });
+    addNotice(workspace, {
+      kind: "payment", route: "wallet",
+      title: `${read.plan.name} plan ${same ? "renewed" : "is on"}`,
+      body: `${PERIOD_NAMES[read.period]}, until ${day(read.endsAt)}.${read.test ? " Test purchase: no money was taken." : amountPaise ? ` ${rupees(amountPaise)} paid.` : ""}`,
+    });
+    return { ok: true, paidPurchaseIds };
   });
+
+  // For the admin panel's list of the latest payments.
+  if (result.ok && result.paidPurchaseIds.length) {
+    const purchases = (await peekWorkspace(workspaceId))?.purchases ?? {};
+    for (const id of result.paidPurchaseIds) {
+      const purchase = purchases[id];
+      if (purchase) await appendLog("payment_events", { at: purchase.paidAt!, provider: "play", event: "plan.paid", linkId: id, paymentId: purchase.paymentId, workspaceId, amountPaid: purchase.amountPaise, plan: purchase.plan }).catch(() => undefined);
+    }
+  }
 
   // Google refunds a purchase nobody acknowledges in 3 days: tried again at every check until it is done.
   if (result.ok && !read.acknowledged) {
@@ -273,18 +316,18 @@ export async function claimPlaySubscription(workspaceId: string, token: string):
   return applyPlay(workspaceId, token, subscription);
 }
 
-/** Asks Google again when the plan's end has come, once a day, or while the purchase is not acknowledged. Returns a payment to invoice. */
-export async function refreshPlan(workspaceId: string, known?: Workspace | null): Promise<string | null> {
+/** Asks Google again when the plan's end has come, once a day, or while the purchase is not acknowledged. Returns the payments to invoice. */
+export async function refreshPlan(workspaceId: string, known?: Workspace | null): Promise<string[]> {
   const record = (known ?? (await peekWorkspace(workspaceId)))?.plan;
   const play = record?.play;
-  if (!record || !play) return null;
+  if (!record || !play) return [];
   const now = Date.now();
   const asked = now - Date.parse(play.checkedAt);
   const due = now >= Date.parse(record.endsAt) ? asked > 10 * 60_000 || play.checkedAt < record.endsAt : asked > DAY || !play.acknowledged;
-  if (!due) return null;
+  if (!due) return [];
   try {
     const result = await applyPlay(workspaceId, play.token, await playApi().getSubscription(playPackageName, play.token));
-    return result.ok ? result.paidPurchaseId : null;
+    return result.ok ? result.paidPurchaseIds : [];
   } catch (error) {
     logger.warn({ err: (error as Error).message, workspaceId }, "Google Play subscription not re-checked");
     if (unknownToken(error)) {
@@ -294,8 +337,37 @@ export async function refreshPlan(workspaceId: string, known?: Workspace | null)
         workspace.plan.play.renews = false;
       });
     }
-    return null;
+    return [];
   }
+}
+
+/** A plan over for longer than this is not asked about any more (Google keeps a failed renewal open for up to 60 days). */
+const FORGET_ENDED_MS = 65 * DAY;
+
+/**
+ * Every hour (functions.ts: nudges): the accounts that pay through Google Play whose plan's end has come. So a renewal
+ * gets its invoice, and the admin panel and the emails its new end date, also when nobody opens the app.
+ */
+export async function runPlanChecks(now = Date.now()) {
+  const buyers = [...new Set((await listDocs<PlayClaim>("play_purchases")).filter((claim) => planOfPlayProduct(claim.productId)).map((claim) => claim.uid))];
+  let paid = 0;
+  for (const id of buyers) {
+    try {
+      const workspace = await peekWorkspace(id);
+      const ends = Date.parse(workspace?.plan?.endsAt ?? "");
+      if (!workspace?.plan?.play || !(ends <= now) || now - ends > FORGET_ENDED_MS) continue;
+      // The first day after the end every hour, then once a day.
+      if (now - ends > DAY && now - Date.parse(workspace.plan.play.checkedAt) < DAY) continue;
+      const purchases = await refreshPlan(id, workspace);
+      for (const purchaseId of purchases) await issueBillingInvoice(id, purchaseId);
+      if (purchases.length) await pushNotices(id);
+      paid += purchases.length;
+    } catch (error) {
+      logger.warn({ err: (error as Error).message, workspaceId: id }, "Plan not checked");
+    }
+  }
+  logger.info({ buyers: buyers.length, paid }, "Plan checks");
+  return paid;
 }
 
 /* ---------- What the app sees ---------- */
@@ -304,9 +376,9 @@ export async function refreshPlan(workspaceId: string, known?: Workspace | null)
 export async function openPlan(workspaceId: string) {
   let workspace = await peekWorkspace(workspaceId);
   if (!workspace?.plan) await startTrial(workspaceId);
-  const paidPurchaseId = await refreshPlan(workspaceId, workspace?.plan ? workspace : undefined);
+  const paidPurchaseIds = await refreshPlan(workspaceId, workspace?.plan ? workspace : undefined);
   workspace = (await peekWorkspace(workspaceId))!;
-  return { view: planView(workspace), paidPurchaseId };
+  return { view: planView(workspace), paidPurchaseIds };
 }
 
 export function planView(workspace: Workspace) {
@@ -323,8 +395,7 @@ export function planView(workspace: Workspace) {
     renews: record.play?.renews ?? false,
     /** The Google Play product paying for the plan. */
     playProduct: record.source === "play" ? record.play?.productId ?? null : null,
-    /** Google could not take the renewal payment: the user has to fix it in Google Play. */
-    paymentProblem: ["SUBSCRIPTION_STATE_IN_GRACE_PERIOD", "SUBSCRIPTION_STATE_ON_HOLD"].includes(record.play?.state ?? ""),
+    paymentProblem: hasPaymentProblem(record),
     usage: { ewb: usage.ewb, einvoice: usage.einvoice, orders: usage.orders },
     /** What `usage` counts: "trial", or a month (YYYY-MM, India). */
     usagePeriod: usage.period,
@@ -340,7 +411,7 @@ export async function linkIsOpen(workspaceId: string, workspace: Workspace) {
   let record = workspace.plan;
   if (record?.play && planState(record) === "ended") {
     // The app may not have been opened since the plan was renewed.
-    await refreshPlan(workspaceId, workspace);
+    for (const purchaseId of await refreshPlan(workspaceId, workspace)) await issueBillingInvoice(workspaceId, purchaseId);
     record = (await peekWorkspace(workspaceId))?.plan ?? record;
     workspace.plan = record;
   }

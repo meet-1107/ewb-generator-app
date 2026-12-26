@@ -6,6 +6,8 @@
  *   attempt in the account), at most once a day and 3 times per GSTIN, never once that login works.
  * - The rest: by a schedule between 9 and 11 AM IST (emailNurture, every 15 minutes),
  *   each person getting the next email that fits what they have done so far.
+ * - Emails about the plan (trial ending or over, limit used up, plan ending or over, renewal payment failed):
+ *   only to accounts that have a plan, that is, that opened an app with plans (lib/account-plan.ts).
  * - At most `dailyCap` emails a day (welcomes count, but are never held back).
  * - Nothing goes out until an admin turns sending on and approves each email (settings below).
  * - Unsubscribe stops every onboarding email; codes, password resets and receipts are not affected.
@@ -16,27 +18,34 @@
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { boughtCredits, planFull, planOf } from "./account-plan";
+import { hasPaymentProblem, planState } from "./plan-facts";
 import { directory, type DirectoryUser } from "./admin-directory";
 import { logger } from "./logger";
 import { apiLoginOf, firstVerifiedAtOf, isRevenuePurchase, istDay } from "./metrics";
-import { creditPricePaise } from "./payments";
-import { appendLog, listDocs, peekWorkspace, queryLogs, readDoc, withDoc, type LogRecord, type Workspace } from "./store";
+import { planWithMore, type PlanId } from "./plans";
+import { appendLog, currentPeriod, listDocs, peekWorkspace, queryLogs, readDoc, withDoc, type LogRecord, type Workspace } from "./store";
 import { isSuspended, suspendedAccounts } from "./suspensions";
 import { creditCosts } from "./wallet";
-import { welcomeCredits } from "./welcome";
 import { loginIssuesOf, type LoginAttempt, type LoginIssue } from "./login-checks";
 import { deliver, isConnectionError, isRecipientRejection, LOGO_CID, LOGO_URL, logoBytes, nurtureMailer } from "./smtp-mailer";
-import { firstNameFrom, NURTURE_CAMPAIGN_IDS, NURTURE_CAMPAIGNS, renderNurtureEmail, type NurtureCampaignId, type NurtureVars, type OpenTarget, type RenderedEmail } from "./nurture-templates";
+import { firstNameFrom, NURTURE_CAMPAIGN_IDS, NURTURE_CAMPAIGNS, renderNurtureEmail, RETIRED_CAMPAIGNS, type NurtureCampaignId, type NurtureVars, type OpenTarget, type PlanFacts, type RenderedEmail } from "./nurture-templates";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
 /** Send window, IST hours [start, end). The schedule runs every 15 minutes inside it. */
 export const WINDOW = { start: 9, end: 11 } as const;
-/** "Low" means fewer credits than this many e-way bills need. */
-export const LOW_CREDIT_BILLS = 3;
-/** A paid customer gets the low-credits email at most this often while the balance stays low. */
-const LOW_CREDITS_REPEAT_DAYS = 7;
+/** How long before the end of the free trial, and of a plan that does not renew, its email goes out. */
+const TRIAL_ENDING_DAYS = 5;
+const PLAN_ENDING_DAYS = 3;
+/** Nobody is told of an end longer ago than this. */
+const ENDED_MAX_AGE = 45 * DAY;
+/** Emails that may be sent again (a new month, a new end), and the days between two at the least. */
+const REPEAT_DAYS: Partial<Record<NurtureCampaignId, number>> = { plan_limit: 5, plan_ending: 20, plan_ended: 20, payment_problem: 20 };
+/** Emails about the plan wait only this long after another email, and those that cannot wait not at all. */
+const GAP_PLAN = 20 * HOUR;
+const NO_GAP: readonly NurtureCampaignId[] = ["plan_limit", "payment_problem"];
 /** Gap after the welcome email before the next one (the API-setup email goes out the next day). */
 const GAP_AFTER_WELCOME = 20 * HOUR;
 /** Gap between any other two onboarding emails to the same person. */
@@ -137,16 +146,31 @@ const last = (list: string[] | undefined) => (list?.length ? Date.parse(list[lis
 
 /* ---------- Who gets what ---------- */
 
+export type PlanSignals = {
+  trial: boolean;
+  startedAt: number;
+  endsAt: number;
+  ended: boolean;
+  /** Google Play takes the next payment by itself. */
+  renews: boolean;
+  /** Google Play could not take the renewal payment. */
+  problem: boolean;
+  /** All e-way bills or e-invoices of the trial or the month are used. */
+  full: boolean;
+  /** Whether the plan has e-way bills at all (Basic has none). */
+  hasEwb: boolean;
+  /** Credits bought before plans still pay for a bill, so nothing is blocked yet. */
+  credits: boolean;
+};
+
 export type Signals = {
   createdAt: number;
   apiLogin: ReturnType<typeof apiLoginOf>;
   invoices: number | null;
   ewbs: number | null;
   lastInvoiceAt: number | null;
-  balance: number;
-  paid: boolean;
-  /** On a subscription plan (lib/account-plan.ts): no emails about credits. */
-  onPlan?: boolean;
+  /** The plan; null for an account that never opened an app with plans. */
+  plan: PlanSignals | null;
 };
 
 export function signalsOf(workspace: Workspace, now: number): Signals {
@@ -158,17 +182,64 @@ export function signalsOf(workspace: Workspace, now: number): Signals {
     invoices: counts ? counts.invoices : null,
     ewbs: counts ? counts.ewbs : null,
     lastInvoiceAt: counts?.lastInvoiceAt ? Date.parse(counts.lastInvoiceAt) : null,
-    balance: workspace.wallet?.balance ?? 0,
-    paid: Object.values(workspace.purchases ?? {}).some(isRevenuePurchase),
-    onPlan: Boolean(workspace.plan),
+    plan: planSignals(workspace, now),
   };
 }
 
-export const lowBalance = (balance: number) => balance < creditCosts.generate * LOW_CREDIT_BILLS;
+function planSignals(workspace: Workspace, now: number): PlanSignals | null {
+  const record = workspace.plan;
+  if (!record) return null;
+  return {
+    trial: record.id === "trial",
+    startedAt: Date.parse(record.startedAt),
+    endsAt: Date.parse(record.endsAt),
+    ended: planState(record, now) === "ended",
+    renews: record.play?.renews ?? false,
+    problem: hasPaymentProblem(record),
+    full: planFull(record, now) !== null,
+    hasEwb: planOf(record).limits.ewb !== 0,
+    credits: boughtCredits(workspace) >= creditCosts.generate,
+  };
+}
+
+/** What the emails say about the plan. */
+function planFacts(workspace: Pick<Workspace, "plan"> | null, now: number): PlanFacts | null {
+  const record = workspace?.plan;
+  if (!record) return null;
+  const plan = planOf(record);
+  const unit = planFull(record, now);
+  const next = unit ? planWithMore(record.id as PlanId, unit) : undefined;
+  return {
+    name: plan.name,
+    trial: record.id === "trial",
+    startedAt: record.startedAt,
+    endsAt: record.endsAt,
+    full: unit ? { unit, limit: plan.limits[unit]!, next: next ? { name: next.name, limit: next.limits[unit], monthPaise: next.prices!.month } : null } : null,
+  };
+}
+
+/** Start of the time a plan's bills are counted in: the trial, or the calendar month (India). */
+const countedSince = (plan: PlanSignals, now: number) => (plan.trial ? plan.startedAt : Math.max(plan.startedAt, Date.parse(`${currentPeriod(new Date(now))}-01T00:00:00+05:30`)));
+
+/** The email about the plan this person should get now, or null. */
+function planCampaign(plan: PlanSignals, sent: EmailState["sent"], now: number, enabled: Record<NurtureCampaignId, boolean>): NurtureCampaignId | null {
+  const left = plan.endsAt - now;
+  const recentEnd = plan.ended && now >= plan.endsAt && -left <= ENDED_MAX_AGE;
+  const wants: [NurtureCampaignId, boolean][] = [
+    ["payment_problem", !plan.trial && plan.problem && now - last(sent.payment_problem) >= REPEAT_DAYS.payment_problem! * DAY],
+    ["plan_ended", !plan.trial && !plan.problem && recentEnd && last(sent.plan_ended) < plan.endsAt],
+    ["plan_limit", plan.full && !plan.credits && last(sent.plan_limit) < countedSince(plan, now)],
+    ["plan_ending", !plan.trial && !plan.renews && !plan.ended && left <= PLAN_ENDING_DAYS * DAY && last(sent.plan_ending) < plan.endsAt - 2 * PLAN_ENDING_DAYS * DAY],
+    // Bought credits go on paying for bills after the trial: these people are told once the credits are used.
+    ["trial_ended", plan.trial && recentEnd && !plan.credits && !sent.trial_ended?.length],
+    ["trial_ending", plan.trial && !plan.ended && !plan.credits && left <= TRIAL_ENDING_DAYS * DAY && !sent.trial_ending?.length],
+  ];
+  return wants.find(([id, wanted]) => wanted && enabled[id])?.[0] ?? null;
+}
 
 /**
  * The email this person should get now, or null. `enabled` leaves out emails that are not approved.
- * Order: low credits (paying customers) first, then the onboarding steps in order.
+ * Order: what the plan needs first, then the onboarding steps in order.
  */
 export function nextCampaign(s: Signals, state: EmailState | null, now: number, enabled: Record<NurtureCampaignId, boolean>): NurtureCampaignId | null {
   if (state?.unsubscribedAt || (state?.bounces ?? 0) >= MAX_BOUNCES) return null;
@@ -176,20 +247,23 @@ export function nextCampaign(s: Signals, state: EmailState | null, now: number, 
   const age = now - s.createdAt;
   const sinceLast = state?.lastSentAt ? now - Date.parse(state.lastSentAt) : Infinity;
   const gap = state?.lastCampaign === "welcome" ? GAP_AFTER_WELCOME : GAP;
-  const low = !s.onPlan && lowBalance(s.balance);
+  const { plan } = s;
 
+  const about = plan ? planCampaign(plan, sent, now, enabled) : null;
+  if (about) return NO_GAP.includes(about) || sinceLast >= GAP_PLAN ? about : null;
+
+  // Nothing new can be made after the end of the trial or plan: no email asks for it. Basic has no e-way bills.
+  const canMake = !plan || !plan.ended || plan.credits;
+  const canEwb = !plan || plan.credits || (!plan.ended && plan.hasEwb);
   const wants: [NurtureCampaignId, boolean][] = [
-    // Paying customers about to run out: not held back by the gap, at most weekly.
-    ["low_credits", s.paid && low && now - last(sent.low_credits) >= LOW_CREDITS_REPEAT_DAYS * DAY],
     ["welcome", !sent.welcome?.length && age <= WELCOME_FALLBACK_AGE],
-    ["api_setup", !sent.api_setup?.length && s.apiLogin !== "verified" && age >= DAY],
-    ["first_invoice", !sent.first_invoice?.length && s.invoices === 0 && age >= 3 * DAY],
-    ["first_ewb", !sent.first_ewb?.length && (s.invoices ?? 0) > 0 && s.ewbs === 0 && s.lastInvoiceAt !== null && now - s.lastInvoiceAt >= DAY],
-    ["add_credits", !sent.add_credits?.length && !s.paid && s.apiLogin === "verified" && low && age >= 7 * DAY],
+    ["api_setup", canEwb && !sent.api_setup?.length && s.apiLogin !== "verified" && age >= DAY],
+    ["first_invoice", canMake && !sent.first_invoice?.length && s.invoices === 0 && age >= 3 * DAY],
+    ["first_ewb", canEwb && !sent.first_ewb?.length && (s.invoices ?? 0) > 0 && s.ewbs === 0 && s.lastInvoiceAt !== null && now - s.lastInvoiceAt >= DAY],
   ];
   for (const [id, wanted] of wants) {
     if (!wanted || !enabled[id]) continue;
-    if (id !== "low_credits" && sinceLast < gap) return null;
+    if (sinceLast < gap) return null;
     return id;
   }
   return null;
@@ -197,6 +271,7 @@ export function nextCampaign(s: Signals, state: EmailState | null, now: number, 
 
 /* ---------- Signed links ---------- */
 
+/** `c` may be a campaign no longer sent: the links in its emails still work. */
 type LinkData = { w: string; s: string; c: NurtureCampaignId | "test" };
 
 function linkKey(): Buffer {
@@ -219,7 +294,7 @@ export function readLink(token: string): LinkData | null {
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
   try {
     const data = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as LinkData;
-    if (typeof data.w !== "string" || typeof data.s !== "string" || (data.c !== "test" && !NURTURE_CAMPAIGN_IDS.includes(data.c))) return null;
+    if (typeof data.w !== "string" || typeof data.s !== "string" || (data.c !== "test" && !NURTURE_CAMPAIGN_IDS.includes(data.c) && !(data.c in RETIRED_CAMPAIGNS))) return null;
     return data;
   } catch {
     return null;
@@ -228,7 +303,8 @@ export function readLink(token: string): LinkData | null {
 
 const linkBase = () => (process.env["EMAIL_LINK_BASE"]?.trim() || "https://ewb---generator.web.app/api/email").replace(/\/+$/, "");
 
-export const CLICK_TARGETS = ["home", "wallet", "invoice", "ewaybill", "api-setup", "guide", "video", "website", "whatsapp"] as const;
+/** "wallet": in the credit emails sent before plans; the app opens the plans there now. */
+export const CLICK_TARGETS = ["home", "subscription", "wallet", "invoice", "ewaybill", "api-setup", "guide", "video", "website", "whatsapp"] as const;
 export type ClickTarget = (typeof CLICK_TARGETS)[number];
 
 /** Where a tracked link goes. Only these destinations exist, so the redirect cannot be abused. */
@@ -237,6 +313,7 @@ export function destination(to: string, campaign: string): string {
   const utm = `utm_source=email&utm_medium=onboarding&utm_campaign=${encodeURIComponent(campaign)}`;
   switch (to) {
     case "home":
+    case "subscription":
     case "wallet":
     case "invoice":
     case "ewaybill":
@@ -271,24 +348,19 @@ function links(token: string, target: OpenTarget, track: boolean) {
 
 /* ---------- Rendering one email ---------- */
 
-export const ewbPriceRupees = () => Math.round((creditCosts.generate * creditPricePaise) / 100);
+/** api_login_help: which GSTIN was refused and why. */
+export type LoginHelpDetails = { gstin: string; issues: LoginIssue[] };
 
-/** api_login_help: which GSTIN was refused and why; the free credits line is left out when they cannot be had. */
-export type LoginHelpDetails = { gstin: string; issues: LoginIssue[]; welcomeCredits?: number };
-
-async function compose(campaign: NurtureCampaignId, user: { name: string | null; email: string }, credits: number | null, token: string, track: boolean, inline: boolean, help?: LoginHelpDetails, pays: NurtureVars["pays"] = "credits") {
+async function compose(campaign: NurtureCampaignId, user: { name: string | null; email: string }, token: string, track: boolean, inline: boolean, about: { help?: LoginHelpDetails; plan?: PlanFacts | null } = {}) {
+  const { help, plan } = about;
   const logo = inline ? await logoBytes() : null;
   const vars: NurtureVars = {
     firstName: firstNameFrom(user.name),
     email: user.email,
-    credits,
     ...links(token, NURTURE_CAMPAIGNS[campaign].target, track),
     logoSrc: logo ? `cid:${LOGO_CID}` : LOGO_URL,
-    ewbPriceRupees: ewbPriceRupees(),
-    ewbCostCredits: creditCosts.generate,
-    pays,
-    // The free trial has e-way bills of its own: no credits to promise.
-    welcomeCredits: pays === "credits" ? help?.welcomeCredits ?? welcomeCredits() : 0,
+    trial: plan?.trial ?? false,
+    plan,
     ...(help ? { gstin: help.gstin, loginIssues: help.issues } : {}),
   };
   return { rendered: renderNurtureEmail(campaign, vars), logo };
@@ -296,12 +368,22 @@ async function compose(campaign: NurtureCampaignId, user: { name: string | null;
 
 /** What previews and test sends of the API login help email show: an example GSTIN and a common mistake. */
 const SAMPLE_LOGIN_HELP: LoginHelpDetails = { gstin: "27ABCDE1234F1Z5", issues: ["username_no_api"] };
-const sampleHelp = (campaign: NurtureCampaignId) => (campaign === "api_login_help" ? SAMPLE_LOGIN_HELP : undefined);
+
+/** What previews and test sends of the emails about the plan show: an example trial, or an example plan. */
+function samplePlan(campaign: NurtureCampaignId, now = Date.now()): PlanFacts | null {
+  const at = (days: number) => new Date(now + days * DAY).toISOString();
+  const trial = campaign === "trial_ending" || campaign === "trial_ended" || campaign === "welcome";
+  const ends = campaign === "trial_ending" ? TRIAL_ENDING_DAYS : campaign === "plan_ending" ? PLAN_ENDING_DAYS : campaign === "welcome" || campaign === "plan_limit" ? 20 : -1;
+  const record = { id: trial ? "trial" : "basic_plus", startedAt: at(ends - 30), endsAt: at(ends) };
+  const plan = planOf(record);
+  const next = planWithMore(record.id as PlanId, "ewb")!;
+  return { name: plan.name, trial, startedAt: record.startedAt, endsAt: record.endsAt, full: campaign === "plan_limit" ? { unit: "ewb", limit: plan.limits.ewb!, next: { name: next.name, limit: next.limits.ewb, monthPaise: next.prices!.month } } : null };
+}
+const sample = (campaign: NurtureCampaignId) => ({ help: campaign === "api_login_help" ? SAMPLE_LOGIN_HELP : undefined, plan: samplePlan(campaign) });
 
 /** A sample for the admin panel's preview (no tracking, logo from the website). */
 export async function previewEmail(campaign: NurtureCampaignId, user: { name: string | null; email: string }): Promise<RenderedEmail> {
-  const credits = campaign === "add_credits" ? 2 : campaign === "low_credits" ? 4 : null;
-  return (await compose(campaign, user, credits, signLink({ w: "preview", s: "preview", c: "test" }), false, false, sampleHelp(campaign))).rendered;
+  return (await compose(campaign, user, signLink({ w: "preview", s: "preview", c: "test" }), false, false, sample(campaign))).rendered;
 }
 
 /* ---------- Sending ---------- */
@@ -325,12 +407,12 @@ export async function sentToday(now = Date.now()): Promise<number> {
 }
 
 /**
- * Sends one onboarding email to one account, at most once per campaign (low credits: weekly;
+ * Sends one onboarding email to one account, at most once per campaign (about the plan: again after REPEAT_DAYS;
  * API login help: once a day and 3 times per GSTIN, with `help` naming the GSTIN).
  * The send is claimed in email_state before it goes out, so a retried trigger or an
  * overlapping schedule run cannot send it twice; a refused send gives the claim back.
  */
-export async function sendCampaign(workspaceId: string, campaign: NurtureCampaignId, opts: { user: DirectoryUser; credits: number | null; force?: boolean; settings: EmailSettings; now?: number; help?: LoginHelpDetails & { portal?: string } }): Promise<SendResult> {
+export async function sendCampaign(workspaceId: string, campaign: NurtureCampaignId, opts: { user: DirectoryUser; force?: boolean; settings: EmailSettings; now?: number; help?: LoginHelpDetails & { portal?: string } }): Promise<SendResult> {
   const now = opts.now ?? Date.now();
   const at = new Date(now).toISOString();
   const email = opts.user.email?.toLowerCase() ?? null;
@@ -351,7 +433,8 @@ export async function sendCampaign(workspaceId: string, campaign: NurtureCampaig
       const next: EmailState = { ...state, email, sent: { ...state.sent, [campaign]: [...list, at].slice(-20) }, loginHelp: { ...state.loginHelp, [helpGstin]: [...times, at] }, lastSentAt: at, lastCampaign: campaign };
       return { next, result: null };
     }
-    const repeatable = campaign === "low_credits" && now - last(list) >= LOW_CREDITS_REPEAT_DAYS * DAY;
+    const again = REPEAT_DAYS[campaign];
+    const repeatable = again !== undefined && now - last(list) >= again * DAY;
     if (list.length && !repeatable) return { next: current, result: { ok: false, reason: "already_sent" } };
     const next: EmailState = { ...state, email, sent: { ...state.sent, [campaign]: [...list, at].slice(-20) }, lastSentAt: at, lastCampaign: campaign };
     return { next, result: null };
@@ -364,7 +447,8 @@ export async function sendCampaign(workspaceId: string, campaign: NurtureCampaig
       if (!current) return { next: null, result: null };
       const sent: EmailState["sent"] = {};
       let latest: { at: string; campaign: NurtureCampaignId } | null = null;
-      for (const id of NURTURE_CAMPAIGN_IDS) {
+      // Also the campaigns no longer sent, so their dates stay.
+      for (const id of Object.keys(current.sent) as NurtureCampaignId[]) {
         const list = (current.sent[id] ?? []).filter((time) => !(id === campaign && time === at));
         if (!list.length) continue;
         sent[id] = list;
@@ -388,13 +472,11 @@ export async function sendCampaign(workspaceId: string, campaign: NurtureCampaig
 
   const sendId = randomBytes(9).toString("base64url");
   const token = signLink({ w: workspaceId, s: sendId, c: campaign });
-  const help = helpGstin && opts.help ? { gstin: helpGstin, issues: opts.help.issues, welcomeCredits: opts.help.welcomeCredits } : undefined;
+  const help = helpGstin && opts.help ? { gstin: helpGstin, issues: opts.help.issues } : undefined;
   // Which GSTIN and what went wrong, for the admin panel (never the username or password).
   const about = help ? { gstin: help.gstin, reason: help.issues, ...(opts.help?.portal ? { portal: opts.help.portal.slice(0, 120) } : {}) } : {};
-  // An Android account without a plan yet may be a new one about to get it: nothing is said about the price.
-  const account = await peekWorkspace(workspaceId).catch(() => null);
-  const pays = account?.plan ? "plan" : account && account.signupClient !== "web" && campaign === "welcome" ? null : "credits";
-  const { rendered, logo } = await compose(campaign, { name: opts.user.name, email }, opts.credits, token, true, true, help, pays);
+  const plan = planFacts(await peekWorkspace(workspaceId).catch(() => null), now);
+  const { rendered, logo } = await compose(campaign, { name: opts.user.name, email }, token, true, true, { help, plan });
   const unsubscribe = `${linkBase()}/u/${token}`;
   let attempts = 1;
   try {
@@ -434,44 +516,36 @@ export async function sendWelcome(workspaceId: string): Promise<SendResult> {
   if (!settings.enabled || !settings.campaigns.welcome) return { ok: false, reason: "disabled" };
   const user = await directory().get(workspaceId);
   if (!user) return { ok: false, reason: "no_email" };
-  const result = await sendCampaign(workspaceId, "welcome", { user, credits: null, force: true, settings });
+  const result = await sendCampaign(workspaceId, "welcome", { user, force: true, settings });
   logger.info({ workspaceId, result: result.ok ? "sent" : result.reason }, "Welcome email");
   return result;
 }
 
-/** Hours (IST) when a low-credits email may go out the moment the balance drops; outside them the 9 AM run sends it. */
-export const LOW_CREDITS_HOURS = { start: 8, end: 21 } as const;
-
-/** The wallet balance inside a stored account document (its "data" field is the JSON of the account). */
-export function balanceInDoc(data: unknown): number | null {
-  if (typeof data !== "string") return null;
-  try {
-    const balance = (JSON.parse(data) as { wallet?: { balance?: unknown } }).wallet?.balance;
-    return typeof balance === "number" ? balance : null;
-  } catch {
-    return null;
-  }
-}
+/** Hours (IST) when the email about a used-up limit may go out at once; outside them the 9 AM run sends it. */
+export const LIMIT_HOURS = { start: 8, end: 21 } as const;
 
 /**
- * Called on every change to an account (functions.ts: emailAccountEvents). When a paying customer's
- * balance drops under the low-credits line, the email goes out right away (daytime only), at most weekly.
+ * Called on every change to an account (functions.ts: emailAccountEvents). When the last e-way bill or e-invoice of
+ * the trial or the month has just been used, the email goes out right away (daytime only).
  */
-export async function onBalanceChange(workspaceId: string, before: number | null, after: number | null, now = Date.now()): Promise<SendResult | null> {
-  if (before === null || after === null || lowBalance(before) || !lowBalance(after)) return null;
+export async function onPlanLimit(workspaceId: string, beforeData: unknown, afterData: unknown, now = Date.now()): Promise<SendResult | null> {
+  // Cheap test first: this runs on every account write.
+  if (typeof afterData !== "string" || !afterData.includes('"usage"') || workspaceId.startsWith("sbx_")) return null;
+  const full = (core: AccountCore | null) => (core?.plan ? planFull(core.plan, now) : null);
+  const unit = full(parseCore(afterData));
+  if (!unit || unit === full(parseCore(beforeData))) return null;
   const { hour } = istParts(now);
-  if (hour < LOW_CREDITS_HOURS.start || hour >= LOW_CREDITS_HOURS.end) return null;
+  if (hour < LIMIT_HOURS.start || hour >= LIMIT_HOURS.end) return null;
   const settings = await emailSettings();
-  if (!settings.enabled || !settings.campaigns.low_credits) return null;
+  if (!settings.enabled || !settings.campaigns.plan_limit) return null;
   if (await isSuspended(workspaceId).catch(() => false)) return null;
   const [user, workspace, state] = await Promise.all([directory().get(workspaceId), peekWorkspace(workspaceId), readEmailState(workspaceId)]);
   if (!user || !workspace || workspace.deletionRequest) return null;
-  const signals = signalsOf(workspace, now);
-  const onlyLow = Object.fromEntries(NURTURE_CAMPAIGN_IDS.map((id) => [id, id === "low_credits"])) as Record<NurtureCampaignId, boolean>;
-  if (nextCampaign(signals, state, now, onlyLow) !== "low_credits") return null;
-  // Counted in the daily limit, but never held back by it: a paying customer is about to be stuck.
-  const result = await sendCampaign(workspaceId, "low_credits", { user, credits: signals.balance, force: true, settings, now });
-  logger.info({ workspaceId, result: result.ok ? "sent" : result.reason }, "Low-credits email");
+  const only = Object.fromEntries(NURTURE_CAMPAIGN_IDS.map((id) => [id, id === "plan_limit"])) as Record<NurtureCampaignId, boolean>;
+  if (nextCampaign(signalsOf(workspace, now), state, now, only) !== "plan_limit") return null;
+  // Counted in the daily limit, but never held back by it: the person is about to be stuck.
+  const result = await sendCampaign(workspaceId, "plan_limit", { user, force: true, settings, now });
+  logger.info({ workspaceId, unit, result: result.ok ? "sent" : result.reason }, "Plan limit email");
   return result;
 }
 
@@ -481,7 +555,7 @@ export async function onBalanceChange(workspaceId: string, before: number | null
  */
 const REFUSED_OUTCOMES = new Set(["refused", "refused_again_skipped", "blocked_input"]);
 
-type AccountCore = Pick<Workspace, "ewbCredentials" | "loginAttempts" | "welcomeGstin" | "deletionRequest" | "plan"> & { wallet?: { ledger?: { kind?: string }[] } };
+type AccountCore = Pick<Workspace, "ewbCredentials" | "loginAttempts" | "deletionRequest" | "plan">;
 
 function parseCore(data: unknown): AccountCore | null {
   if (typeof data !== "string") return null;
@@ -505,13 +579,6 @@ export function newRefusal(before: AccountCore | null, after: AccountCore): Logi
   if (after.ewbCredentials?.[refused.gstin]?.status === "verified") return null;
   if (attempts.some((attempt) => attempt.gstin === refused.gstin && attempt.outcome === "valid" && attempt.at > refused.at)) return null;
   return refused;
-}
-
-/** Free credits the help email may still promise: none when the account or the GSTIN already had them. */
-async function creditsStillOffered(workspaceId: string, core: AccountCore, gstin: string): Promise<number> {
-  if (core.plan || core.welcomeGstin || (core.wallet?.ledger ?? []).some((entry) => entry.kind === "grant")) return 0;
-  const claim = await readDoc<{ workspaceId: string }>("welcome_grants", gstin).catch(() => null);
-  return claim && claim.workspaceId !== workspaceId ? 0 : welcomeCredits();
 }
 
 /**
@@ -540,9 +607,9 @@ export async function onLoginRefused(workspaceId: string, beforeData: unknown, a
   if (times.length >= LOGIN_HELP_MAX_PER_GSTIN || now - last(times) < LOGIN_HELP_REPEAT) return { ok: false, reason: "already_sent" };
   const user = await directory().get(workspaceId);
   if (!user) return { ok: false, reason: "no_email" };
-  const help = { gstin: attempt.gstin, issues: loginIssuesOf(attempt), welcomeCredits: await creditsStillOffered(workspaceId, after, attempt.gstin), portal: attempt.portal };
+  const help = { gstin: attempt.gstin, issues: loginIssuesOf(attempt), portal: attempt.portal };
   // Counted in the daily limit, but never held back by it: the person is stuck right now.
-  const result = await sendCampaign(workspaceId, "api_login_help", { user, credits: null, force: true, settings, now, help });
+  const result = await sendCampaign(workspaceId, "api_login_help", { user, force: true, settings, now, help });
   logger.info({ workspaceId, gstin: attempt.gstin, reason: help.issues, result: result.ok ? "sent" : result.reason }, "API login help email");
   return result;
 }
@@ -550,9 +617,8 @@ export async function onLoginRefused(workspaceId: string, beforeData: unknown, a
 /** A test send to an admin: not counted, not tracked, never marks anyone as sent. */
 export async function sendTestEmail(campaign: NurtureCampaignId, to: { email: string; name: string | null }): Promise<{ subject: string }> {
   if (!nurtureMailer().configured()) throw new Error("SMTP_PASSWORD is not set, so emails cannot be sent yet.");
-  const credits = campaign === "add_credits" ? 2 : campaign === "low_credits" ? 4 : null;
   const token = signLink({ w: "test", s: "test", c: "test" });
-  const { rendered, logo } = await compose(campaign, to, credits, token, false, true, sampleHelp(campaign));
+  const { rendered, logo } = await compose(campaign, to, token, false, true, sample(campaign));
   const subject = `[Test] ${rendered.subject}`;
   // Same unsubscribe headers as a real send, so the test shows what the inbox will show; a test token unsubscribes nobody.
   const headers = { "List-Unsubscribe": `<${linkBase()}/u/${token}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" };
@@ -571,9 +637,9 @@ const istParts = (now: number) => {
   return { hour: ist.getUTCHours(), minute: ist.getUTCMinutes() };
 };
 
-export type Candidate = { workspaceId: string; campaign: NurtureCampaignId; user: DirectoryUser; credits: number; createdAt: number };
+export type Candidate = { workspaceId: string; campaign: NurtureCampaignId; user: DirectoryUser; createdAt: number };
 
-/** Everyone who should get an email now, most urgent first (low credits, then the newest accounts). */
+/** Everyone who should get an email now, most urgent first (about the plan, then the newest accounts). */
 export async function findCandidates(now: number, settings: EmailSettings): Promise<Candidate[]> {
   const [users, states, suspended] = await Promise.all([directory().list(), listDocs<EmailState>(STATE), suspendedAccounts().catch(() => ({}))]);
   const stateOf = new Map(states.map((state) => [state.workspaceId, state]));
@@ -588,10 +654,10 @@ export async function findCandidates(now: number, settings: EmailSettings): Prom
       if (!workspace || workspace.deletionRequest) return;
       const signals = signalsOf(workspace, now);
       const campaign = nextCampaign(signals, stateOf.get(user.uid) ?? null, now, settings.campaigns);
-      if (campaign) out.push({ workspaceId: user.uid, campaign, user, credits: signals.balance, createdAt: signals.createdAt });
+      if (campaign) out.push({ workspaceId: user.uid, campaign, user, createdAt: signals.createdAt });
     });
   }
-  const rank = (c: Candidate) => (c.campaign === "low_credits" ? 0 : c.campaign === "welcome" ? 1 : 2);
+  const rank = (c: Candidate) => (NURTURE_CAMPAIGNS[c.campaign].target === "subscription" ? 0 : c.campaign === "welcome" ? 1 : 2);
   return out.sort((a, b) => rank(a) - rank(b) || b.createdAt - a.createdAt);
 }
 
@@ -626,7 +692,7 @@ export async function runNurtureBatch(now = Date.now()) {
       if (sent >= budget) break;
       // Hostinger drops the connection when emails go out back to back; a short pause between sends avoids it.
       if (tried++ > 0) await new Promise((resolve) => setTimeout(resolve, sendGapMs()));
-      const result = await sendCampaign(candidate.workspaceId, candidate.campaign, { user: candidate.user, credits: candidate.credits, settings, now });
+      const result = await sendCampaign(candidate.workspaceId, candidate.campaign, { user: candidate.user, settings, now });
       const key = result.ok ? `sent:${candidate.campaign}` : result.reason;
       outcomes[key] = (outcomes[key] ?? 0) + 1;
       if (result.ok) sent++;
@@ -700,7 +766,7 @@ export async function emailReport(range: { from: string; to: string }) {
       day: istDay(event.at),
       workspaceId: String(event["workspaceId"]),
       campaign,
-      subject: String(event["subject"] ?? NURTURE_CAMPAIGNS[campaign]?.subjectLabel ?? campaign),
+      subject: String(event["subject"] ?? NURTURE_CAMPAIGNS[campaign]?.subjectLabel ?? RETIRED_CAMPAIGNS[campaign] ?? campaign),
       email: (event["email"] as string) ?? null,
       name: (event["name"] as string) ?? null,
       status: event["kind"] === "sent" ? "sent" : "failed",
@@ -794,8 +860,12 @@ export const GOALS: Record<NurtureCampaignId, string> = {
   api_login_help: "Verified the API login of that GSTIN",
   first_invoice: "Made an invoice",
   first_ewb: "Generated an e-way bill",
-  add_credits: "Bought credits",
-  low_credits: "Bought credits",
+  trial_ending: "Took a plan",
+  trial_ended: "Took a plan",
+  plan_limit: "Took a plan",
+  plan_ending: "Paid for a plan again",
+  plan_ended: "Paid for a plan again",
+  payment_problem: "The payment went through",
 };
 
 export function reachedGoal(campaign: NurtureCampaignId, workspace: Workspace, sentAt: number, gstin?: string | null): boolean {
@@ -815,8 +885,12 @@ export function reachedGoal(campaign: NurtureCampaignId, workspace: Workspace, s
       return after(workspace.counts?.lastInvoiceAt);
     case "first_ewb":
       return after(workspace.counts?.lastEwbAt);
-    case "add_credits":
-    case "low_credits":
+    case "trial_ending":
+    case "trial_ended":
+    case "plan_limit":
+    case "plan_ending":
+    case "plan_ended":
+    case "payment_problem":
       return Object.values(workspace.purchases ?? {}).some((purchase) => isRevenuePurchase(purchase) && after(purchase.paidAt));
   }
 }

@@ -1,15 +1,17 @@
-import React, { useEffect, useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
-import { router } from 'expo-router';
+import React, { useEffect, useRef, useState } from 'react';
+import { RefreshControl, ScrollView, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Button, Card, Divider, EmptyState, ListRow, Notice, ScreenHeader, SectionTitle, Segmented, Skeleton, StatusPill, TextBlock } from '@/components/AppUI';
+import { Button, Card, Divider, EmptyState, ListRow, Notice, ScreenHeader, SectionTitle, Segmented, Skeleton, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { useColors } from '@/hooks/useColors';
 import { usePlan } from '@/hooks/usePlan';
 import { api, ApiError } from '@/lib/api';
-import { PERIODS, periodName, planLimit, planLine, planStateNow, planUsed, type PlanCounts, type PlanInfo, type PlanNeed, type PlanOnSale, type PlanPeriod } from '@/lib/plan';
+import { formatDate } from '@/lib/domain';
+import { tr } from '@/lib/i18n';
+import { PERIODS, periodName, planCredit, planGlance, planLimit, planStateNow, planUsed, type PlanCounts, type PlanInfo, type PlanNeed, type PlanOnSale, type PlanPeriod } from '@/lib/plan';
 import { claimOwnedPurchases, logPayment, useConfirmingPayment } from '@/lib/plan-purchases';
 import { buyPlayPlan, fetchPlayPlans, openPlaySubscriptions, ownedPlayPurchases, playBillingAvailable, type PlayOffer, type PlayPurchaseError } from '@/lib/play-billing';
 import { useAppStore } from '@/state/app-store';
@@ -35,14 +37,34 @@ export default function SubscriptionScreen() {
   const insets = useSafeAreaInsets();
   const store = useAppStore();
   const dialog = useDialog();
-  const { info, counts } = usePlan();
+  const { info, counts, blockOf } = usePlan();
   const confirming = useConfirmingPayment();
-  const [period, setPeriod] = useState<PlanPeriod>(info?.period ?? 'month');
+  const [picked, setPeriod] = useState<PlanPeriod | null>(null);
+  const period = picked ?? info?.period ?? 'month';
   const [offers, setOffers] = useState<Record<string, Record<string, PlayOffer>> | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [failed, setFailed] = useState(false);
   const canBuy = info?.sales === 'play' && playBillingAvailable();
+  // A plan that was taken and is running: it leads the list too.
+  const own = info && planStateNow(info) === 'active' ? info.plan.id : null;
+  const plans = info ? [...info.plans].sort((a, b) => Number(b.id === own) - Number(a.id === own)) : [];
+
+  // "See plans" on the dashboard opens the screen at the plans on sale (once, not after a refresh).
+  const { view, need, more } = useLocalSearchParams<{ view?: string; need?: PlanNeed; more?: string }>();
+  // Come from a document the plan had no room for (hooks/usePlan): why, and once there is room the way back to it.
+  const block = need ? blockOf(need, Number(more) || 1) : null;
+  const [waited] = useState(Boolean(block));
+  const scroll = useRef<ScrollView>(null);
+  const opened = useRef('');
+  const showPlans = (event: LayoutChangeEvent) => {
+    // Opened on the plans, and again on "Your plan has room now" once one is taken.
+    const part = waited && !block ? 'room' : 'plans';
+    if (view !== 'plans' || opened.current === part) return;
+    opened.current = part;
+    const { y } = event.nativeEvent.layout;
+    requestAnimationFrame(() => scroll.current?.scrollTo({ y: Math.max(0, y - 14), animated: false }));
+  };
 
   const load = async () => setFailed(!(await store.refreshPlan()));
   useEffect(() => {
@@ -111,10 +133,18 @@ export default function SubscriptionScreen() {
         await dialog.alert({ title: 'Bought with another Google account', message: `Your ${info.plan.name} plan was bought with another Google account. Choose that account in the Play Store app, then change the plan here.`, tone: 'warning' });
         return;
       }
+      const credit = planCredit(info, plan, period);
       if (running) {
-        const ok = await dialog.confirm({ title: `Change to ${plan.name}?`, message: `Google Play charges ${offer.displayPrice} now and the new plan starts at once. What is left of your ${info.plan.name} plan is added as extra days.`, confirmLabel: 'Change plan', icon: 'award' });
+        const message = credit?.days
+          ? `Google Play charges ${offer.displayPrice} now and the new plan starts at once. What is left of your ${info.plan.name} plan is worth ${rupees(credit.paise)}. It adds about ${credit.days} days, so ${plan.name} runs until about ${formatDate(credit.until)}.`
+          : `Google Play charges ${offer.displayPrice} now and the new plan starts at once. What is left of your ${info.plan.name} plan is added as extra days.`;
+        const ok = await dialog.confirm({ title: `Change to ${plan.name}?`, message, confirmLabel: 'Change plan', icon: 'award' });
         if (!ok) return;
         replaces = { token: running.purchaseToken!, productId: running.productId };
+      } else if (credit) {
+        // Only the Google account that paid can carry over what is left.
+        const ok = await dialog.confirm({ title: 'Bought with another Google account', message: `Your ${info.plan.name} plan was bought with another Google account, so its days left cannot be added to the new plan. To keep them, choose that account in the Play Store app first.`, confirmLabel: 'Buy anyway', icon: 'alert-triangle' });
+        if (!ok) return;
       }
     }
     logPayment('checkout_opened', `Google Play ${plan.playProduct} ${info.playBasePlans[period]}`);
@@ -147,9 +177,9 @@ export default function SubscriptionScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <ScreenHeader title="Subscription" subtitle="Your plan and what it has" />
-      <ScrollView contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 30 }]} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={colors.primary} colors={[colors.primary]} />}>
+      <ScrollView ref={scroll} contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 30 }]} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={colors.goldEnd} colors={[colors.goldEnd]} />}>
         {!info ? failed ? (
-          <Card><EmptyState icon="wifi-off" title="Could not load your plan" body="Check your internet and try again." action={<Button title="Try again" icon="refresh-cw" onPress={() => void load()} />} /></Card>
+          <Card><EmptyState icon="wifi-off" title="Could not load your plan" body="Check your internet and try again." action={<Button title="Try again" icon="refresh-cw" variant="gold" onPress={() => void load()} />} /></Card>
         ) : (
           <>
             <Skeleton height={170} radius={20} />
@@ -160,17 +190,21 @@ export default function SubscriptionScreen() {
           <>
             <CurrentPlan info={info} counts={counts} />
             {info.paymentProblem ? <Notice tone="danger" title="Google Play could not take your payment" body="Correct the payment method in Google Play to keep your plan." action="Open Google Play" onAction={() => void openPlaySubscriptions(info.playProduct ?? undefined)} /> : null}
-            {confirming ? <Notice tone="info" title="Confirming your payment with Google Play…" body="Keep the app open for a moment." /> : null}
+            {confirming ? <Notice tone="gold" title="Confirming your payment with Google Play…" body="Keep the app open for a moment." /> : null}
 
-            <SectionTitle title="Choose a plan" />
+            <View onLayout={showPlans} style={{ gap: 14 }}>
+              {block ? <Notice tone="gold" title={block.title} body={`${tr(block.message)} ${tr(need === 'invoice' && !blockOf('document') ? 'What you filled in is kept. You can also go back and save it as a proforma invoice or a delivery challan.' : 'What you filled in is kept: go back to it when you have a plan.')}`} />
+                : waited ? <Notice tone="success" title="Your plan has room now" body="What you filled in is waiting for you." action="Go back and save it" onAction={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))} /> : null}
+              <SectionTitle title={own ? 'All plans' : 'Choose a plan'} />
+            </View>
             <Segmented options={PERIODS.map(({ value, label }) => ({ value, label }))} value={period} onChange={setPeriod} />
             {info.sales === 'off' ? (
-              <Notice tone="info" title="Plans cannot be bought in the app yet" body="Need one now? Send us a message." action="Chat with support" onAction={() => router.push('/support')} />
+              <Notice tone="gold" title="Plans cannot be bought in the app yet" body="Need one now? Send us a message." action="Chat with support" onAction={() => router.push('/support')} />
             ) : info.sales === 'play' && !playBillingAvailable() ? (
-              <Notice tone="info" title="Plans are bought in the Android app" body="Open E-Way Easy on your Android phone and choose a plan there. It works here too, on the same account." />
+              <Notice tone="gold" title="Plans are bought in the Android app" body="Open EwayEasy on your Android phone and choose a plan there. It works here too, on the same account." />
             ) : null}
-            {info.plans.map((plan) => {
-              const current = info.plan.id === plan.id && planStateNow(info) === 'active';
+            {plans.map((plan) => {
+              const current = plan.id === own;
               return (
                 <PlanCard
                   key={plan.id}
@@ -181,8 +215,11 @@ export default function SubscriptionScreen() {
                   // The same plan can be taken for another period.
                   chosen={current && info.period === period && !stopped(plan)}
                   stopped={stopped(plan)}
-                  changes={planStateNow(info) === 'active'}
+                  changes={Boolean(own)}
+                  from={info.plan.name}
+                  credit={planCredit(info, plan, period)}
                   buyable={info.sales === 'sandbox' || canBuy}
+                  autopay={info.sales === 'play'}
                   loading={busy === plan.id}
                   disabled={Boolean(busy) || confirming || (canBuy && !offers)}
                   onChoose={() => void choose(plan)}
@@ -194,7 +231,7 @@ export default function SubscriptionScreen() {
               <TextBlock size={15} weight="bold">In every plan</TextBlock>
               {IN_EVERY_PLAN.map((item) => (
                 <View key={item} style={styles.feature}>
-                  <Feather name="check" size={15} color={colors.successForeground} />
+                  <Tick />
                   <TextBlock size={13} style={{ flex: 1 }}>{item}</TextBlock>
                 </View>
               ))}
@@ -203,17 +240,17 @@ export default function SubscriptionScreen() {
             <Card style={{ padding: 0, gap: 0 }}>
               {info.source === 'play' ? (
                 <>
-                  <ListRow icon="external-link" title="Manage in Google Play" detail="Cancel the plan or change how you pay" onPress={() => void openPlaySubscriptions(info.playProduct ?? undefined)} testID="plan-manage" />
+                  <ListRow tone="gold" icon="external-link" title="Manage in Google Play" detail="Cancel the plan or change how you pay" onPress={() => void openPlaySubscriptions(info.playProduct ?? undefined)} testID="plan-manage" />
                   <Divider inset={64} />
                 </>
               ) : null}
               {canBuy ? (
                 <>
-                  <ListRow icon="refresh-cw" title={busy === 'restore' ? 'Checking Google Play…' : 'Restore a plan'} detail="Bought a plan but it does not show here" onPress={() => void restore()} testID="plan-restore" />
+                  <ListRow tone="gold" icon="refresh-cw" title={busy === 'restore' ? 'Checking Google Play…' : 'Restore a plan'} detail="Bought a plan but it does not show here" onPress={() => void restore()} testID="plan-restore" />
                   <Divider inset={64} />
                 </>
               ) : null}
-              <ListRow icon="file-text" title="Billing invoices" detail="Invoices and history of your payments" onPress={() => router.push('/billing')} testID="plan-billing" />
+              <ListRow tone="gold" icon="file-text" title="Billing invoices" detail="Invoices and history of your payments" onPress={() => router.push('/billing')} testID="plan-billing" />
             </Card>
             <TextBlock size={12} color={colors.mutedForeground} style={{ textAlign: 'center', lineHeight: 18 }}>
               {info.sales === 'play' ? 'Paid through Google Play. The plan renews by itself until you cancel it in Google Play.' : 'A plan runs from the day you take it.'}
@@ -229,21 +266,25 @@ export default function SubscriptionScreen() {
 /** The plan now, until when, and how much of its limits is used. */
 function CurrentPlan({ info, counts }: { info: PlanInfo; counts: PlanCounts }) {
   const colors = useColors();
-  const state = planStateNow(info);
+  const { state, left, startLabel, endLabel } = planGlance(info);
   const trial = info.plan.id === 'trial';
   const meters = FEATURES.filter(({ need }) => need !== 'catalogue' && need !== 'stock').flatMap(({ need, label, monthly }) => {
     const limit = planLimit(info.plan.limits, need);
     return limit ? [{ need, label: monthly && !trial ? `${label} this month` : label, limit, used: planUsed(info, need, counts) }] : [];
   });
   return (
-    <LinearGradient colors={[colors.heroStart, colors.heroEnd]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.hero}>
+    <LinearGradient colors={[colors.goldStart, colors.goldEnd]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.hero}>
       <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}>
         <View style={{ flex: 1, gap: 2 }}>
-          <TextBlock size={11} weight="bold" color={colors.heroMuted} style={{ letterSpacing: 1 }}>YOUR PLAN</TextBlock>
-          <TextBlock size={24} weight="bold" color={colors.heroText}>{info.plan.name}</TextBlock>
-          <TextBlock size={13} color={state === 'ended' ? colors.warmAccent : colors.heroMuted}>{planLine(info)}</TextBlock>
+          <TextBlock size={11} weight="bold" color={colors.goldMuted} style={{ letterSpacing: 1 }}>YOUR PLAN</TextBlock>
+          <TextBlock size={24} weight="bold" color={colors.goldText}>{info.plan.name}</TextBlock>
+          <TextBlock size={14} weight="bold" color={state === 'ended' ? colors.goldDanger : colors.goldText}>{state === 'ended' ? 'Plan ended' : `${left} day${left === 1 ? '' : 's'} left`}</TextBlock>
         </View>
-        {info.period && state !== 'ended' ? <StatusPill label={periodName(info.period)} tone="green" /> : null}
+        {info.period && state !== 'ended' ? <GoldPill label={periodName(info.period)} background={colors.goldTile} color={colors.goldText} /> : null}
+      </View>
+      <View style={styles.dates}>
+        <PlanDate label={startLabel} value={formatDate(info.startedAt)} />
+        <PlanDate label={endLabel} value={formatDate(info.endsAt)} />
       </View>
       {meters.length ? (
         <View style={{ gap: 9, marginTop: 6 }}>
@@ -252,23 +293,62 @@ function CurrentPlan({ info, counts }: { info: PlanInfo; counts: PlanCounts }) {
             return (
               <View key={meter.need} style={{ gap: 4 }}>
                 <View style={{ flexDirection: 'row', gap: 10 }}>
-                  <TextBlock size={12} color={colors.heroMuted} style={{ flex: 1 }}>{meter.label}</TextBlock>
-                  <TextBlock size={12} weight="bold" color={full ? colors.warmAccent : colors.heroText}>{`${meter.used} of ${meter.limit}`}</TextBlock>
+                  <TextBlock size={12} weight="medium" color={colors.goldMuted} style={{ flex: 1 }}>{meter.label}</TextBlock>
+                  <TextBlock size={12} weight="bold" color={full ? colors.goldDanger : colors.goldText}>{`${meter.used} of ${meter.limit}`}</TextBlock>
                 </View>
-                <View style={styles.track}><View style={{ height: 5, borderRadius: 3, width: `${Math.min(100, (meter.used / meter.limit) * 100)}%`, backgroundColor: full ? colors.warmAccent : '#8fd3ae' }} /></View>
+                <View style={[styles.track, { backgroundColor: colors.goldTrack }]}><View style={{ height: 5, borderRadius: 3, width: `${Math.min(100, (meter.used / meter.limit) * 100)}%`, backgroundColor: full ? colors.goldDanger : colors.goldMuted }} /></View>
               </View>
             );
           })}
         </View>
       ) : null}
+      {/* With autopay on the card says nothing about it (the owner's wish): "Renews on" above is enough. */}
+      {info.source === 'play' && info.period && !info.renews && state !== 'ended' ? (
+        <View style={[styles.credit, { backgroundColor: colors.goldTile, marginTop: 4 }]} testID="plan-autopay">
+          <Feather name="alert-circle" size={16} color={colors.goldText} />
+          <TextBlock size={12} weight="medium" color={colors.goldText} style={{ flex: 1, lineHeight: 17 }}>{`Autopay is off: the plan ends on ${formatDate(info.endsAt)}.`}</TextBlock>
+        </View>
+      ) : null}
       {info.oldCredits > 0 ? (
-        <TextBlock size={12} color={colors.heroMuted} style={{ marginTop: 4, lineHeight: 17 }}>{`You also have ${info.oldCredits.toLocaleString('en-IN')} credits bought earlier. They are used for e-way bills and e-invoices your plan does not cover, 5 for each.`}</TextBlock>
+        <TextBlock size={12} color={colors.goldMuted} style={{ marginTop: 4, lineHeight: 17 }}>{`You also have ${info.oldCredits.toLocaleString('en-IN')} credits bought earlier. Until they are used up they make the e-way bills and e-invoices your plan does not cover, 5 credits for each.`}</TextBlock>
       ) : null}
     </LinearGradient>
   );
 }
 
-function PlanCard({ plan, period, playPrice, current, chosen, stopped, changes, buyable, loading, disabled, onChoose }: {
+function PlanDate({ label, value }: { label: string; value: string }) {
+  const colors = useColors();
+  return (
+    <View style={{ flex: 1, gap: 1 }}>
+      <TextBlock size={12} color={colors.goldMuted}>{label}</TextBlock>
+      <TextBlock size={14} weight="semibold" color={colors.goldText}>{value}</TextBlock>
+    </View>
+  );
+}
+
+/** "Your plan now", "Save ₹98": a small coloured label. */
+function GoldPill({ label, icon = false, background, color }: { label: string; icon?: boolean; background: string; color: string }) {
+  return (
+    <View style={[styles.pill, { backgroundColor: background }]}>
+      {icon ? <Feather name="check" size={12} color={color} /> : null}
+      <TextBlock size={12} weight="bold" color={color}>{label}</TextBlock>
+    </View>
+  );
+}
+
+function Tick() {
+  const colors = useColors();
+  return <View style={[styles.tick, { backgroundColor: colors.goldEnd }]}><Feather name="check" size={11} color={colors.goldText} /></View>;
+}
+
+/** What Google Play takes by itself, and how often: told before the plan is taken. */
+const AUTOPAY: Record<PlanPeriod, (price: string) => string> = {
+  month: (price) => `Autopay: Google Play takes ${price} every month by itself. Cancel any time.`,
+  half: (price) => `Autopay: Google Play takes ${price} every 6 months by itself. Cancel any time.`,
+  year: (price) => `Autopay: Google Play takes ${price} every year by itself. Cancel any time.`,
+};
+
+function PlanCard({ plan, period, playPrice, current, chosen, stopped, changes, from, credit, buyable, autopay, loading, disabled, onChoose }: {
   plan: PlanOnSale;
   period: PlanPeriod;
   /** The price as Google Play says it; the price list until it answers. */
@@ -279,7 +359,12 @@ function PlanCard({ plan, period, playPrice, current, chosen, stopped, changes, 
   stopped: boolean;
   /** Another plan is running: this one takes its place. */
   changes: boolean;
+  /** The plan now, and what is left of it for this one. */
+  from: string;
+  credit: ReturnType<typeof planCredit>;
   buyable: boolean;
+  /** Sold through Google Play, which renews it by itself. */
+  autopay: boolean;
   loading: boolean;
   disabled: boolean;
   onChoose: () => void;
@@ -289,11 +374,12 @@ function PlanCard({ plan, period, playPrice, current, chosen, stopped, changes, 
   const price = plan.prices[period];
   const saved = plan.prices.month * months - price;
   return (
-    <Card style={{ gap: 12, ...(current ? { borderColor: colors.primary, borderWidth: 2 } : {}) }}>
+    <Card style={{ gap: 12, ...(current ? { borderColor: colors.goldLine, borderWidth: 2 } : {}) }}>
       <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}>
-        <View style={{ flex: 1, gap: 3 }}>
+        <View style={{ flex: 1, gap: 4 }}>
           <TextBlock size={18} weight="bold">{plan.name}</TextBlock>
-          {saved > 0 ? <TextBlock size={12} weight="semibold" color={colors.successForeground}>{`Save ${rupees(saved)}`}</TextBlock> : null}
+          {current ? <GoldPill label="Your plan now" icon background={colors.goldEnd} color={colors.goldText} /> : null}
+          {saved > 0 ? <GoldPill label={`Save ${rupees(saved)}`} background={colors.saveBackground} color={colors.saveText} /> : null}
         </View>
         <View style={{ alignItems: 'flex-end' }}>
           <TextBlock size={22} weight="bold">{playPrice ?? rupees(price)}</TextBlock>
@@ -309,17 +395,30 @@ function PlanCard({ plan, period, playPrice, current, chosen, stopped, changes, 
           const value = !has ? 'No' : need === 'stock' || (need === 'orders' && limit === null) ? 'Yes' : limit === null ? 'Unlimited' : monthly ? `${limit} a month` : String(limit);
           return (
             <View key={need} style={styles.feature}>
-              <Feather name={has ? 'check' : 'x'} size={15} color={has ? colors.successForeground : colors.mutedForeground} />
+              {has ? <Tick /> : <View style={styles.tick}><Feather name="x" size={14} color={colors.mutedForeground} /></View>}
               <TextBlock size={13} color={has ? undefined : colors.mutedForeground} style={{ flex: 1 }}>{label}</TextBlock>
               <TextBlock size={13} weight="semibold" color={has ? undefined : colors.mutedForeground}>{value}</TextBlock>
             </View>
           );
         })}
       </View>
-      {chosen ? (
-        <View style={{ alignSelf: 'flex-start' }}><StatusPill label="Your plan now" tone="green" icon="check" /></View>
-      ) : buyable ? (
-        <Button title={stopped ? 'Turn renewal back on' : changes ? (current ? `Change to ${periodName(period)}` : `Change to ${plan.name}`) : `Take ${plan.name}`} variant={changes ? 'outline' : undefined} loading={loading} disabled={disabled} onPress={onChoose} testID={`plan-choose-${plan.id}`} />
+      {buyable && credit ? (
+        <View style={[styles.credit, { backgroundColor: colors.goldSoft }]}>
+          <Feather name="gift" size={18} color={colors.goldSoftText} />
+          <View style={{ flex: 1, gap: 1 }}>
+            <TextBlock size={14} weight="bold" color={colors.goldSoftText}>{credit.days === null ? 'Your days left are added' : credit.days === 1 ? 'About 1 extra day' : `About ${credit.days} extra days`}</TextBlock>
+            <TextBlock size={12} color={colors.goldSoftText} style={{ lineHeight: 17 }}>{credit.left === 1 ? `For the last day of your ${from} plan, worth ${rupees(credit.paise)}` : `For the ${credit.left} days left of your ${from} plan, worth ${rupees(credit.paise)}`}</TextBlock>
+          </View>
+        </View>
+      ) : null}
+      {buyable && !chosen ? (
+        <Button title={stopped ? 'Turn renewal back on' : changes ? (current ? `Change to ${periodName(period)}` : `Change to ${plan.name}`) : `Take ${plan.name}`} variant="gold" loading={loading} disabled={disabled} onPress={onChoose} testID={`plan-choose-${plan.id}`} />
+      ) : null}
+      {buyable && autopay && !chosen ? (
+        <View style={styles.autopay}>
+          <Feather name="repeat" size={14} color={colors.mutedForeground} style={{ marginTop: 2 }} />
+          <TextBlock size={12} color={colors.mutedForeground} style={{ flex: 1, lineHeight: 17 }}>{AUTOPAY[period](playPrice ?? rupees(price))}</TextBlock>
+        </View>
       ) : null}
     </Card>
   );
@@ -328,6 +427,11 @@ function PlanCard({ plan, period, playPrice, current, chosen, stopped, changes, 
 const styles = StyleSheet.create({
   body: { padding: 18, gap: 14 },
   hero: { borderRadius: 20, padding: 18, gap: 8 },
-  track: { height: 5, borderRadius: 3, backgroundColor: 'rgba(255, 253, 246, 0.16)', overflow: 'hidden' },
+  dates: { flexDirection: 'row', gap: 12, marginTop: 4 },
+  track: { height: 5, borderRadius: 3, overflow: 'hidden' },
+  credit: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 12 },
+  autopay: { flexDirection: 'row', gap: 8 },
   feature: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  tick: { width: 18, height: 18, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+  pill: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 999, paddingVertical: 3, paddingHorizontal: 9 },
 });

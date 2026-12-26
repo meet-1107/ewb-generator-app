@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
-import type { PlaySubscription } from "../src/lib/play-billing";
+import type { PlayOrder, PlaySubscription } from "../src/lib/play-billing";
 
 /**
  * Subscription plans (lib/plans.ts, lib/account-plan.ts, routes/plan.ts): the free trial, what each plan holds, and
@@ -23,7 +23,7 @@ let plans: typeof import("../src/lib/plans");
 let accountPlan: typeof import("../src/lib/account-plan");
 
 /** The made-up Google Play: subscriptions by purchase token, and the tokens acknowledged. */
-const google = { subscriptions: new Map<string, PlaySubscription>(), acknowledged: [] as string[], refuseAcknowledge: false, down: false, asked: 0 };
+const google = { subscriptions: new Map<string, PlaySubscription>(), orders: new Map<string, PlayOrder>(), ordersDown: false, acknowledged: [] as string[], refuseAcknowledge: false, down: false, asked: 0 };
 
 const json = (res: import("node:http").ServerResponse, status: number, body: unknown) => {
   res.writeHead(status, { "content-type": "application/json" });
@@ -82,6 +82,12 @@ before(async () => {
       if (!found) throw Object.assign(new Error("unknown token"), { status: 404 });
       return structuredClone(found);
     },
+    getOrder: async (_package, orderId) => {
+      if (google.ordersDown) throw Object.assign(new Error("no access to orders"), { status: 403 });
+      const found = google.orders.get(orderId);
+      if (!found) throw Object.assign(new Error("unknown order"), { status: 404 });
+      return structuredClone(found);
+    },
     acknowledgeSubscription: async (_package, _product, token) => {
       if (google.refuseAcknowledge) throw new Error("try later");
       google.acknowledged.push(token);
@@ -93,7 +99,7 @@ before(async () => {
   base = `http://127.0.0.1:${(apiServer.address() as AddressInfo).port}/api`;
 });
 after(() => { apiServer.close(); gstinServer.close(); });
-beforeEach(() => { google.refuseAcknowledge = false; google.down = false; });
+beforeEach(() => { google.refuseAcknowledge = false; google.down = false; google.ordersDown = false; });
 
 const CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 function withCheckDigit(first14: string) {
@@ -145,7 +151,7 @@ describe("Plans", () => {
       // plan, companies, e-way bills, e-invoices, catalogue, orders, stock, 1 month, 6 months, 1 year
       ["basic", 1, 0, 0, 50, 0, false, 49, 249, 499],
       ["basic_plus", 1, 20, 0, 50, 0, false, 149, 799, 1499],
-      ["standard", 1, 20, 0, 300, null, true, 299, 1499, 2999],
+      ["standard", 1, 20, 20, 300, null, true, 299, 1499, 2999],
       ["pro", 1, 50, 50, 500, null, true, 399, 1999, 3999],
       ["enterprise", 1, 200, 200, null, null, true, 999, 4999, 9999],
     ];
@@ -161,7 +167,7 @@ describe("Plans", () => {
     assert.deepEqual([next("trial", "ewb"), next("basic", "ewb"), next("basic_plus", "ewb"), next("standard", "ewb"), next("pro", "ewb"), next("enterprise", "ewb")], ["basic_plus", "basic_plus", "pro", "pro", "enterprise", undefined]);
     assert.deepEqual([next("trial", "catalogue"), next("basic", "catalogue"), next("basic_plus", "catalogue")], ["basic", "standard", "standard"]);
     assert.deepEqual([next("trial", "orders"), next("basic_plus", "orders"), next("standard", "orders")], ["standard", "standard", undefined]);
-    assert.deepEqual([next("trial", "einvoice"), next("standard", "einvoice")], ["pro", "pro"]);
+    assert.deepEqual([next("trial", "einvoice"), next("basic_plus", "einvoice"), next("standard", "einvoice")], ["standard", "standard", "pro"]);
   });
 
   it("add months by the calendar in India", () => {
@@ -276,8 +282,23 @@ describe("Paid plans", () => {
     assert.equal(refused.status, 402);
     assert.equal(refused.body["error"], "plan_feature");
     assert.match(refused.body["message"], /from the Basic\+ plan/);
+    await user.take("basic_plus");
+    const without = await user.einvoice();
+    assert.equal(without.body["error"], "plan_feature");
+    assert.match(without.body["message"], /from the Standard plan/);
+  });
+
+  it("Standard makes 20 e-invoices a month, then names Pro", async () => {
+    const user = await account();
+    await user.login();
     await user.take("standard");
-    assert.match((await user.einvoice()).body["message"], /from the Pro plan/);
+    assert.equal((await user.einvoice()).status, 201);
+    await user.change((workspace) => { workspace.plan!.usage.einvoice = 19; });
+    assert.equal((await user.einvoice()).status, 201);
+    const full = await user.einvoice();
+    assert.equal(full.body["error"], "plan_limit");
+    assert.match(full.body["message"], /All 20 e-invoices .* Take the Pro plan/);
+    assert.equal((await user.plan())["usage"].einvoice, 20);
   });
 
   it("count a calendar month, afresh on the 1st", async () => {
@@ -408,11 +429,95 @@ describe("Google Play", () => {
     const made = await invoices(user);
     assert.equal(made.length, 1);
     assert.equal(made[0]!["amountPaise"], 149_900);
-    assert.deepEqual(made[0]!["plan"], { id: "standard", name: "Standard", period: "half" });
+    const { from, to, ...plan } = made[0]!["plan"];
+    assert.deepEqual(plan, { id: "standard", name: "Standard", period: "half" });
+    assert.deepEqual([from, to], [google.subscriptions.get(token)!.startTime, google.subscriptions.get(token)!.lineItems![0]!.expiryTime]);
     assert.equal(bought.body["history"].length, 1);
     assert.equal(google.acknowledged.filter((item) => item === token).length, 1);
     assert.equal("token" in bought.body, false);
     assert.equal(JSON.stringify(bought.body).includes(token), false);
+  });
+
+  /** An order as Google describes it: ₹units.paise paid for a month from `from`. */
+  const paidOrder = (product: string, paise: number, from: string, to: string, over: Partial<PlayOrder> = {}): PlayOrder => ({
+    state: "PROCESSED", createTime: from, total: { currencyCode: "INR", ...(paise >= 100 ? { units: String(Math.floor(paise / 100)) } : {}), ...(paise % 100 ? { nanos: (paise % 100) * 10_000_000 } : {}) },
+    lineItems: [{ productId: product, subscriptionDetails: { basePlanId: "monthly", servicePeriodStartTime: from, servicePeriodEndTime: to } }], ...over,
+  });
+
+  it("invoices the amount Google really took, with the days it paid for", async () => {
+    const user = await account();
+    const [from, to] = [day(-0.01), day(30)];
+    google.subscriptions.set("token-amount-1", subscription({ order: "GPA.1111-1", expires: to, startTime: from }));
+    google.orders.set("GPA.1111-1", paidOrder("plan_standard", 24_950, from, to));
+    assert.equal((await buy(user, "token-amount-1")).status, 200);
+    const [invoice] = await invoices(user);
+    assert.equal(invoice!["amountPaise"], 24_950);
+    assert.equal(invoice!["paidAt"], from);
+    assert.deepEqual([invoice!["plan"].from, invoice!["plan"].to], [from, to]);
+    const [payment] = (await user.call("GET", "/wallet/invoices")).body["payments"];
+    assert.deepEqual([payment.plan.name, payment.plan.to, payment.amountPaise], ["Standard", to, 24_950], "the payment history says what was bought");
+    const { html } = (await user.call("GET", `/wallet/invoices/${invoice!["purchaseId"]}`)).body;
+    assert.match(html, /Total paid[^₹]*₹249\.50/);
+    assert.match(html, /Two Hundred Forty Nine Rupees and Fifty Paise Only/);
+    assert.match(html, /Standard plan/);
+    assert.match(html, /Plan starts/);
+    const saved = Object.values((await store.peekWorkspace(user.id))!.purchases)[0]!;
+    assert.deepEqual([saved.amountPaise, saved.amountSource], [24_950, undefined]);
+  });
+
+  it("uses our own price, and says so in the records, when Google does not tell the amount", async () => {
+    const user = await account();
+    google.ordersDown = true;
+    google.subscriptions.set("token-amount-2", subscription({ order: "GPA.2222-1" }));
+    assert.equal((await buy(user, "token-amount-2")).status, 200);
+    const saved = Object.values((await store.peekWorkspace(user.id))!.purchases)[0]!;
+    assert.deepEqual([saved.amountPaise, saved.amountSource], [29_900, "list"]);
+    // Paid in another currency: our records are in rupees.
+    google.ordersDown = false;
+    const abroad = await account();
+    google.subscriptions.set("token-amount-3", subscription({ order: "GPA.2222-2" }));
+    google.orders.set("GPA.2222-2", { ...paidOrder("plan_standard", 0, day(0), day(30)), total: { currencyCode: "USD", units: "4" } });
+    await buy(abroad, "token-amount-3");
+    assert.deepEqual(Object.values((await store.peekWorkspace(abroad.id))!.purchases).map((item) => [item.amountPaise, item.amountSource]), [[29_900, "list"]]);
+  });
+
+  it("makes no invoice for a period that cost nothing", async () => {
+    const user = await account();
+    google.subscriptions.set("token-amount-4", subscription({ order: "GPA.3333-1" }));
+    google.orders.set("GPA.3333-1", paidOrder("plan_standard", 0, day(0), day(30)));
+    assert.equal((await buy(user, "token-amount-4")).body["state"], "active");
+    assert.equal((await invoices(user)).length, 0);
+  });
+
+  it("invoices every renewal, also those paid while nobody opened the app", async () => {
+    const user = await account();
+    const token = "token-months-1";
+    google.subscriptions.set(token, subscription({ product: "plan_basic", order: "GPA.4444-1", expires: day(1), startTime: day(-92) }));
+    google.orders.set("GPA.4444-1", paidOrder("plan_basic", 4_900, day(-92), day(-62)));
+    await buy(user, token);
+    // Three months later: two renewals paid, one attempt refunded in between.
+    google.orders.set("GPA.4444-1..0", paidOrder("plan_basic", 4_900, day(-62), day(-32)));
+    google.orders.set("GPA.4444-1..1", paidOrder("plan_basic", 4_900, day(-32), day(-31), { state: "REFUNDED" }));
+    google.orders.set("GPA.4444-1..2", paidOrder("plan_basic", 5_900, day(-1), day(29)));
+    google.subscriptions.set(token, subscription({ product: "plan_basic", order: "GPA.4444-1..2", expires: day(29), startTime: day(-92), acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" }));
+    await user.change((workspace) => { workspace.plan!.endsAt = day(-0.1); workspace.plan!.play!.checkedAt = day(-0.2); });
+    assert.equal(await accountPlan.runPlanChecks(), 2);
+    assert.equal(await accountPlan.runPlanChecks(), 0);
+    const made = await invoices(user);
+    assert.deepEqual(made.map((invoice) => [invoice["paymentId"], invoice["amountPaise"]]).sort(), [["GPA.4444-1", 4_900], ["GPA.4444-1..0", 4_900], ["GPA.4444-1..2", 5_900]]);
+    const plan = await user.plan();
+    assert.deepEqual([plan["state"], plan["endsAt"]], ["active", google.subscriptions.get(token)!.lineItems![0]!.expiryTime]);
+    assert.deepEqual(plan["history"].map((item: Record<string, unknown>) => item["reference"]), ["GPA.4444-1..2", "GPA.4444-1..0", "GPA.4444-1"]);
+  });
+
+  it("finds the payments between two order numbers", async () => {
+    const { ordersSince } = await import("../src/lib/play-billing");
+    assert.deepEqual(ordersSince(null, "GPA.1"), ["GPA.1"]);
+    assert.deepEqual(ordersSince("GPA.1", "GPA.1..0"), ["GPA.1..0"]);
+    assert.deepEqual(ordersSince("GPA.1", "GPA.1..2"), ["GPA.1..0", "GPA.1..1", "GPA.1..2"]);
+    assert.deepEqual(ordersSince("GPA.1..3", "GPA.1..4"), ["GPA.1..4"]);
+    assert.deepEqual(ordersSince("GPA.1", "GPA.2..5"), ["GPA.2..5"], "another subscription: nothing in between is known");
+    assert.equal(ordersSince("GPA.1", "GPA.1..40").length, 12);
   });
 
   it("refuses a purchase of another account, whether Google or our own record says so", async () => {

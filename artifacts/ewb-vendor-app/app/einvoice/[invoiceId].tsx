@@ -110,7 +110,7 @@ export default function EinvoiceGenerateScreen() {
       current = { ...invoice, charges: (invoice.charges ?? []).map((charge) => (sacs[charge.id] ? { ...charge, sac: sacs[charge.id]!.trim() } : charge)), updatedAt: new Date().toISOString() };
       await store.saveInvoice(current);
     }
-    if (!testMode && !((await plan.allow('einvoice')) && (!ewbOn || (await plan.allow('ewb'))))) return;
+    if (!testMode && !((await plan.allow('einvoice', 1, true)) && (!ewbOn || (await plan.allow('ewb', 1, true))))) return;
     const ok = testMode
       ? await dialog.confirm({
         title: 'Make a test e-invoice?',

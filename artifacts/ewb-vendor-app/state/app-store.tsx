@@ -94,6 +94,8 @@ type StoreValue = Omit<Persisted, 'tombstones' | 'photoQueue' | 'plan'> & {
   saveParty: (party: Omit<Party, 'id' | 'updatedAt'> & { id?: string }) => Promise<Party>;
   removeParty: (id: string) => Promise<void>;
   saveProduct: (product: Omit<Product, 'id' | 'updatedAt'> & { id?: string }) => Promise<Product>;
+  /** Saves many products at once (a CSV file): resolves when they are in the store, ready for syncNow. */
+  saveProducts: (products: Product[]) => Promise<void>;
   removeProduct: (id: string) => Promise<void>;
   /** Where this account's product photos are on the device (lib/product-photos usePhoto). */
   photoScope: string | null;
@@ -584,6 +586,16 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const saveParty = useCallback(upsertFactory('parties'), [update]) as StoreValue['saveParty'];
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const saveProduct = useCallback(upsertFactory('products'), [update]) as StoreValue['saveProduct'];
+  const saveProducts = useCallback(async (items: Product[]) => {
+    if (!items.length) return;
+    const before = dataRef.current;
+    const was = new Map(before.products.map((item) => [item.id, item.updatedAt]));
+    const at = new Date().toISOString();
+    const saved = items.map((item) => ({ ...item, updatedAt: laterThan(at, before.lastPushAt, was.get(item.id)) }));
+    const ids = new Set(saved.map((item) => item.id));
+    update((state) => ({ ...state, products: [...saved, ...state.products.filter((item) => !ids.has(item.id))] }));
+    for (let wait = 0; wait < 40 && dataRef.current === before; wait += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+  }, [update]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const saveTransporter = useCallback(upsertFactory('transporters'), [update]) as StoreValue['saveTransporter'];
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -723,6 +735,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     saveParty,
     removeParty,
     saveProduct,
+    saveProducts,
     removeProduct,
     photoScope: scope,
     saveProductPhoto,
@@ -742,7 +755,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     clearLocalData,
     exportData,
     restoreBackup,
-  }), [data, scope, hydratedScope, previewMode, storageError, workspaceId, online, syncState, config, saveBusiness, setActiveGstin, saveInvoice, removeInvoice, saveParty, removeParty, saveProduct, removeProduct, saveProductPhoto, saveTransporter, removeTransporter, saveEntry, removeEntry, saveOrder, removeOrder, upsertEwb, refreshEwbs, setGstCache, refreshServices, refreshPlan, setPlan, syncNow, clearLocalData, exportData, restoreBackup]);
+  }), [data, scope, hydratedScope, previewMode, storageError, workspaceId, online, syncState, config, saveBusiness, setActiveGstin, saveInvoice, removeInvoice, saveParty, removeParty, saveProduct, saveProducts, removeProduct, saveProductPhoto, saveTransporter, removeTransporter, saveEntry, removeEntry, saveOrder, removeOrder, upsertEwb, refreshEwbs, setGstCache, refreshServices, refreshPlan, setPlan, syncNow, clearLocalData, exportData, restoreBackup]);
 
   const [holder] = useState(() => createHolder(value));
   // Screens drawn in this same pass read the new value; the others are told after it is on screen.

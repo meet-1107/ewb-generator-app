@@ -126,8 +126,8 @@ export type VerifiedGstin = {
 };
 /** A payment: for a subscription plan (`plan`), or for credits, which were sold before plans. */
 export type CreditPurchase = { plan?: PaidPlan; id: string; provider: 'razorpay' | 'sandbox' | 'upi' | 'play'; credits: number; amountPaise: number; status: 'created' | 'paid' | 'expired' | 'cancelled'; shortUrl?: string; createdAt: string; paidAt?: string; paymentId?: string; invoiceNumber?: string; /** 12-digit UPI reference the user sent for a UPI payment. */ utr?: string };
-/** The plan a payment was for. */
-export type PaidPlan = { id: string; name: string; period: PlanPeriod };
+/** The plan a payment was for, and the days it paid for. */
+export type PaidPlan = { id: string; name: string; period: PlanPeriod; from?: string; to?: string };
 /** Invoice for a payment, numbered per financial year (EWE/2026-27/0001). `credits` is 0 when it was for a plan. */
 export type BillingInvoice = {
   plan?: PaidPlan;

@@ -11,7 +11,7 @@ export function BrandBar({ left, right }: { left?: ReactNode; right?: ReactNode 
     <View style={styles.bar}>
       {left}
       <Image source={require('@/assets/images/icon.png')} style={[styles.logo, { borderColor: colors.border }]} accessibilityIgnoresInvertColors />
-      <TextBlock size={18} weight="bold" color={colors.primary} style={{ flex: 1, letterSpacing: -0.3 }} accessibilityRole="header">E-Way Easy</TextBlock>
+      <TextBlock size={18} weight="bold" color={colors.primary} style={{ flex: 1, letterSpacing: -0.3 }} accessibilityRole="header">EwayEasy</TextBlock>
       {right}
     </View>
   );

@@ -94,7 +94,7 @@ function ConsentScreen({ onAccepted, onSignOut }: { onAccepted: () => void; onSi
       <Image source={require('@/assets/images/icon.png')} style={styles.logo} />
       <View style={{ gap: 6 }}>
         <TextBlock size={24} weight="bold">Before you continue</TextBlock>
-        <TextBlock size={14} color={colors.mutedForeground} style={{ lineHeight: 21 }}>Please read and accept our Terms & Conditions and Privacy Policy to use E-Way Easy.</TextBlock>
+        <TextBlock size={14} color={colors.mutedForeground} style={{ lineHeight: 21 }}>Please read and accept our Terms & Conditions and Privacy Policy to use EwayEasy.</TextBlock>
       </View>
       <Card style={{ gap: 10 }}>
         {[

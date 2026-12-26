@@ -9,7 +9,7 @@ export type PlayPurchase = {
   productId: string;
   purchaseToken?: string | null;
   purchaseState: 'pending' | 'purchased' | 'unknown';
-  /** The E-Way Easy account it was bought for. */
+  /** The EwayEasy account it was bought for. */
   obfuscatedAccountIdAndroid?: string | null;
 };
 export type PlayPurchaseError = { code?: string; message?: string };

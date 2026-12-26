@@ -31,7 +31,7 @@ export default function UpdateGate({ children }: { children: ReactNode }) {
       if (!update || latest <= current) return;
       const saved = JSON.parse((await AsyncStorage.getItem(LATER_KEY).catch(() => null)) ?? 'null') as { latest: number; at: number } | null;
       if (saved && saved.latest >= latest && Date.now() - saved.at < LATER_DAYS * 86_400_000) return;
-      setOffer({ latest, message: update.message || 'A new version of E-Way Easy is on the Play Store, with fixes and improvements.', storeUrl: update.storeUrl });
+      setOffer({ latest, message: update.message || 'A new version of EwayEasy is on the Play Store, with fixes and improvements.', storeUrl: update.storeUrl });
     } catch {
       // Offline or the server is busy: keep working; the next start checks again.
     }

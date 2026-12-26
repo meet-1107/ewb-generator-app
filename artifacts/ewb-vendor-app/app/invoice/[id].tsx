@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import { router, useLocalSearchParams, useNavigation } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
@@ -130,6 +130,13 @@ export default function InvoiceEditorScreen() {
   const [showShipTo, setShowShipTo] = useState(false);
   const [distanceState, setDistanceState] = useState<'idle' | 'loading' | 'error'>('idle');
   const loaded = useRef(false);
+  /** The preview was closed for the plans (they would open behind it): it comes back with this screen. */
+  const previewWaits = useRef(false);
+  useFocusEffect(useCallback(() => {
+    if (!previewWaits.current) return;
+    previewWaits.current = false;
+    setPreviewing(true);
+  }, []));
   const tapLock = useRef(false);
 
   useEffect(() => {
@@ -274,7 +281,7 @@ export default function InvoiceEditorScreen() {
    * challan, so the invoice made from it does not take them out again (stockMoves).
    */
   const invoiceChallan = async () => {
-    if (!invoice || !(await plan.allow('invoice'))) return;
+    if (!invoice) return;
     const result = await dialog.prompt({
       title: 'Make an invoice from this challan',
       message: !stockOn
@@ -614,6 +621,17 @@ export default function InvoiceEditorScreen() {
     setPreviewing(true);
   };
 
+  /** Whether the plan has room for this document. If not, the plans open; what is filled in waits here, even if the app is closed meanwhile. */
+  const planAllows = async (checked: Invoice) => {
+    if (await plan.allowDocument(checked)) return true;
+    if (checked.unsaved) setInvoice({ ...checked, planWait: true });
+    if (previewing && !viewOnly) {
+      previewWaits.current = true;
+      setPreviewing(false);
+    }
+    return false;
+  };
+
   /** Save: check the invoice, then ask whether it needs an e-way bill. */
   const finishInvoice = async () => {
     // A double tap must not save twice (two copies of a new party) or open two review screens.
@@ -631,11 +649,11 @@ export default function InvoiceEditorScreen() {
       showProblems(problems, `Fix ${problems.length} item${problems.length === 1 ? '' : 's'} highlighted in red`);
       return;
     }
-    if (!(await plan.allowDocument(checked))) return;
+    if (!(await planAllows(checked))) return;
     // The goods leave the stock with this invoice, or not: the user says so before it is saved.
     const answered = await askStock([checked]);
     if (!answered) return;
-    const saved: Invoice = { ...answered[0]!, status: 'ready', unsaved: false, updatedAt: new Date().toISOString(), extraction: checked.extraction ? { ...checked.extraction, confirmed: true } : undefined };
+    const saved: Invoice = { ...answered[0]!, status: 'ready', unsaved: false, planWait: undefined, updatedAt: new Date().toISOString(), extraction: checked.extraction ? { ...checked.extraction, confirmed: true } : undefined };
     setInvoice(saved);
     latest.current = saved;
     edited.current = false;
@@ -716,12 +734,12 @@ export default function InvoiceEditorScreen() {
       showProblems(problems, transportOnly ? 'Add the transport details to generate the e-way bill' : `Fix ${problems.length} item${problems.length === 1 ? '' : 's'} highlighted in red`);
       return;
     }
-    if (!from && !(await plan.allowDocument(checked))) return;
+    if (!from && !(await planAllows(checked))) return;
     // Going straight to the e-way bill saves the invoice too, so the stock question comes here as well
     // (not for one saved already: it was answered then).
     const asked = from || (viewOnly && !checked.unsaved && checked.status !== 'draft') ? [checked] : await askStock([checked]);
     if (!asked) return;
-    const ready: Invoice = { ...asked[0]!, status: 'ready', ewbRequired: true, unsaved: false, updatedAt: new Date().toISOString(), extraction: checked.extraction ? { ...checked.extraction, confirmed: true } : undefined };
+    const ready: Invoice = { ...asked[0]!, status: 'ready', ewbRequired: true, unsaved: false, planWait: undefined, updatedAt: new Date().toISOString(), extraction: checked.extraction ? { ...checked.extraction, confirmed: true } : undefined };
     setInvoice(ready);
     latest.current = ready;
     edited.current = false;
@@ -737,7 +755,7 @@ export default function InvoiceEditorScreen() {
     const result = await dialog.prompt({ title: purchase ? 'Purchase actions' : 'Invoice actions', choices, confirmLabel: 'Continue' });
     if (!result) return;
     // Printed or shared before it is saved, it counts like a saved one: the plan must have room for it.
-    if (/^(Print|Share)/.test(result.choice) && invoice.unsaved && !(await plan.allowDocument(invoice))) return;
+    if (/^(Print|Share)/.test(result.choice) && invoice.unsaved && !(await planAllows(invoice))) return;
     try {
       if (result.choice === 'Print invoice') await printHtml(invoiceHtml(withInvoiceStyle(invoice, store.business), purchase ? {} : invoiceBrand(store.business, invoice.sellerGstin)));
       if (result.choice === 'Share as PDF') await shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), purchase ? {} : invoiceBrand(store.business, invoice.sellerGstin)), invoicePdfLabel(invoice));
