@@ -326,7 +326,7 @@ export function destination(to: string, campaign: string): string {
     case "website":
       return `${SITE}/login?src=${src}&${utm}`;
     case "whatsapp":
-      return `${WHATSAPP}?text=${encodeURIComponent("नमस्ते, मुझे E-Way Easy में मदद चाहिए।")}`;
+      return `${WHATSAPP}?text=${encodeURIComponent("नमस्ते, मुझे EwayEasy में मदद चाहिए।")}`;
     default:
       return SITE;
   }
@@ -855,7 +855,7 @@ export async function emailReport(range: { from: string; to: string }) {
 
 /** The action each email asks for. "Reached" means the person did it after getting the email. */
 export const GOALS: Record<NurtureCampaignId, string> = {
-  welcome: "Used E-Way Easy again",
+  welcome: "Used EwayEasy again",
   api_setup: "Verified the API login",
   api_login_help: "Verified the API login of that GSTIN",
   first_invoice: "Made an invoice",

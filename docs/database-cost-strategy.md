@@ -1,6 +1,6 @@
 # Keeping the database cheap at millions of users
 
-E-Way Easy uses Cloud Firestore (asia-south1). Firestore bills **per document read,
+EwayEasy uses Cloud Firestore (asia-south1). Firestore bills **per document read,
 write and delete** (plus storage), not per query or per byte. So the cost is decided
 by how many documents each screen and each server request touches. This plan lists
 where the app spends reads and writes today, what was already changed, and what to

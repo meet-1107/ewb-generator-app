@@ -173,7 +173,7 @@ describe("onboarding email templates", () => {
     for (const id of templates.NURTURE_CAMPAIGN_IDS) {
       const email = templates.renderNurtureEmail(id, { firstName: "Ramesh", email: "r@example.com", ctaUrl: "c", guideUrl: "g", videoUrl: null, websiteUrl: "w", whatsappUrl: "wa", unsubscribeUrl: "u", logoSrc: "l", pixelUrl: null });
       assert.equal((email.text.match(/^💡 /gm) ?? []).length, 1, `${id}: one tip`);
-      assert.match(email.text, /E-Way Easy – GST Invoice & E-Way Bill Made Simple\. Website: ewayeasy\.in/, id);
+      assert.match(email.text, /EwayEasy – GST Invoice & E-Way Bill Made Simple\. Website: ewayeasy\.in/, id);
       assert.doesNotMatch(`${email.subject} ${email.text}`, /\d+ मिनट/, `${id}: no minutes promised`);
     }
   });
@@ -287,7 +287,7 @@ describe("sending", () => {
     assert.equal(outbox.length, 1);
     const message = outbox[0]!;
     assert.equal(message.to, "new-1@example.com");
-    assert.equal(message.subject, "Ramesh, Welcome to E-Way Easy! 🎉");
+    assert.equal(message.subject, "Ramesh, Welcome to EwayEasy! 🎉");
     assert.match(message.headers["List-Unsubscribe"]!, /^<https:\/\/ewb---generator\.web\.app\/api\/email\/u\/.+>$/);
     assert.equal(message.headers["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click");
     assert.ok(message.inlineLogo);
@@ -467,7 +467,7 @@ describe("API login help email", () => {
 
   it("explains how to create the API login, with the likely mistake, the guide and the setup screen", () => {
     const email = templates.renderNurtureEmail("api_login_help", { ...vars, gstin: G1, loginIssues: ["username_no_api"] });
-    for (const words of ["normal portal login से अलग", "ewaybillgst.gov.in", "Registration → For GSP", "OTP", "Add/New", "Chartered Information Systems Private Limited", "ABC@2020_API_XYZ", "15 characters", "Add दबाएं", "E-Way Easy में डालें", G1, "_API_ नहीं था", "बिल्कुल वैसा ही", "ये गलतियां सबसे ज़्यादा होती हैं", "password नहीं मांगेंगे"]) {
+    for (const words of ["normal portal login से अलग", "ewaybillgst.gov.in", "Registration → For GSP", "OTP", "Add/New", "Chartered Information Systems Private Limited", "ABC@2020_API_XYZ", "15 characters", "Add दबाएं", "EwayEasy में डालें", G1, "_API_ नहीं था", "बिल्कुल वैसा ही", "ये गलतियां सबसे ज़्यादा होती हैं", "password नहीं मांगेंगे"]) {
       assert.ok(email.text.includes(words), `text has: ${words}`);
     }
     assert.match(email.text, /API Login दोबारा डालें: https:\/\/x\/cta/);

@@ -1,7 +1,7 @@
 import type { CorsOptions } from "cors";
 
 /**
- * Browsers may call the API only from E-Way Easy's own sites. Requests without an Origin header
+ * Browsers may call the API only from EwayEasy's own sites. Requests without an Origin header
  * (the Android app, webhooks, server-to-server, curl) are not browser cross-origin calls and are
  * unaffected. Extra origins (e.g. a staging site) can be added with CORS_EXTRA_ORIGINS
  * (comma-separated). Local development ports are allowed only outside production.

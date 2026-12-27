@@ -1,6 +1,6 @@
 # Onboarding emails
 
-Eleven automatic emails from **Meet from E-Way Easy &lt;meet.akabari@ewayeasy.in&gt;** (Hostinger mailbox).
+Eleven automatic emails from **Meet from EwayEasy &lt;meet.akabari@ewayeasy.in&gt;** (Hostinger mailbox).
 Code: `artifacts/api-server/src/lib/nurture.ts` (who gets what, when), `nurture-templates.ts` (the emails),
 `smtp-mailer.ts` (sending), `routes/email-links.ts` (open, click, unsubscribe), `routes/admin-email.ts` and the
 admin panel's **Email** page.

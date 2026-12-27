@@ -75,7 +75,7 @@ type CampaignMeta = {
 };
 
 export const NURTURE_CAMPAIGNS: Record<NurtureCampaignId, CampaignMeta> = {
-  welcome: { name: 'Welcome', subjectLabel: 'Welcome to E-Way Easy! 🎉', target: 'home', when: 'Right after sign-up' },
+  welcome: { name: 'Welcome', subjectLabel: 'Welcome to EwayEasy! 🎉', target: 'home', when: 'Right after sign-up' },
   api_setup: { name: 'API setup', subjectLabel: 'E-Way Bill बनाने के लिए एक बार API Setup पूरा करें', target: 'api-setup', when: 'Next day (9–11 AM), until the API login is verified' },
   api_login_help: { name: 'API login help', subjectLabel: 'API Login verify नहीं हुआ: सही API Username और Password ऐसे बनाएं', target: 'api-setup', when: 'Right after the portal refuses an API login (wrong username or password, API user not made for our GSP); at most once a day and 3 times per GSTIN, never once it is verified' },
   first_invoice: { name: 'First invoice', subjectLabel: 'आपका पहला GST Invoice बनाना अब आसान है!', target: 'invoice', when: 'Day 3 (9–11 AM), if no invoice yet' },
@@ -162,13 +162,13 @@ function withName(v: NurtureVars, named: string, plain: string): string {
 
 const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
   welcome: (v) => ({
-    subject: withName(v, `${v.firstName}, Welcome to E-Way Easy! 🎉`, 'Welcome to E-Way Easy! 🎉'),
+    subject: withName(v, `${v.firstName}, Welcome to EwayEasy! 🎉`, 'Welcome to EwayEasy! 🎉'),
     preheader: 'GST Invoice बनाइए, उसी से E-Way Bill generate कीजिए और PDF अपने transporter को WhatsApp पर भेजिए।',
-    heading: withName(v, `${v.firstName}, Welcome to E-Way Easy! 🎉`, 'Welcome to E-Way Easy! 🎉'),
+    heading: withName(v, `${v.firstName}, Welcome to EwayEasy! 🎉`, 'Welcome to EwayEasy! 🎉'),
     blocks: [
       p(hello(v)),
-      p('E-Way Easy से जुड़ने के लिए धन्यवाद! 🙏 **GST Invoice बनाइए, उसी से E-Way Bill generate कीजिए और PDF अपने transporter को WhatsApp पर भेजिए।** सब एक ही जगह, आपके mobile या computer से।'),
-      p('**E-Way Easy में आप:**'),
+      p('EwayEasy से जुड़ने के लिए धन्यवाद! 🙏 **GST Invoice बनाइए, उसी से E-Way Bill generate कीजिए और PDF अपने transporter को WhatsApp पर भेजिए।** सब एक ही जगह, आपके mobile या computer से।'),
+      p('**EwayEasy में आप:**'),
       {
         kind: 'list',
         items: [
@@ -179,7 +179,7 @@ const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
         ],
       },
       { kind: 'tip', text: '**Business tip:** पहले अपनी regular parties और products save कर लें। अगला invoice कुछ ही seconds में बन जाएगा।' },
-      { kind: 'cta', label: 'E-Way Easy खोलें' },
+      { kind: 'cta', label: 'EwayEasy खोलें' },
       ...(v.trial
         ? [{ kind: 'small', text: `आपका 1 महीने का free trial चालू है: ${TRIAL.limits.invoices} GST Invoices, ${TRIAL.limits.ewb} E-Way Bills और ${TRIAL.limits.einvoice} E-Invoices इसमें शामिल हैं।` } as Block]
         : []),
@@ -188,11 +188,11 @@ const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
 
   api_setup: (v) => ({
     subject: withName(v, `${v.firstName}, E-Way Bill बनाने के लिए एक बार API Setup पूरा करें`, 'E-Way Bill बनाने के लिए एक बार API Setup पूरा करें'),
-    preheader: 'E-Way Bill Portal पर API Username और Password बनाएं और E-Way Easy में configure करें।',
+    preheader: 'E-Way Bill Portal पर API Username और Password बनाएं और EwayEasy में configure करें।',
     heading: 'E-Way Bill बनाने के लिए एक बार API Setup पूरा करें',
     blocks: [
       p(hello(v)),
-      p('E-Way Easy से E-Way Bill generate करने के लिए एक बार **E-Way Bill Portal पर API Username और Password बनाएं और E-Way Easy में configure करें।** यह setup सिर्फ एक बार करना होता है।'),
+      p('EwayEasy से E-Way Bill generate करने के लिए एक बार **E-Way Bill Portal पर API Username और Password बनाएं और EwayEasy में configure करें।** यह setup सिर्फ एक बार करना होता है।'),
       {
         kind: 'steps',
         items: [
@@ -200,11 +200,11 @@ const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
           'Left menu में **Registration → For GSP** खोलें और OTP verify करें।',
           '**Add/New → GSP** चुनें, और GSP Name में **Chartered Information Systems Private Limited** चुनें।',
           'API Username में portal का grey हिस्सा पहले से भरा होता है: उसके आगे **कोई भी 3 अक्षर या अंक** लिखें। फिर Password बनाकर **Add** दबाएं।',
-          'वही API Username और Password **E-Way Easy app में डालें**। App तुरंत portal से login check करेगा और **✓ Verified** दिखाएगा।',
+          'वही API Username और Password **EwayEasy app में डालें**। App तुरंत portal से login check करेगा और **✓ Verified** दिखाएगा।',
         ],
       },
       { kind: 'username', given: 'ABC@2020_API_', yours: 'XYZ' },
-      { kind: 'tip', text: '**Business tip:** API Username/Password और आपका normal portal login अलग-अलग होते हैं। E-Way Easy में API वाला username और password ही डालें।' },
+      { kind: 'tip', text: '**Business tip:** API Username/Password और आपका normal portal login अलग-अलग होते हैं। EwayEasy में API वाला username और password ही डालें।' },
       { kind: 'cta', label: 'API Setup पूरा करें' },
       ...(v.videoUrl ? [{ kind: 'link', label: '▶ Setup का video देखें', url: v.videoUrl } as Block] : []),
       { kind: 'link', label: 'हर step screenshot के साथ देखें', url: v.guideUrl },
@@ -222,9 +222,9 @@ const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
       blocks: [
         p(hello(v)),
         p(v.gstin
-          ? `आपने अभी E-Way Easy में GSTIN **${v.gstin}** का API login डाला, लेकिन E-Way Bill portal ने उसे accept नहीं किया। चिंता न करें: यह बहुत आम है और नीचे के steps से आसानी से ठीक हो जाता है।`
-          : 'आपने अभी E-Way Easy में API login डाला, लेकिन E-Way Bill portal ने उसे accept नहीं किया। चिंता न करें: यह बहुत आम है और नीचे के steps से आसानी से ठीक हो जाता है।'),
-        { kind: 'warn', text: '**ध्यान दें:** API Username और Password आपके **normal portal login से अलग** होते हैं। इन्हें ewaybillgst.gov.in पर **Registration → For GSP** में एक बार अलग से बनाना होता है, और E-Way Easy में सिर्फ यही डालने होते हैं।' },
+          ? `आपने अभी EwayEasy में GSTIN **${v.gstin}** का API login डाला, लेकिन E-Way Bill portal ने उसे accept नहीं किया। चिंता न करें: यह बहुत आम है और नीचे के steps से आसानी से ठीक हो जाता है।`
+          : 'आपने अभी EwayEasy में API login डाला, लेकिन E-Way Bill portal ने उसे accept नहीं किया। चिंता न करें: यह बहुत आम है और नीचे के steps से आसानी से ठीक हो जाता है।'),
+        { kind: 'warn', text: '**ध्यान दें:** API Username और Password आपके **normal portal login से अलग** होते हैं। इन्हें ewaybillgst.gov.in पर **Registration → For GSP** में एक बार अलग से बनाना होता है, और EwayEasy में सिर्फ यही डालने होते हैं।' },
         ...(issues.length
           ? [p('**आपके डाले login में हमें यह दिखा:**'), { kind: 'cross', items: issues.map((issue) => LOGIN_ISSUE_TEXT[issue].email) } as Block]
           : refusedOnly ? [p(LOGIN_ISSUE_TEXT.portal_refused.email)] : []),
@@ -236,8 +236,8 @@ const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
             'Left menu में **Registration → For GSP** खोलें और registered mobile पर आया **OTP** verify करें।',
             `**Add/New** दबाएं और GSP Name में **${GSP_NAME}** चुनें।`,
             'Username: portal का **grey हिस्सा** पहले से भरा होता है, उसके आगे **3 या ज़्यादा अक्षर** लिखें (जैसे ABC@2020_API_**XYZ**)।',
-            'Password: ज़्यादा से ज़्यादा **15 characters**। इसे लिख लें, क्योंकि E-Way Easy में **बिल्कुल वैसा ही** डालना होगा (capital और small letters का भी फ़र्क पड़ता है)। फिर **Add** दबाएं।',
-            'वही **पूरा** API Username (grey हिस्सा + आपके अक्षर) और Password **E-Way Easy में डालें**। App तुरंत portal से login check करेगा और **✓ Verified** दिखाएगा।',
+            'Password: ज़्यादा से ज़्यादा **15 characters**। इसे लिख लें, क्योंकि EwayEasy में **बिल्कुल वैसा ही** डालना होगा (capital और small letters का भी फ़र्क पड़ता है)। फिर **Add** दबाएं।',
+            'वही **पूरा** API Username (grey हिस्सा + आपके अक्षर) और Password **EwayEasy में डालें**। App तुरंत portal से login check करेगा और **✓ Verified** दिखाएगा।',
           ],
         },
         { kind: 'username', given: 'ABC@2020_API_', yours: 'XYZ', yoursNote: 'आपके चुने 3 या ज़्यादा अक्षर' },
@@ -247,7 +247,7 @@ const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
           items: [
             'Normal portal login, GSTIN या email को API Username की जगह डालना',
             'Username में सिर्फ अपने अक्षर लिखना: grey हिस्सा (जैसे ABC@2020_API_) भी साथ में लिखना होता है',
-            'Password बनाने के बाद E-Way Easy में उससे अलग लिखना (capital/small letter बदलना भी), या 15 से ज़्यादा characters रखना',
+            'Password बनाने के बाद EwayEasy में उससे अलग लिखना (capital/small letter बदलना भी), या 15 से ज़्यादा characters रखना',
             `GSP Name में **${GSP_NAME}** की जगह कोई और GSP चुनना`,
             'Username और Password बनाने के बाद portal पर **Add** न दबाना',
           ],
@@ -288,7 +288,7 @@ const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
     heading: withName(v, `आपका Invoice तैयार है, ${v.firstName}! 👏`, 'आपका Invoice तैयार है! 👏'),
     blocks: [
       p(hello(v)),
-      p('आपने E-Way Easy पर Sales Invoice बना लिया है। अब उसी से E-Way Bill बनाइए: **Invoice की details दोबारा भरने की जरूरत नहीं।** Details verify करें, required transport information भरें और E-Way Bill generate करें।'),
+      p('आपने EwayEasy पर Sales Invoice बना लिया है। अब उसी से E-Way Bill बनाइए: **Invoice की details दोबारा भरने की जरूरत नहीं।** Details verify करें, required transport information भरें और E-Way Bill generate करें।'),
       p('**कैसे करें:**'),
       {
         kind: 'steps',
@@ -313,7 +313,7 @@ const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
       heading: 'आपका Free Trial पूरा होने वाला है',
       blocks: [
         p(hello(v)),
-        p(`E-Way Easy का आपका Free Trial **${date(plan.endsAt)}** को पूरा हो रहा है। इसके बाद नए invoice और E-Way Bill बनाने के लिए एक plan चाहिए होगा।`),
+        p(`EwayEasy का आपका Free Trial **${date(plan.endsAt)}** को पूरा हो रहा है। इसके बाद नए invoice और E-Way Bill बनाने के लिए एक plan चाहिए होगा।`),
         { kind: 'plan' },
         p('**अपने काम के हिसाब से plan चुनें:**'),
         { kind: 'plans' },
@@ -332,7 +332,7 @@ const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
       heading: 'आपका Free Trial पूरा हो गया',
       blocks: [
         p(hello(v)),
-        p(`E-Way Easy का आपका Free Trial **${date(plan.endsAt)}** को पूरा हो गया है। नए invoice और E-Way Bill बनाने के लिए अपना plan चुनें।`),
+        p(`EwayEasy का आपका Free Trial **${date(plan.endsAt)}** को पूरा हो गया है। नए invoice और E-Way Bill बनाने के लिए अपना plan चुनें।`),
         p('**आपका सारा data safe है:** अपने invoices और E-Way Bills आप अब भी देख, print और share कर सकते हैं।'),
         { kind: 'plans' },
         { kind: 'tip', text: CHOOSE_TIP },
@@ -415,7 +415,7 @@ const DRAFTS: Record<NurtureCampaignId, (v: NurtureVars) => Draft> = {
           kind: 'steps',
           items: [
             '**Google Play Store** खोलें और ऊपर अपनी **profile photo** दबाएं।',
-            '**Payments & subscriptions → Subscriptions** में **E-Way Easy** चुनें।',
+            '**Payments & subscriptions → Subscriptions** में **EwayEasy** चुनें।',
             'Payment method check करें या बदलें। UPI है तो देखें कि **Autopay चालू** हो और account में balance हो।',
           ],
         },
@@ -448,7 +448,7 @@ const C = {
 
 const SIGNATURE = {
   name: 'Meet Akabari',
-  title: 'Founder & CEO, E-Way Easy',
+  title: 'Founder & CEO, EwayEasy',
   tagline: 'हमारी छोटी-सी कोशिश: आपका paperwork कम हो, समय बचे और business आसान चले।',
   whatsappDisplay: '+91 92655 07206',
 };
@@ -525,7 +525,7 @@ ${PLANS.map((plan) => `<tr><td style="${cell}font-weight:700;">${esc(plan.name)}
 <div style="font-family:${FONT};font-size:13px;line-height:1.4;color:${C.muted};font-weight:700;">API Username का format (example)</div>
 <div style="font-family:Consolas,Menlo,'Courier New',monospace;font-size:20px;line-height:1.5;font-weight:700;padding:4px 0 6px;word-break:break-all;"><span style="color:#8a948e;">${esc(b.given)}</span><span style="color:${C.green};">${esc(b.yours)}</span></div>
 <div style="font-family:${FONT};font-size:13px;line-height:1.6;color:${C.muted};"><span style="font-family:Consolas,Menlo,monospace;color:#8a948e;font-weight:700;">${esc(b.given)}</span> = portal अपने-आप भरता है (grey हिस्सा, इसमें <strong style="color:${C.ink}">_API_</strong> होता है)<br><span style="font-family:Consolas,Menlo,monospace;color:${C.green};font-weight:700;">${esc(b.yours)}</span> = ${esc(b.yoursNote ?? 'आपके चुने कोई भी 3 अक्षर या अंक')}</div>
-<div style="font-family:${FONT};font-size:13px;line-height:1.6;color:${C.muted};padding-top:6px;"><strong style="color:${C.ink}">Password:</strong> 15 characters तक; E-Way Easy में बिल्कुल वैसा ही डालें जैसा portal पर बनाया (capital/small letters भी)</div>
+<div style="font-family:${FONT};font-size:13px;line-height:1.6;color:${C.muted};padding-top:6px;"><strong style="color:${C.ink}">Password:</strong> 15 characters तक; EwayEasy में बिल्कुल वैसा ही डालें जैसा portal पर बनाया (capital/small letters भी)</div>
 </td></tr></table>`;
   }
 }
@@ -562,14 +562,14 @@ function blockText(b: Block, v: NurtureVars): string {
       return [
         `API Username का format (example): ${b.given}${b.yours}`,
         `${b.given} = portal अपने-आप भरता है (grey हिस्सा, इसमें _API_ होता है); ${b.yours} = ${b.yoursNote ?? 'आपके चुने कोई भी 3 अक्षर या अंक'}`,
-        'Password: 15 characters तक; E-Way Easy में बिल्कुल वैसा ही डालें जैसा portal पर बनाया (capital/small letters भी)',
+        'Password: 15 characters तक; EwayEasy में बिल्कुल वैसा ही डालें जैसा portal पर बनाया (capital/small letters भी)',
       ].join('\n');
   }
 }
 
 function signatureHtml(v: NurtureVars): string {
   return `<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-<td valign="top" style="width:56px;padding-right:14px;"><img src="${esc(v.logoSrc)}" width="56" height="56" alt="E-Way Easy" style="display:block;width:56px;height:56px;border:0;border-radius:14px;"></td>
+<td valign="top" style="width:56px;padding-right:14px;"><img src="${esc(v.logoSrc)}" width="56" height="56" alt="EwayEasy" style="display:block;width:56px;height:56px;border:0;border-radius:14px;"></td>
 <td valign="top" style="border-left:3px solid ${C.amber};padding-left:14px;">
 <div style="font-family:${FONT};font-size:17px;line-height:1.3;font-weight:700;color:${C.ink};">${esc(SIGNATURE.name)}</div>
 <div style="font-family:${FONT};font-size:13px;line-height:1.5;color:${C.muted};">${esc(SIGNATURE.title)}</div>
@@ -623,8 +623,8 @@ export function renderNurtureEmail(id: NurtureCampaignId, v: NurtureVars): Rende
 <table role="presentation" class="container" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background:#ffffff;border-radius:16px;overflow:hidden;">
 <tr><td class="px" bgcolor="${C.green}" style="background:${C.green};padding:14px 24px;">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
-    <td valign="middle" style="width:38px;"><img src="${esc(v.logoSrc)}" width="36" height="36" alt="E-Way Easy" style="display:block;width:36px;height:36px;border:0;border-radius:9px;"></td>
-    <td valign="middle" style="padding-left:10px;font-family:${FONT};font-size:17px;line-height:1.2;font-weight:700;color:#fffdf6;">E-Way Easy<div style="font-size:11px;line-height:1.5;font-weight:400;color:${C.onGreen};">GST Invoice &amp; E-Way Bill Made Simple</div></td>
+    <td valign="middle" style="width:38px;"><img src="${esc(v.logoSrc)}" width="36" height="36" alt="EwayEasy" style="display:block;width:36px;height:36px;border:0;border-radius:9px;"></td>
+    <td valign="middle" style="padding-left:10px;font-family:${FONT};font-size:17px;line-height:1.2;font-weight:700;color:#fffdf6;">EwayEasy<div style="font-size:11px;line-height:1.5;font-weight:400;color:${C.onGreen};">GST Invoice &amp; E-Way Bill Made Simple</div></td>
     <td valign="middle" align="right" style="font-family:${FONT};font-size:12px;line-height:1.2;"><a href="${esc(v.unsubscribeUrl)}" target="_blank" style="color:${C.onGreen};text-decoration:underline;">Unsubscribe</a></td>
   </tr></table>
 </td></tr>
@@ -653,10 +653,10 @@ export function renderNurtureEmail(id: NurtureCampaignId, v: NurtureVars): Rende
 
 <table role="presentation" class="container" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;">
 <tr><td class="px foot" align="center" style="padding:18px 24px 8px;font-family:${FONT};font-size:12px;line-height:1.7;color:${C.faint};">
-  आपको यह email इसलिए मिला क्योंकि आपने ${esc(v.email)} से E-Way Easy पर account बनाया है।<br>
+  आपको यह email इसलिए मिला क्योंकि आपने ${esc(v.email)} से EwayEasy पर account बनाया है।<br>
   <a href="${esc(v.unsubscribeUrl)}" target="_blank" style="color:${C.faint};text-decoration:underline;">Unsubscribe</a>
   &nbsp;&middot;&nbsp; <a href="${esc(v.whatsappUrl)}" target="_blank" style="color:${C.faint};text-decoration:underline;">Help &amp; Support</a><br>
-  <strong style="color:${C.muted};">E-Way Easy</strong> – GST Invoice &amp; E-Way Bill Made Simple &middot; Website: <a href="${esc(v.websiteUrl)}" target="_blank" style="color:${C.faint};text-decoration:underline;">ewayeasy.in</a>
+  <strong style="color:${C.muted};">EwayEasy</strong> – GST Invoice &amp; E-Way Bill Made Simple &middot; Website: <a href="${esc(v.websiteUrl)}" target="_blank" style="color:${C.faint};text-decoration:underline;">ewayeasy.in</a>
 </td></tr>
 </table>
 ${v.pixelUrl ? `<img src="${esc(v.pixelUrl)}" width="1" height="1" alt="" style="display:block;width:1px;height:1px;border:0;">` : ''}
@@ -680,9 +680,9 @@ ${v.pixelUrl ? `<img src="${esc(v.pixelUrl)}" width="1" height="1" alt="" style=
     `WhatsApp: ${SIGNATURE.whatsappDisplay} (${v.whatsappUrl})`,
     `Website: ${v.websiteUrl}`,
     '',
-    'E-Way Easy – GST Invoice & E-Way Bill Made Simple. Website: ewayeasy.in',
+    'EwayEasy – GST Invoice & E-Way Bill Made Simple. Website: ewayeasy.in',
     '',
-    `आपको यह email इसलिए मिला क्योंकि आपने ${v.email} से E-Way Easy पर account बनाया है।`,
+    `आपको यह email इसलिए मिला क्योंकि आपने ${v.email} से EwayEasy पर account बनाया है।`,
     `Unsubscribe: ${v.unsubscribeUrl}`,
   ].join('\n');
 

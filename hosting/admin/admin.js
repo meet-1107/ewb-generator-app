@@ -1,4 +1,4 @@
-/* E-Way Easy admin panel. Reads and changes go through /api/admin, which checks the admin role on every call. */
+/* EwayEasy admin panel. Reads and changes go through /api/admin, which checks the admin role on every call. */
 (() => {
   "use strict";
 
@@ -1338,7 +1338,7 @@
           [...data.bootstrap.map((email) => ({ email, role: "super", source: "SUPER_ADMIN_EMAILS" })), ...data.admins.map((admin) => ({ ...admin, source: "role" }))])),
         h("div", { class: "card section" }, h("h2", {}, "What each role can do"), table([{ label: "Role", key: "label" }, { label: "Permissions", wrap: true, render: (r) => r.permissions.join(", ") }], data.roles)));
       async function grant() {
-        const values = await formDialog({ title: "Add or change an admin", intro: "The person must already have a verified E-Way Easy account. They need to sign in again to use the panel.", submit: "Save role", fields: [{ name: "email", label: "Account email", type: "email" }, { name: "role", label: "Role", options: data.roles.map((role) => [role.role, role.label]) }] });
+        const values = await formDialog({ title: "Add or change an admin", intro: "The person must already have a verified EwayEasy account. They need to sign in again to use the panel.", submit: "Save role", fields: [{ name: "email", label: "Account email", type: "email" }, { name: "role", label: "Role", options: data.roles.map((role) => [role.role, role.label]) }] });
         if (!values) return;
         try { await api("/admins", { body: { email: values.email, role: values.role } }); toast("Role saved"); render(); } catch (error) { toast(error.message); }
       }
@@ -1647,7 +1647,7 @@
       : h("div", { class: "group" }, item.group)));
     const view = h("main", { class: "content", id: "main" });
     shell.append(
-      h("aside", { class: "sidebar" }, h("div", { class: "brand" }, h("div", { class: "brand-mark" }, "EW"), "E-Way Easy Admin"), nav),
+      h("aside", { class: "sidebar" }, h("div", { class: "brand" }, h("div", { class: "brand-mark" }, "EW"), "EwayEasy Admin"), nav),
       h("div", { class: "main" },
         h("header", { class: "topbar" }, h("button", { class: "btn menu-btn", "aria-label": "Open menu", onclick: () => shell.classList.toggle("nav-open") }, "☰"),
           h("strong", {}, current?.label || ""),
@@ -1669,7 +1669,7 @@
     const error = h("div", { class: "notice bad", hidden: !message }, message || "");
     const fail = (e) => { error.hidden = false; error.textContent = /popup|cancel/i.test(e.code || "") ? "Sign-in was cancelled." : e.message || "Sign-in failed."; };
     put(app, h("div", { class: "center-screen" }, h("div", { class: "card login" },
-      h("div", { class: "brand" }, h("div", { class: "brand-mark" }, "EW"), "E-Way Easy Admin"),
+      h("div", { class: "brand" }, h("div", { class: "brand-mark" }, "EW"), "EwayEasy Admin"),
       h("p", { style: "margin:0;color:var(--text-2)" }, "Sign in with an admin account. Access is checked by the server."), error,
       h("button", { class: "btn primary", style: "width:100%;justify-content:center;margin-top:12px", onclick: () => auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(fail) }, "Continue with Google"),
       h("div", { class: "divider" }, "or"),

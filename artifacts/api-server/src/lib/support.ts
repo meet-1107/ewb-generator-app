@@ -50,12 +50,12 @@ const RULES: { topic: SupportTopic; words: RegExp; reply: string }[] = [
   {
     topic: "payment",
     words: /(payment|paid|pay |razorpay|upi|money|deduct|debited|refund|transaction|amount|bank|failed payment)/i,
-    reply: "Payment\n• Money debited but your plan is not on? Open Subscription plan in the app and pull down to refresh.\n• On the website, open Wallet and refresh: the payment is checked again.\n• An unfinished payment is not charged. Your bank returns any held amount in 5–7 working days.",
+    reply: "Payment\n• Money debited but your plan is not on? Open Subscription plan in the app and pull down to refresh.\n• Sign in with the same EwayEasy account you bought the plan from. The plan works in the app and at ewayeasy.in.\n• An unfinished payment is not charged. Your bank returns any held amount in 5–7 working days.",
   },
   {
     topic: "credits",
     words: /(credit|balance|wallet|top ?up|recharge|welcome|free|plan|subscri|trial|renew)/i,
-    reply: "Plan and credits\n• In the app, e-way bills and e-invoices are part of your plan. See what is used in Menu → Subscription plan.\n• Only a new e-way bill or e-invoice counts. Part-B, extend and cancel do not.\n• If a request fails, it is not counted.\n• To change or cancel a plan, open Subscription plan. Google Play takes the payment.\n• On the website, e-way bills use the credits in Wallet.",
+    reply: "Plan and credits\n• E-way bills and e-invoices are part of your plan, in the app and at ewayeasy.in. See what is used in Menu → Subscription plan.\n• Only a new e-way bill or e-invoice counts. Part-B, extend and cancel do not.\n• If a request fails, it is not counted.\n• To buy, change or cancel a plan, open Subscription plan in the Android app. Google Play takes the payment.\n• Credits you bought earlier still work until they are used up.",
   },
   {
     topic: "ewb_generate",

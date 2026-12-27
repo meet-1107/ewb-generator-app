@@ -1,7 +1,7 @@
 /**
  * Transactional email through Resend (https://resend.com): RESEND_API_KEY and
  * EMAIL_FROM, a sender on a domain verified in Resend. For a first test,
- * EMAIL_FROM="E-Way Easy <onboarding@resend.dev>" delivers to your own Resend
+ * EMAIL_FROM="EwayEasy <onboarding@resend.dev>" delivers to your own Resend
  * account email only. Codes are never written to logs.
  */
 

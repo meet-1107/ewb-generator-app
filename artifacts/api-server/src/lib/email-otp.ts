@@ -48,9 +48,9 @@ export function normalizeEmail(raw: unknown) {
 function codeEmail(code: string): Email {
   return {
     to: "",
-    subject: `${code} is your E-Way Easy verification code`,
-    text: `Your E-Way Easy verification code is ${code}.\n\nIt expires in 5 minutes. If you did not try to create an account, ignore this email.`,
-    html: `<p>Your E-Way Easy verification code is</p><p style="font-size:28px;font-weight:700;letter-spacing:6px">${code}</p><p>It expires in 5 minutes. If you did not try to create an account, ignore this email.</p>`,
+    subject: `${code} is your EwayEasy verification code`,
+    text: `Your EwayEasy verification code is ${code}.\n\nIt expires in 5 minutes. If you did not try to create an account, ignore this email.`,
+    html: `<p>Your EwayEasy verification code is</p><p style="font-size:28px;font-weight:700;letter-spacing:6px">${code}</p><p>It expires in 5 minutes. If you did not try to create an account, ignore this email.</p>`,
   };
 }
 
@@ -58,9 +58,9 @@ function existingAccountEmail(google: boolean): Email {
   const how = google ? "Sign in with “Continue with Google”." : "Sign in with your password, or use “Forgot password?” to reset it.";
   return {
     to: "",
-    subject: "You already have an E-Way Easy account",
-    text: `Someone (probably you) tried to create an E-Way Easy account with this email, but an account already exists.\n\n${how}\n\nIf this was not you, you can ignore this email.`,
-    html: `<p>Someone (probably you) tried to create an E-Way Easy account with this email, but an account already exists.</p><p>${how}</p><p>If this was not you, you can ignore this email.</p>`,
+    subject: "You already have an EwayEasy account",
+    text: `Someone (probably you) tried to create an EwayEasy account with this email, but an account already exists.\n\n${how}\n\nIf this was not you, you can ignore this email.`,
+    html: `<p>Someone (probably you) tried to create an EwayEasy account with this email, but an account already exists.</p><p>${how}</p><p>If this was not you, you can ignore this email.</p>`,
   };
 }
 

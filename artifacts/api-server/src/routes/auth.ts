@@ -54,7 +54,7 @@ function resetEmail(link: string) {
 <tr><td style="height:4px;background:${gold};font-size:0;line-height:0;">&nbsp;</td></tr>
 <tr><td style="padding:24px;">
 <div style="font-size:20px;font-weight:800;margin-bottom:8px;">Reset your password</div>
-<div style="font-size:15px;line-height:1.55;color:#3c4a43;">We got a request to reset the password for your E-Way Easy account. Tap the button and choose a new password. The link works once and expires in 1 hour.</div>
+<div style="font-size:15px;line-height:1.55;color:#3c4a43;">We got a request to reset the password for your EwayEasy account. Tap the button and choose a new password. The link works once and expires in 1 hour.</div>
 <div style="margin:22px 0;"><a href="${link}" style="display:inline-block;background:${green};color:#fff;text-decoration:none;font-weight:700;font-size:16px;padding:13px 22px;border-radius:12px;">Set a new password</a></div>
 <div style="font-size:13px;color:#5d6a63;line-height:1.5;">If you did not ask for this, ignore this email. Your password stays the same.</div>
 </td></tr></table></body></html>`;
@@ -79,11 +79,11 @@ router.post("/auth/password-reset", resetLimit, async (req, res) => {
     const user = await firebaseIdentity.getUserByEmail(email);
     if (!user || user.disabled) return done();
     if (!user.providers.includes("password")) {
-      await mailer.send({ to: email, subject: "Your E-Way Easy sign-in", text: "Your E-Way Easy account signs in with Google, so it has no password to reset. Open the app and tap Continue with Google.", html: "<p>Your E-Way Easy account signs in with <b>Google</b>, so it has no password to reset.</p><p>Open the app and tap <b>Continue with Google</b>.</p>" });
+      await mailer.send({ to: email, subject: "Your EwayEasy sign-in", text: "Your EwayEasy account signs in with Google, so it has no password to reset. Open the app and tap Continue with Google.", html: "<p>Your EwayEasy account signs in with <b>Google</b>, so it has no password to reset.</p><p>Open the app and tap <b>Continue with Google</b>.</p>" });
       return done();
     }
     const link = `${SITE}/auth/action?mode=resetPassword&oobCode=${encodeURIComponent(await firebaseIdentity.passwordResetCode(email))}`;
-    await mailer.send({ to: email, subject: "Reset your E-Way Easy password", text: `Reset your E-Way Easy password: ${link}
+    await mailer.send({ to: email, subject: "Reset your EwayEasy password", text: `Reset your EwayEasy password: ${link}
 
 If you did not ask for this, ignore this email.`, html: resetEmail(link) });
     return done();

@@ -8,7 +8,7 @@ import { withDoc, listDocs } from "./store";
  */
 export function upiPayee(): { id: string; name: string } | null {
   const id = process.env["UPI_ID"]?.trim();
-  return id ? { id, name: process.env["UPI_NAME"]?.trim() || "E-Way Easy" } : null;
+  return id ? { id, name: process.env["UPI_NAME"]?.trim() || "EwayEasy" } : null;
 }
 
 /** One claimed UPI payment, kept by its UTR so a UTR can be used only once. */

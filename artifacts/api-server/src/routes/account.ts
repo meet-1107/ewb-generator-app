@@ -227,7 +227,7 @@ router.post("/account/delete-request", rateLimit({ windowMs: 60 * 60_000, max: 5
       logger.warn({ workspaceId: req.workspaceId }, "Account deletion requested but no SUPPORT_EMAIL or SUPER_ADMIN_EMAILS is set");
     }
     if (email) {
-      const text = "We received your request to delete your E-Way Easy account. Your account and data will be deleted within 7 days.\n\nE-way bills you already filed stay on the government e-way bill portal; we cannot delete them there.\n\nIf you did not ask for this, reply to this e-mail or contact support right away.";
+      const text = "We received your request to delete your EwayEasy account. Your account and data will be deleted within 7 days.\n\nE-way bills you already filed stay on the government e-way bill portal; we cannot delete them there.\n\nIf you did not ask for this, reply to this e-mail or contact support right away.";
       jobs.push(mailer.send({ to: email, subject: "We received your account deletion request", text, html: text.split("\n\n").map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join("") }));
     }
     for (const result of await Promise.allSettled(jobs)) {

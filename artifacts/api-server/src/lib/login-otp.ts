@@ -24,9 +24,9 @@ export const LOGIN_OTP_COLLECTION = "login_otps";
 export function loginCodeEmail(code: string): Omit<Email, "to"> {
   // No code in the subject: notification previews and inbox lists would show it.
   return {
-    subject: "Your E-Way Easy sign-in code",
-    text: `Your E-Way Easy sign-in code is ${code}.\n\nIt is valid for 5 minutes. If you didn't ask for this, ignore this e-mail.`,
-    html: `<p>Your E-Way Easy sign-in code is</p><p style="font-size:28px;font-weight:700;letter-spacing:6px">${code}</p><p>It is valid for 5 minutes. If you didn't ask for this, ignore this e-mail.</p>`,
+    subject: "Your EwayEasy sign-in code",
+    text: `Your EwayEasy sign-in code is ${code}.\n\nIt is valid for 5 minutes. If you didn't ask for this, ignore this e-mail.`,
+    html: `<p>Your EwayEasy sign-in code is</p><p style="font-size:28px;font-weight:700;letter-spacing:6px">${code}</p><p>It is valid for 5 minutes. If you didn't ask for this, ignore this e-mail.</p>`,
   };
 }
 

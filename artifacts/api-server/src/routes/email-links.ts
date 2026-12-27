@@ -51,7 +51,7 @@ function page(res: Response, status: number, title: string, body: string) {
   a { color:#175b42; }
 </style></head>
 <body><main><div class="card">
-<div class="brand"><img src="https://ewayeasy.in/icon-192.png" alt="">E-Way Easy</div>
+<div class="brand"><img src="https://ewayeasy.in/icon-192.png" alt="">EwayEasy</div>
 ${body}
 </div></main></body></html>`);
 }
@@ -64,7 +64,7 @@ router.get("/email/u/:token", (req, res) => {
     return page(res, 404, "Link expired", `<h1>यह link अब काम नहीं करता</h1><p>Emails बंद करवाने के लिए इसी email का reply करें और "unsubscribe" लिखें, हम तुरंत बंद कर देंगे।</p><p>This link is no longer valid. Reply to the email with "unsubscribe" and we will stop them.</p>`);
   }
   // One dialog, one button: a single tap unsubscribes. (Mail apps' own unsubscribe button posts directly.)
-  return page(res, 200, "Unsubscribe", `<h1>E-Way Easy के emails बंद करें?</h1><p>एक tap में आपको setup, invoice और wallet वाले emails आने बंद हो जाएंगे। Login codes और payment receipts आते रहेंगे।</p><p style="font-size:14px">One tap stops E-Way Easy tips and reminders. Login codes and receipts still arrive.</p>${action(`/api/email/u/${encodeURIComponent(token)}`, "हाँ, emails बंद करें (Unsubscribe)", "primary")}`);
+  return page(res, 200, "Unsubscribe", `<h1>EwayEasy के emails बंद करें?</h1><p>एक tap में आपको setup, invoice और plan वाले emails आने बंद हो जाएंगे। Login codes और payment receipts आते रहेंगे।</p><p style="font-size:14px">One tap stops EwayEasy tips and reminders. Login codes and receipts still arrive.</p>${action(`/api/email/u/${encodeURIComponent(token)}`, "हाँ, emails बंद करें (Unsubscribe)", "primary")}`);
 });
 
 router.post("/email/u/:token", async (req, res) => {
@@ -75,14 +75,14 @@ router.post("/email/u/:token", async (req, res) => {
   const oneClick = (req.body as Record<string, unknown> | undefined)?.["List-Unsubscribe"] === "One-Click";
   await setSubscribed(data, false, oneClick ? "header" : data.c);
   if (oneClick) return res.status(200).json({ ok: true });
-  return page(res, 200, "Unsubscribed", `<h1>Emails बंद कर दिए गए ✓</h1><p>अब आपको E-Way Easy के tips और reminders वाले emails नहीं आएंगे।</p><p style="font-size:14px">You're unsubscribed. Changed your mind?</p>${action(`/api/email/r/${encodeURIComponent(token)}`, "फिर से emails पाएं (Subscribe again)", "quiet")}`);
+  return page(res, 200, "Unsubscribed", `<h1>Emails बंद कर दिए गए ✓</h1><p>अब आपको EwayEasy के tips और reminders वाले emails नहीं आएंगे।</p><p style="font-size:14px">You're unsubscribed. Changed your mind?</p>${action(`/api/email/r/${encodeURIComponent(token)}`, "फिर से emails पाएं (Subscribe again)", "quiet")}`);
 });
 
 router.post("/email/r/:token", async (req, res) => {
   const data = readLink(String(req.params["token"] ?? ""));
   if (!data) return page(res, 404, "Link expired", `<h1>यह link अब काम नहीं करता</h1>`);
   await setSubscribed(data, true, data.c);
-  return page(res, 200, "Subscribed", `<h1>धन्यवाद! 🙏</h1><p>आपको फिर से E-Way Easy के helpful tips मिलेंगे।</p><p><a href="https://ewayeasy.in/">ewayeasy.in पर जाएं</a></p>`);
+  return page(res, 200, "Subscribed", `<h1>धन्यवाद! 🙏</h1><p>आपको फिर से EwayEasy के helpful tips मिलेंगे।</p><p><a href="https://ewayeasy.in/">ewayeasy.in पर जाएं</a></p>`);
 });
 
 export default router;

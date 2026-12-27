@@ -5,7 +5,7 @@
  * SMTP_PASSWORD comes from Secret Manager (`firebase functions:secrets:set SMTP_PASSWORD`;
  * functions.ts declares it on the functions that send). Everything else has a default:
  * SMTP_HOST (smtp.hostinger.com), SMTP_PORT (465, SSL), SMTP_USER (meet.akabari@ewayeasy.in),
- * NURTURE_FROM_NAME (Meet from E-Way Easy). Read per send, so tests and redeploys pick up changes.
+ * NURTURE_FROM_NAME (Meet from EwayEasy). Read per send, so tests and redeploys pick up changes.
  *
  * Hostinger limits connections and logins per mailbox and drops some when every email opens its own
  * TLS connection. So: one pooled connection reused for the emails of a run (closed at the end of the
@@ -44,8 +44,8 @@ const port = () => Number(process.env["SMTP_PORT"] || 465);
 const user = () => process.env["SMTP_USER"]?.trim() || "meet.akabari@ewayeasy.in";
 // Trimmed: a password saved from a file (--data-file) or pasted into the prompt can carry a newline or space.
 const password = () => (process.env["SMTP_PASSWORD"] ?? "").trim();
-// "Meet from E-Way Easy": the founder's name and the brand, both in the inbox list. Replies go to the same mailbox.
-const fromName = () => process.env["NURTURE_FROM_NAME"]?.trim() || "Meet from E-Way Easy";
+// "Meet from EwayEasy": the founder's name and the brand, both in the inbox list. Replies go to the same mailbox.
+const fromName = () => process.env["NURTURE_FROM_NAME"]?.trim() || "Meet from EwayEasy";
 
 let transport: { key: string; smtp: Transporter } | null = null;
 

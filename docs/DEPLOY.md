@@ -14,7 +14,7 @@ This project's values (from `google-services.json`):
 
 - Firebase project ID: `ewb---generator` (already selected in `.firebaserc`)
 - Project number: `396238368123`
-- Android package: `com.ewayeasy.app`, app name **E-Way Easy**
+- Android package: `com.ewayeasy.app`, app name **EwayEasy**
 - Region: `asia-south1` (Mumbai). To change it, edit `artifacts/api-server/src/functions.ts` and `firebase.json`.
 - Server address used by the app: `https://ewb---generator.web.app` (already in `eas.json`)
 
@@ -63,11 +63,11 @@ The rules:
 3. Go to **API keys → Create** (permission "Sending access").
 4. Put these in `functions/.env` (Part 2):
    - `RESEND_API_KEY=re_…`
-   - `EMAIL_FROM=E-Way Easy <verify@yourdomain.com>`
+   - `EMAIL_FROM=EwayEasy <verify@yourdomain.com>`
 
    `OTP_PEPPER` is generated for you on the first deploy, and the project ID is set by Firebase.
 
-To test before verifying a domain, use `EMAIL_FROM=E-Way Easy <onboarding@resend.dev>`. It only delivers to the email you signed up to Resend with.
+To test before verifying a domain, use `EMAIL_FROM=EwayEasy <onboarding@resend.dev>`. It only delivers to the email you signed up to Resend with.
 
 ### Firebase Admin permission (server)
 
@@ -270,7 +270,7 @@ eas build --platform android --profile preview
 2. Open the downloaded `.apk` from the notification or the **Files → Downloads** folder.
 3. If Android says the source isn't allowed, tap **Settings**, turn on **Allow from this source** for Chrome (or Files), then press back.
 4. Tap **Install**. If **Play Protect** warns that the app is unknown, tap **More details → Install anyway**. The warning appears because the app isn't from the Play Store.
-5. Open **E-Way Easy**, tap **Continue with Google**, and pick your account. The user then appears in Firebase console → Authentication → Users with provider Google.
+5. Open **EwayEasy**, tap **Continue with Google**, and pick your account. The user then appears in Firebase console → Authentication → Users with provider Google.
 6. Check it works: create a business, save an invoice, pull to refresh. Then confirm a document appears in Firebase console → Firestore Database → `workspaces`.
 
 Alternative (USB): download the `.apk` to your PC, enable **Developer options → USB debugging** on the phone, then run `adb install path/to/app.apk`.

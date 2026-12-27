@@ -1,7 +1,7 @@
 {
   "name": "ewb-functions",
   "private": true,
-  "description": "E-Way Easy API on Cloud Functions. dist/ is built from artifacts/api-server by firebase deploy.",
+  "description": "EwayEasy API on Cloud Functions. dist/ is built from artifacts/api-server by firebase deploy.",
   "type": "module",
   "main": "dist/index.mjs",
   "engines": {

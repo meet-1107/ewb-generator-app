@@ -4,7 +4,7 @@ The admin panel is a web page on Firebase Hosting at `https://<project>.web.app/
 
 ## First-time setup
 
-1. In `functions/.env`, set your own email (an E-Way Easy account with a verified email, e.g. the Google account you sign in with):
+1. In `functions/.env`, set your own email (an EwayEasy account with a verified email, e.g. the Google account you sign in with):
    ```
    SUPER_ADMIN_EMAILS=you@example.com
    ```

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Reset password · E-Way Easy</title>
+<title>Reset password · EwayEasy</title>
 <link rel="icon" type="image/png" href="/favicon.png">
 <link rel="stylesheet" href="/legal.css">
 <style>
@@ -22,7 +22,7 @@
 </head>
 <body>
 <header><div class="wrap">
-  <a href="/"><img src="/favicon.png" alt="">E-Way Easy</a>
+  <a href="/"><img src="/favicon.png" alt="">EwayEasy</a>
   <h1 id="title">Reset password</h1>
   <p id="subtitle">Choose a new password for your account</p>
 </div></header>
@@ -44,15 +44,15 @@
   <section id="done" hidden>
     <div class="ok">✓</div>
     <h2 id="doneTitle">Password changed</h2>
-    <p id="doneBody">Sign in to E-Way Easy with your new password. Opening the app…</p>
-    <a id="openApp" class="btn" href="#">Open E-Way Easy</a>
-    <p class="msg note" id="desktopNote" hidden>On a computer? Open the E-Way Easy app on your phone and sign in.</p>
+    <p id="doneBody">Sign in to EwayEasy with your new password. Opening the app…</p>
+    <a id="openApp" class="btn" href="#">Open EwayEasy</a>
+    <p class="msg note" id="desktopNote" hidden>On a computer? Open the EwayEasy app on your phone and sign in.</p>
   </section>
 
   <section id="failed" hidden>
     <h2>This link can't be used</h2>
     <p id="failedBody">It has expired or was already used. Open the app, tap <strong>Forgot password?</strong> and request a new link.</p>
-    <a class="btn appLink" href="#">Open E-Way Easy</a>
+    <a class="btn appLink" href="#">Open EwayEasy</a>
   </section>
 </main>
 <script>
@@ -78,7 +78,7 @@
   }
   function fail(text) { if (text) $('failedBody').textContent = text; show('failed'); }
   function finished(title, body) {
-    $('title').textContent = title; $('subtitle').textContent = 'E-Way Easy account';
+    $('title').textContent = title; $('subtitle').textContent = 'EwayEasy account';
     $('doneTitle').textContent = title; $('doneBody').textContent = body;
     show('done');
     // Back to the app's sign-in screen (the button stays in case the browser blocks it).
@@ -100,7 +100,7 @@
       if (problem) return;
       $('save').disabled = true; $('save').textContent = 'Saving…';
       call('resetPassword', { oobCode: code, newPassword: pw })
-        .then(function () { finished('Password changed', 'Sign in to E-Way Easy with your new password. Opening the app…'); })
+        .then(function () { finished('Password changed', 'Sign in to EwayEasy with your new password. Opening the app…'); })
         .catch(function (error) {
           $('save').disabled = false; $('save').textContent = 'Save password';
           if (/WEAK_PASSWORD/.test(error.message)) { err.textContent = 'Choose a stronger password.'; err.hidden = false; }
@@ -110,7 +110,7 @@
   } else if (mode === 'verifyEmail' || mode === 'recoverEmail') {
     $('title').textContent = mode === 'verifyEmail' ? 'Verify email' : 'Restore email';
     call('update', { oobCode: code })
-      .then(function () { finished(mode === 'verifyEmail' ? 'Email verified' : 'Email restored', 'You can now sign in to E-Way Easy. Opening the app…'); })
+      .then(function () { finished(mode === 'verifyEmail' ? 'Email verified' : 'Email restored', 'You can now sign in to EwayEasy. Opening the app…'); })
       .catch(function () { fail(); });
   } else {
     fail('This link is not supported. Open the app and try again.');
