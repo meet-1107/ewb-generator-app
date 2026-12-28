@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -247,7 +247,7 @@ export default function ImportProductsScreen() {
         {step === 'done' && result ? (
           <>
             <ImportFlow stage={result.synced ? 'done' : 'waiting'} title={doneLabel(result.added, result.updated)} done={result.synced ? total : 0} total={total} names={[]}
-              detail={result.synced ? 'They are in your account now: you see the same products in the app and on the web.' : 'They are saved on this phone. They go to your account by themselves when you have internet.'} />
+              detail={result.synced ? 'They are in your account now: you see the same products in the app and on the web.' : Platform.OS === 'web' ? 'They are saved in this browser. They go to your account by themselves when you have internet.' : 'They are saved on this phone. They go to your account by themselves when you have internet.'} />
             <View style={{ gap: 4 }}>
               <TextBlock size={18} weight="bold">Now only the photos</TextBlock>
               <TextBlock size={13} color={colors.mutedForeground} style={{ lineHeight: 19 }}>Take or choose one for each product. You can also do it later from here.</TextBlock>

@@ -26,6 +26,8 @@ import UpdateGate from '@/components/UpdateGate';
 import PushManager from '@/components/PushManager';
 import PlanManager from '@/components/PlanManager';
 import RatePrompt from '@/components/RatePrompt';
+import WebsiteBridge from '@/components/WebsiteBridge';
+import { EMBEDDED } from '@/lib/embed';
 import { loadThemePreference } from '@/state/theme';
 import { loadLanguage } from '@/lib/i18n';
 import { useColors } from '@/hooks/useColors';
@@ -68,6 +70,7 @@ function RootLayoutNav() {
       <ClarityTracker />
       <AnalyticsTracker />
       <RatePrompt />
+      <WebsiteBridge />
       <UpdateGate>
       <ConsentGate>
       <MobileGate>
@@ -101,6 +104,7 @@ function RootLayoutNav() {
         <Stack.Screen name="product" />
         <Stack.Screen name="import-products" />
         <Stack.Screen name="catalogue" />
+        <Stack.Screen name="stock" />
         <Stack.Screen name="my-orders" />
         <Stack.Screen name="order/[id]" />
         <Stack.Screen name="reports" />
@@ -115,7 +119,8 @@ function RootLayoutNav() {
         <Stack.Screen name="notifications" />
         <Stack.Screen name="support" />
       </Stack>
-      <SupportBubble />
+      {/* The website has its own support chat. */}
+      {EMBEDDED ? null : <SupportBubble />}
       </MobileGate>
       </ConsentGate>
       </UpdateGate>

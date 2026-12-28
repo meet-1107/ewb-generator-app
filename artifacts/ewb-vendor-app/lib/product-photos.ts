@@ -89,6 +89,24 @@ export async function receivePhotos(scope: string, incoming: { id: string; updat
   }
 }
 
+/** Goes up when photos were saved, removed or received while shown (once for many that come together), to read them again. */
+export function usePhotosVersion() {
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const listener = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => setVersion((value) => value + 1), 300);
+    };
+    listeners.add(listener);
+    return () => {
+      clearTimeout(timer);
+      listeners.delete(listener);
+    };
+  }, []);
+  return version;
+}
+
 /** The product's photo (a data URI), or null; follows photos saved or received while shown. */
 export function usePhoto(scope: string | null, id: string | undefined, at: string | undefined) {
   const [uri, setUri] = useState<string | null>(null);

@@ -4,9 +4,10 @@ import { router, useLocalSearchParams, useNavigation } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
-import { Button, Card, Chip, EmptyState, Field, IconButton, MoneyField, Notice, ScreenHeader, Segmented, SelectField, Sheet, StatusPill, TextBlock } from '@/components/AppUI';
+import { Button, Card, Chip, Columns, EmptyState, Field, IconButton, MoneyField, Notice, ScreenHeader, Segmented, SelectField, Sheet, StatusPill, TextBlock, WIDE_BODY } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { useColors } from '@/hooks/useColors';
+import { useWide } from '@/hooks/useWide';
 import { baseStock, liveStock, stockKey, firmFor, firmOrMain, formatInr, formatQuantity, GST_RATES, productFirms, withoutFirm, packQuantity, rateWithoutTax, rateWithTax, stockLevel, stockOf, toUqc, uid, UNIT_OPTIONS, type Product, type ProductFormPart, type ProductPack, type VariantOption } from '@/lib/domain';
 import { tr, useLanguage } from '@/lib/i18n';
 import { pickProductPhoto } from '@/lib/pick-photo';
@@ -144,6 +145,7 @@ export default function ProductScreen() {
   const { id, kind } = useLocalSearchParams<{ id?: string; kind?: string }>();
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const wide = useWide();
   const store = useAppStore();
   const dialog = useDialog();
   const language = useLanguage();
@@ -457,8 +459,9 @@ export default function ProductScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <ScreenHeader title={existing ? `Edit ${Word.toLowerCase()}` : `New ${Word.toLowerCase()}`} subtitle="Synced to your account" onBack={() => void leave()} right={store.business ? <IconButton icon="settings" accessibilityLabel="Form settings" onPress={() => setFormSettings(true)} /> : undefined} />
-      <KeyboardAwareScrollViewCompat contentContainerStyle={[styles.body, { paddingBottom: 24 }]} keyboardShouldPersistTaps="handled">
+      <KeyboardAwareScrollViewCompat contentContainerStyle={[styles.body, wide && WIDE_BODY, { paddingBottom: 24 }]} keyboardShouldPersistTaps="handled">
         {sharedFirms.length > 1 ? <Notice title={`In ${sharedFirms.length} firms`} body={`${sharedFirms.map(firmName).join(', ')}. It is saved once, so a change here shows in all of them.`} /> : null}
+        <Columns left={<>
         <Card>
           <Segmented options={[{ value: 'goods', label: 'Product' }, { value: 'service', label: 'Service' }]} value={draft.kind} onChange={(value) => setDraft((current) => ({ ...current, kind: value, ...(value === 'service' && current.unit === 'NOS' ? { unit: 'OTH' } : value === 'goods' && current.unit === 'OTH' ? { unit: 'NOS' } : {}) }))} />
           <View style={styles.photoRow}>
@@ -535,6 +538,7 @@ export default function ProductScreen() {
           </View>
         </Card>
 
+        </>} right={<>
         {service || !shows('stock') ? null : (
           <Card>
             <TextBlock size={15} weight="bold">Stock</TextBlock>
@@ -621,6 +625,7 @@ export default function ProductScreen() {
           ))}
           {draft.attributes.length < MAX_ATTRIBUTES ? <Button title="Add a detail (brand, size, material…)" icon="plus" variant="outline" size="sm" onPress={addDetail} testID="product-add-detail" /> : null}
         </Card> : null}
+        </>} />
 
         <TextBlock size={11} color={colors.mutedForeground}>Editing saved details never changes invoices or bills you already created.</TextBlock>
       </KeyboardAwareScrollViewCompat>
@@ -635,9 +640,9 @@ export default function ProductScreen() {
         room={MAX_VARIANTS - filledVariants.length}
         onMake={makeVariants}
       />
-      <View style={[styles.footer, { paddingBottom: insets.bottom + 12, borderColor: colors.border, backgroundColor: colors.elevated }]}>
-        {existing ? <Button title="Delete" variant="danger" onPress={() => void remove()} style={{ flex: 1 }} disabled={busy} /> : null}
-        <Button title="Save" icon="check" onPress={() => void save()} style={{ flex: 2 }} loading={busy} disabled={busy} testID="product-save" />
+      <View style={[styles.footer, wide && { justifyContent: 'flex-end' }, { paddingBottom: insets.bottom + 12, borderColor: colors.border, backgroundColor: colors.elevated }]}>
+        {existing ? <Button title="Delete" variant="danger" onPress={() => void remove()} style={wide ? styles.footerButton : { flex: 1 }} disabled={busy} /> : null}
+        <Button title="Save" icon="check" onPress={() => void save()} style={wide ? styles.footerButton : { flex: 2 }} loading={busy} disabled={busy} testID="product-save" />
       </View>
     </View>
   );
@@ -865,6 +870,7 @@ function Suggestions({ options, value, onPick }: { options: string[]; value: str
 
 const styles = StyleSheet.create({
   body: { padding: 16, gap: 14, maxWidth: 720, width: '100%', alignSelf: 'center' },
+  footerButton: { width: 220 },
   row: { flexDirection: 'row', gap: 10 },
   rowAction: { justifyContent: 'flex-end', paddingBottom: 6 },
   photoRow: { flexDirection: 'row', gap: 14, alignItems: 'center' },

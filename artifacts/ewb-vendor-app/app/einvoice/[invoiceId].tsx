@@ -22,7 +22,7 @@ import {
   formatAckDate,
   toEinvoiceInput,
 } from '@/lib/einvoice';
-import { invoiceBrand, invoiceHtml, invoicePdfLabel, shareHtmlAsPdf } from '@/lib/documents';
+import { invoiceBrand, invoiceHtml, invoicePdfLabel, PDF_BUTTON, shareHtmlAsPdf } from '@/lib/documents';
 import { useAppStore } from '@/state/app-store';
 
 /** An ISO time as IST, e.g. "18 Dec 2026, 10:30 am". */
@@ -331,7 +331,7 @@ export default function EinvoiceGenerateScreen() {
       <View style={[styles.sticky, { backgroundColor: colors.card, borderColor: colors.border, paddingBottom: (Platform.OS === 'web' ? 12 : insets.bottom) + 10 }]}>
         {done ? (
           <>
-            <Button title="Share PDF" icon="share" variant="outline" onPress={() => void share()} style={{ flex: 1 }} />
+            <Button {...PDF_BUTTON} variant="outline" onPress={() => void share()} style={{ flex: 1 }} />
             <Button title="Open invoice" icon="file-text" onPress={() => router.replace({ pathname: '/invoice/[id]', params: { id: invoice.id, view: '1' } })} style={{ flex: 1 }} testID="einvoice-open-invoice" />
           </>
         ) : (

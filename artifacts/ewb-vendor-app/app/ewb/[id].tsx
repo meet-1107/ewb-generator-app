@@ -9,7 +9,9 @@ import { ActionCard, ActionGrid } from '@/components/ActionCard';
 import { EwbPreview } from '@/components/EwbPreview';
 import { useColors } from '@/hooks/useColors';
 import { usePlan } from '@/hooks/usePlan';
+import { OpensOnWebsite } from '@/components/WebsiteBridge';
 import { api, ApiError } from '@/lib/api';
+import { EMBEDDED } from '@/lib/embed';
 import {
   CANCEL_REASONS,
   ewbStatusMeta,
@@ -29,7 +31,11 @@ import { useAppStore } from '@/state/app-store';
 
 const HOUR = 3_600_000;
 
-export default function EwbDetailScreen() {
+export default function EwbScreen() {
+  return EMBEDDED ? <OpensOnWebsite /> : <EwbDetail />;
+}
+
+function EwbDetail() {
   const { id, action } = useLocalSearchParams<{ id: string; action?: string }>();
   const colors = useColors();
   const insets = useSafeAreaInsets();

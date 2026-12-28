@@ -4,13 +4,16 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useLoadMore } from '@/hooks/useLoadMore';
+import { useWide } from '@/hooks/useWide';
+import { EMBEDDED } from '@/lib/embed';
 import { useDeleteInvoice } from '@/hooks/useDeleteInvoice';
 import { DEFAULT_LAYOUT, ewbNotNeeded, formatRupees, invoiceTotals, isProforma, withInvoiceStyle, type Invoice } from '@/lib/domain';
 import { ledgerSign } from '@/lib/ledger';
 import { invoiceBrand, invoiceHtml, invoicePdfLabel, printHtml, shareHtmlAsPdf } from '@/lib/documents';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
 import { useFinancialYear } from '@/state/financial-year';
-import { Button, Card, Chip, ChipRow, EmptyState, Field, Heading, IconButton, LoadMore, Notice, Page, SearchBar, SectionTitle, SelectSheet, Sheet, TextBlock, TotalBanner } from '@/components/AppUI';
+import { Button, Card, Chip, ChipRow, EmptyState, Field, Heading, LoadMore, Notice, Page, SearchBar, SectionTitle, SelectSheet, Sheet, SideBySide, TextBlock, Tiles, TotalBanner, WIDE_BODY } from '@/components/AppUI';
+import { BookTop, SALES_PURCHASE, YearChip } from '@/components/BookTop';
 import { useDialog } from '@/components/Dialog';
 import InvoiceCard from '@/components/InvoiceCard';
 import { AccountButton } from '@/components/Brand';
@@ -39,6 +42,7 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
   const list = useLoadMore(PAGE);
   const fy = useFinancialYear();
   const deleteInvoice = useDeleteInvoice();
+  const wide = useWide();
   /** Choosing invoices for bulk e-way bills; null when not choosing. */
   const [picked, setPicked] = useState<Set<string> | null>(null);
   const canPick = (invoice: Invoice) => invoice.status !== 'ewb_generated' && !ewbNotNeeded(invoice);
@@ -120,7 +124,7 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
     });
     if (!choice) return;
     if (choice.choice === 'Open') openInvoice(invoice);
-    if (choice.choice === 'Edit invoice') router.push(`/invoice/${invoice.id}`);
+    if (choice.choice === 'Edit invoice') router.push({ pathname: '/invoice/[id]', params: { id: invoice.id, edit: '1' } });
     try {
       if (choice.choice === 'Share as PDF') await shareHtmlAsPdf(invoiceHtml(withInvoiceStyle(invoice, store.business), invoiceBrand(store.business, invoice.sellerGstin)), invoicePdfLabel(invoice));
       if (choice.choice === 'Print invoice') await printHtml(invoiceHtml(withInvoiceStyle(invoice, store.business), invoiceBrand(store.business, invoice.sellerGstin)));
@@ -131,18 +135,15 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
   };
 
   return (
-    <Page contentStyle={styles.page} tab={!stacked} onRefresh={() => void store.syncNow()} refreshing={store.syncState === 'syncing'} onEndReached={() => list.more(filtered.length)}>
-      {stacked ? (
-        <View style={styles.top}>
-          <IconButton icon="arrow-left" accessibilityLabel="Go back" onPress={() => (router.canGoBack() ? router.back() : router.replace('/account'))} />
-        </View>
-      ) : null}
+    <Page contentStyle={wide ? { ...styles.page, ...WIDE_BODY } : styles.page} tab={!stacked} onRefresh={() => void store.syncNow()} refreshing={store.syncState === 'syncing'} onEndReached={() => list.more(filtered.length)}>
+      {stacked ? <BookTop tabs={SALES_PURCHASE} /> : null}
       <Heading
         eyebrow={stacked ? 'My business' : 'Sales'}
         title={stacked ? 'Sales' : 'Invoices'}
         subtitle={`${invoices.length} invoice${invoices.length === 1 ? '' : 's'}${pending ? ` · ${pending} e-way bill${pending === 1 ? '' : 's'} pending` : ''}`}
-        right={stacked ? undefined : <AccountButton />}
+        right={stacked ? <YearChip /> : <AccountButton />}
       />
+      <SideBySide side={<>
       {/* Total sales as on the dashboard: drafts are not sales yet. */}
       <TotalBanner
         label="Total sales"
@@ -190,8 +191,9 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
       <View style={styles.quickActions}>
         <Button title="New invoice" icon="plus" onPress={() => router.push({ pathname: '/invoice/new', params: { templateId: store.business?.defaultTemplateId ?? DEFAULT_LAYOUT } })} style={{ flex: 1 }} testID="invoices-new" />
       </View>
-
-      <SectionTitle title={party ? `Invoices of ${party}` : search || dateFiltered || party ? 'Matching invoices' : 'All invoices'} count={filtered.length} action={filtered.some(canPick) ? (picked ? 'Cancel' : 'Bulk e-way bill') : undefined} onPress={() => setPicked(picked ? null : new Set())} />
+      </>}>
+      <SectionTitle title={party ? `Invoices of ${party}` : search || dateFiltered || party ? 'Matching invoices' : 'All invoices'} count={filtered.length} action={!EMBEDDED && filtered.some(canPick) ? (picked ? 'Cancel' : 'Bulk e-way bill') : undefined} onPress={() => setPicked(picked ? null : new Set())} />
+      {/* Inside the website bulk e-way bills have a page of their own (E-Way Bills), so choosing starts there. */}
       {picked ? (
         <Card style={styles.bulkBar}>
           <View style={{ flex: 1, gap: 2 }}>
@@ -205,9 +207,9 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
       ) : null}
       {filtered.length ? (
         <View style={{ gap: 10 }}>
-          {filtered.slice(0, list.limit).map((invoice) => (
+          <Tiles>{filtered.slice(0, list.limit).map((invoice) => (
             <InvoiceCard key={invoice.id} invoice={invoice} onPress={() => (picked ? toggle(invoice) : openInvoice(invoice))} onLongPress={() => (picked ? toggle(invoice) : void actions(invoice))} onMore={() => void actions(invoice)} selected={picked ? picked.has(invoice.id) : undefined} />
-          ))}
+          ))}</Tiles>
           <LoadMore remaining={filtered.length - list.limit} loading={list.loading} onPress={() => list.more(filtered.length)} noun="more invoices" />
           <TextBlock size={11} color={colors.mutedForeground} style={{ textAlign: 'center' }}>Tip: tap ⋮ on an invoice to share, print, edit or delete it.</TextBlock>
         </View>
@@ -223,6 +225,7 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
           />
         </Card>
       )}
+      </SideBySide>
 
       <SelectSheet
         visible={partyPicker}
@@ -265,7 +268,6 @@ export function InvoicesScreen({ stacked = false }: { stacked?: boolean }) {
 
 const styles = StyleSheet.create({
   page: { gap: 16 },
-  top: { flexDirection: 'row' },
   quickActions: { flexDirection: 'row', gap: 10 },
   bulkBar: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 14 },
   partySummary: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 14 },

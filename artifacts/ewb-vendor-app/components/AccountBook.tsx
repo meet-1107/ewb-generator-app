@@ -1,13 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
-import { Button, Card, Chip, ChipRow, EmptyState, Heading, IconButton, LoadMore, MoneyField, Page, Sheet, TextBlock } from '@/components/AppUI';
+import { Button, Card, Chip, ChipRow, EmptyState, Heading, LoadMore, MoneyField, Page, Sheet, SideBySide, TextBlock, WIDE_BODY } from '@/components/AppUI';
+import { BookTop, CASH_BANK, YearChip } from '@/components/BookTop';
 import { DateField } from '@/components/DateField';
 import { useDialog } from '@/components/Dialog';
 import { draftFromEntry, EntrySheet, newDraft, type EntryDraft } from '@/components/EntrySheet';
 import { BalanceHero, DateLabel, InOutButtons, MoneyRow, RowsCard } from '@/components/LedgerUI';
 import { useColors } from '@/hooks/useColors';
 import { useLoadMore } from '@/hooks/useLoadMore';
+import { useWide } from '@/hooks/useWide';
 import { formatDate, formatInr, today } from '@/lib/domain';
 import { accountBook, accountBookForRange, accountLabel, categoryIcon, CASH, periodRange, PERIODS, scopedEntries, type Entry, type Period } from '@/lib/ledger';
 import { useAppStore } from '@/state/app-store';
@@ -34,6 +36,7 @@ export default function AccountBook({ mode }: { mode: 'bank' | 'cash' }) {
   const [draft, setDraft] = useState<EntryDraft | null>(null);
   const [opening, setOpening] = useState<{ id?: string; createdAt?: string; /** The bank it belongs to, when an existing one is opened. */ account?: string; amountPaise: number; date: string } | null>(null);
   const list = useLoadMore(PAGE);
+  const pageStyle = useWide() ? { ...styles.page, ...WIDE_BODY } : styles.page;
 
   const entries = useMemo(() => scopedEntries(store.entries, store.activeGstin), [store.entries, store.activeGstin]);
   const accountsKey = shownAccounts.join(',');
@@ -52,12 +55,10 @@ export default function AccountBook({ mode }: { mode: 'bank' | 'cash' }) {
   const openingEntry = entries.find((entry) => entry.kind === 'opening' && entry.account === account);
   const name = mode === 'cash' ? 'Cash' : allBanks ? 'All banks' : accountLabel(account, banks);
 
-  const back = () => (router.canGoBack() ? router.back() : router.replace('/account'));
-
   if (mode === 'bank' && !banks.length) {
     return (
-      <Page contentStyle={styles.page} tab={false}>
-        <View style={styles.top}><IconButton icon="arrow-left" accessibilityLabel="Go back" onPress={back} /></View>
+      <Page contentStyle={pageStyle} tab={false}>
+        <BookTop tabs={CASH_BANK} />
         <Heading eyebrow="My business" title="Bank entry" />
         <Card>
           <EmptyState icon="credit-card" title="Add your bank account first" body="Bank entries are kept for each bank account. Add the account once, then record money in and out." action={<Button title="Add bank account" icon="plus" onPress={() => router.push({ pathname: '/bank-details', params: { add: '1', back: '1' } })} />} />
@@ -116,9 +117,10 @@ export default function AccountBook({ mode }: { mode: 'bank' | 'cash' }) {
   }
 
   return (
-    <Page contentStyle={styles.page} tab={false} onRefresh={() => void store.syncNow()} refreshing={store.syncState === 'syncing'} onEndReached={() => list.more(rows.length)}>
-      <View style={styles.top}><IconButton icon="arrow-left" accessibilityLabel="Go back" onPress={back} /></View>
-      <Heading eyebrow="My business" title={mode === 'cash' ? 'Cash entry' : 'Bank entry'} />
+    <Page contentStyle={pageStyle} tab={false} onRefresh={() => void store.syncNow()} refreshing={store.syncState === 'syncing'} onEndReached={() => list.more(rows.length)}>
+      <BookTop tabs={CASH_BANK} />
+      <Heading eyebrow="My business" title={mode === 'cash' ? 'Cash entry' : 'Bank entry'} right={<YearChip />} />
+      <SideBySide side={<>
       <BalanceHero
         label={mode === 'cash' ? 'Cash in hand' : `${name} · balance`}
         amount={`${closing < 0 ? '−' : ''}${formatInr(Math.abs(closing))}`}
@@ -151,6 +153,7 @@ export default function AccountBook({ mode }: { mode: 'bank' | 'cash' }) {
           <MoneyRow icon="check" tone="neutral" title={`Closing balance · ${range.label}`} detail={`As on ${formatDate(asOf)}`} amount={`${closing < 0 ? '−' : ''}${formatInr(Math.abs(closing))}`} />
         </RowsCard>
       ) : null}
+      </>}>
       {groups.length ? (
         <View style={{ gap: 8 }}>
           {groups.map((group) => (
@@ -188,6 +191,7 @@ export default function AccountBook({ mode }: { mode: 'bank' | 'cash' }) {
         </Card>
       )}
       <TextBlock size={12} color={colors.mutedForeground} style={{ textAlign: 'center' }}>Expenses paid from {mode === 'cash' ? 'cash' : 'this bank'} show here too.</TextBlock>
+      </SideBySide>
 
       {/* With all banks shown, the form asks which bank (or cash) the money went through. */}
       <EntrySheet draft={draft} onClose={() => setDraft(null)} chooseAccount={allBanks} />
@@ -217,5 +221,4 @@ export default function AccountBook({ mode }: { mode: 'bank' | 'cash' }) {
 
 const styles = StyleSheet.create({
   page: { gap: 14 },
-  top: { flexDirection: 'row' },
 });

@@ -13,6 +13,7 @@ import React, {
 import { AppState, Platform } from 'react-native';
 import Constants from 'expo-constants';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { EMBEDDED } from '@/lib/embed';
 import { clearPhotos, deletePhoto, photosToSend, receivePhotos, writePhoto } from '@/lib/product-photos';
 import {
   isPurchase,
@@ -482,6 +483,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   // being away for OPEN_GAP_MS (a quick switch to WhatsApp and back is the same visit).
   const lastOpen = useRef(0);
   const countOpen = useCallback(() => {
+    // Inside the website the website counts it.
+    if (EMBEDDED) return;
     if (Date.now() - lastOpen.current < OPEN_GAP_MS) return;
     lastOpen.current = Date.now();
     const platform = Platform.OS === 'android' || Platform.OS === 'ios' ? Platform.OS : 'web';

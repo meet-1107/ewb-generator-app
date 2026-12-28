@@ -1,7 +1,9 @@
 import React, { useEffect, useRef } from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
+import { OpensOnWebsite } from '@/components/WebsiteBridge';
 import { draftForBusiness } from '@/lib/domain';
+import { EMBEDDED } from '@/lib/embed';
 import { useAppStore } from '@/state/app-store';
 import { useFinancialYear } from '@/state/financial-year';
 import { useColors } from '@/hooks/useColors';
@@ -9,6 +11,10 @@ import { useNewDocument } from '@/hooks/useNewDocument';
 
 /** A new invoice. It opens and can be filled in on every plan: the plan is asked when it is saved (app/invoice/[id]). */
 export default function NewInvoiceRoute() {
+  return EMBEDDED ? <OpensOnWebsite /> : <NewInvoice />;
+}
+
+function NewInvoice() {
   const { templateId } = useLocalSearchParams<{ templateId?: string }>();
   const { business, activeGstin, invoices, ewbs, saveInvoice, isHydrated } = useAppStore();
   const colors = useColors();

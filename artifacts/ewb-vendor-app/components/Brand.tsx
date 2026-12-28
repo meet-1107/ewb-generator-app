@@ -3,6 +3,7 @@ import { Image, StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { IconButton, TextBlock } from '@/components/AppUI';
 import { useColors } from '@/hooks/useColors';
+import { EMBEDDED } from '@/lib/embed';
 
 /** App logo and name, for the top of the Dashboard and Account screens. */
 export function BrandBar({ left, right }: { left?: ReactNode; right?: ReactNode }) {
@@ -20,6 +21,8 @@ export function BrandBar({ left, right }: { left?: ReactNode; right?: ReactNode 
 /** Top-corner shortcut to the Account screen, used on the tab screens. */
 export function AccountButton() {
   const colors = useColors();
+  // The website has its own account menu.
+  if (EMBEDDED) return null;
   return <IconButton icon="user" accessibilityLabel="Open account" onPress={() => router.push('/account')} filled color={colors.primary} />;
 }
 

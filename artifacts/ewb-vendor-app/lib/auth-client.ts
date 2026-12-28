@@ -1,6 +1,7 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
+  browserSessionPersistence,
   createUserWithEmailAndPassword,
   getAuth,
   getIdToken,
@@ -39,7 +40,8 @@ function load(): AuthClient | null {
       });
   let auth: Auth;
   try {
-    auth = initializeAuth(app, { persistence: browserLocalPersistence });
+    // Also a sign-in kept only until the browser closes: inside the website, the one made there is used.
+    auth = initializeAuth(app, { persistence: [browserLocalPersistence, browserSessionPersistence] });
   } catch (error) {
     const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : null;
     if (code !== 'auth/already-initialized') throw error;

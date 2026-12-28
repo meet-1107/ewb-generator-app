@@ -13,6 +13,7 @@ import { useColors } from '@/hooks/useColors';
 import { tr, useLanguage } from '@/lib/i18n';
 import { ListRow, StatusPill } from '@/components/AppUI';
 import { EinvoiceIcon } from '@/components/EinvoiceIcon';
+import { EMBEDDED } from '@/lib/embed';
 
 type FeatherName = keyof typeof Feather.glyphMap;
 type TabDef = { name: string; title: string; icon: FeatherName | 'einvoice'; symbol: string; md: string };
@@ -128,7 +129,8 @@ function ClassicTabLayout() {
         tabBarInactiveTintColor: colors.mutedForeground,
         tabBarLabelStyle: { fontFamily: 'Inter_600SemiBold', fontSize: 10.5, marginTop: 1 },
         tabBarItemStyle: { paddingTop: 4 },
-        tabBarStyle: {
+        // Inside the website its own menu does this.
+        tabBarStyle: EMBEDDED ? { display: 'none' } : {
           position: 'absolute',
           height: barHeight,
           paddingBottom: bottom,

@@ -1,13 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Linking, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Button, Card, Divider, EmptyState, Field, KeyValue, ListRow, ScreenHeader, Sheet, StatusPill, TextBlock } from '@/components/AppUI';
+import { Button, Card, Columns, Divider, EmptyState, Field, KeyValue, ListRow, ScreenHeader, Sheet, StatusPill, TextBlock, WIDE_BODY } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { usePdfActions } from '@/hooks/usePdfActions';
 import { ORDER_PILL } from '@/components/OrderList';
 import { useColors } from '@/hooks/useColors';
+import { useWide } from '@/hooks/useWide';
 import { firmFor, firmOrMain, formatDate, formatInr, formatQuantity, logoFor, stateForGstin, today } from '@/lib/domain';
 import { orderHtml } from '@/lib/documents';
 import { ORDER_DOCUMENTS, invoiceFromOrder, orderBuyer, orderLineText, orderMobile, orderState, orderTotals, perPackOf, withCount } from '@/lib/orders';
@@ -29,6 +30,7 @@ export default function OrderScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const wide = useWide();
   const store = useAppStore();
   const dialog = useDialog();
   const pdf = usePdfActions();
@@ -192,7 +194,8 @@ export default function OrderScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <ScreenHeader title={`Order #${order.number}`} subtitle={`${formatDate(order.createdAt, true)} · from your catalogue link`} right={<StatusPill label={pill.label} tone={pill.tone} />} />
-      <ScrollView contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 120 }]}>
+      <ScrollView contentContainerStyle={[styles.body, wide && WIDE_BODY, { paddingBottom: insets.bottom + 120 }]}>
+        <Columns left={<>
         {made ? (
           <Card style={styles.flush}>
             <ListRow icon="file-text" title={`${made.documentType || 'Tax invoice'} ${made.invoiceNumber}`.trim()} detail="Made from this order" onPress={() => router.push(`/invoice/${made.id}`)} testID="order-made" />
@@ -213,7 +216,7 @@ export default function OrderScreen() {
             <View style={{ flex: 1 }}><Button title="WhatsApp" icon="message-circle" variant="outline" size="sm" onPress={() => void Linking.openURL(`https://wa.me/91${customer.mobile}`)} testID="order-whatsapp" /></View>
           </View>
         </Card>
-
+        </>} right={<>
         <Card style={styles.flush}>
           <View style={styles.cardHead}>
             <TextBlock size={12} weight="bold" color={colors.mutedForeground}>{`${order.lines.length} ITEM${order.lines.length === 1 ? '' : 'S'}${order.editedAt ? ' · CHANGED BY YOU' : ''}`}</TextBlock>
@@ -258,7 +261,7 @@ export default function OrderScreen() {
 
         <View style={styles.row}>
           <View style={{ flex: 1 }}><Button title="Download PDF" icon="download" variant="outline" onPress={() => void pdf.download(orderPdf(), pdfLabel)} testID="order-pdf-download" /></View>
-          <View style={{ flex: 1 }}><Button title="Share PDF" icon="share-2" variant="outline" onPress={() => void pdf.share(orderPdf(), pdfLabel)} testID="order-pdf-share" /></View>
+          {Platform.OS === 'web' ? null : <View style={{ flex: 1 }}><Button title="Share PDF" icon="share-2" variant="outline" onPress={() => void pdf.share(orderPdf(), pdfLabel)} testID="order-pdf-share" /></View>}
         </View>
 
         {state === 'rejected' || state === 'done' ? (
@@ -270,10 +273,11 @@ export default function OrderScreen() {
           </View>
         )}
         <Button title="Delete order" icon="trash-2" variant="ghost" onPress={() => void deleteOrder()} testID="order-delete" />
+        </>} />
       </ScrollView>
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12, borderColor: colors.border, backgroundColor: colors.elevated }]}>
-        <Button title={made ? 'Convert again' : 'Convert to invoice or challan'} icon="file-plus" variant={made ? 'outline' : 'primary'} onPress={openConvert} disabled={state === 'rejected'} testID="order-convert" />
+        <Button title={made ? 'Convert again' : 'Convert to invoice or challan'} icon="file-plus" variant={made ? 'outline' : 'primary'} onPress={openConvert} disabled={state === 'rejected'} style={wide ? { width: 380, alignSelf: 'flex-end' } : undefined} testID="order-convert" />
       </View>
 
       <Sheet

@@ -1,18 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Share, View } from 'react-native';
+import { ActivityIndicator, Platform, ScrollView, Share, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Button, Card, Checkbox, Chip, ChipRow, EmptyState, LoadMore, Notice, ScreenHeader, Segmented, Sheet, TextBlock } from '@/components/AppUI';
+import { Button, Card, Checkbox, Chip, ChipRow, EmptyState, IconButton, LoadMore, Notice, ScreenHeader, Segmented, Sheet, TextBlock } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { HtmlPreview } from '@/components/HtmlPreview';
 import { useColors } from '@/hooks/useColors';
+import { useSiteFullScreen } from '@/hooks/useSiteFullScreen';
+import { useWide } from '@/hooks/useWide';
+import { EMBEDDED } from '@/lib/embed';
 import { useLoadMore } from '@/hooks/useLoadMore';
 import { usePlan } from '@/hooks/usePlan';
 import { PlanWall } from '@/components/PlanWall';
 import { catalogueProducts } from '@/lib/plan';
 import { businessAccent, businessForGstin, byGroup, logoFor, productsOfFirm, formatDate, groupKey, isServiceProduct, today, type Product } from '@/lib/domain';
-import { catalogueHtml, previewHtml, shareHtmlAsPdf } from '@/lib/documents';
-import { readPhoto } from '@/lib/product-photos';
+import { catalogueHtml, PDF_BUTTON, previewHtml, shareHtmlAsPdf } from '@/lib/documents';
+import { readPhoto, usePhotosVersion } from '@/lib/product-photos';
 import { api, type CatalogueLink, type CatalogueOrders } from '@/lib/api';
 import { useAppStore } from '@/state/app-store';
 
@@ -31,6 +34,7 @@ export default function CatalogueScreen() {
   const services = kind === 'service';
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const wide = useWide();
   const store = useAppStore();
   const dialog = useDialog();
   const plan = usePlan();
@@ -38,6 +42,8 @@ export default function CatalogueScreen() {
   const [category, setCategory] = useState('');
   const [rates, setRates] = useState(true);
   const [choosing, setChoosing] = useState(false);
+  /** Only the pages, over the whole window (in the website). */
+  const [full, setFull] = useSiteFullScreen();
   const [photos, setPhotos] = useState<Record<string, string> | null>(null);
   const [busy, setBusy] = useState(false);
   const [linkOpen, setLinkOpen] = useState(askLink === '1');
@@ -79,6 +85,8 @@ export default function CatalogueScreen() {
 
   // Photos are stored apart from the products (lib/product-photos): read the ones these products have.
   const scope = store.photoScope;
+  // On a new device the photos come from the account a little after the products.
+  const photosVersion = usePhotosVersion();
   const photoKey = all.map((product) => `${product.id}:${product.photoAt ?? ''}`).join('|');
   useEffect(() => {
     let live = true;
@@ -95,7 +103,7 @@ export default function CatalogueScreen() {
     return () => { live = false; };
     // Read again only when a product or its photo changes, not when it is ticked on or off.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [photoKey, scope]);
+  }, [photoKey, photosVersion, scope]);
 
   const firm = business ? businessForGstin(business, store.activeGstin) : null;
   const firmGstin = (firm?.gstin ?? '').trim().toUpperCase();
@@ -165,6 +173,17 @@ export default function CatalogueScreen() {
     await store.syncNow();
     await Share.share({ message: `${firm.name}: see our products and send your order here\n${link.url}` }).catch(() => undefined);
   };
+  /** Web: many computers have no share window, so the link is copied to paste in WhatsApp or an email. */
+  const copyLink = async () => {
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link.url);
+      dialog.toast('Link copied', 'success');
+    } catch {
+      dialog.toast('Could not copy. Select the link and copy it.', 'danger');
+    }
+    await store.syncNow();
+  };
   const stopLink = async () => {
     if (!firm) return;
     const ok = await dialog.confirm({ title: 'Stop this link?', message: 'It stops opening for everyone who has it. Orders already sent stay in Customer orders. A new link gets a new address.', confirmLabel: 'Stop link', tone: 'danger', icon: 'slash' });
@@ -200,40 +219,87 @@ export default function CatalogueScreen() {
   const catalogueBlock = plan.info?.plan.limits.catalogue === 0 ? plan.blockOf('catalogue') : null;
   if (catalogueBlock) return <PlanWall title={services ? 'Services catalogue' : 'Catalogue'} block={catalogueBlock} />;
 
+  const title = services ? 'Services catalogue' : 'Catalogue';
+  const chips = [
+    <Chip key="all" label="All" count={included.length} selected={!category} onPress={() => setCategory('')} />,
+    ...categories.map((item) => <Chip key={item.key} label={item.name} icon="folder" count={item.count} selected={category === item.key} onPress={() => setCategory(item.key)} />),
+  ];
+  const showRates = <Checkbox checked={rates} onToggle={() => setRates((value) => !value)} label="Show rates" testID="catalogue-rates" />;
+  const choose = <Button title={`${chooseTitle} · ${ticked.length} of ${all.length}`} icon="check-square" variant="outline" size="sm" onPress={() => setChoosing(true)} testID="catalogue-choose" />;
+  const notices = (
+    <>
+      {included.length < ticked.length ? <Notice tone="warning" title={`${included.length} of your ${ticked.length} ticked ${noun}s are in the catalogue`} body={`Your plan has a catalogue of ${included.length}. Tick off the ones you do not need, or take a bigger plan.`} action="See plans" onAction={() => router.push('/subscription')} /> : null}
+      {!logoFor(business, store.activeGstin) ? <Notice title="No business logo yet" body="Add it once and it prints on your catalogue and invoices." action="Add logo" onAction={() => router.push('/logo')} /> : null}
+    </>
+  );
+  const paper = (
+    <View style={{ flex: 1, backgroundColor: PAPER_GREY }}>
+      {html ? <HtmlPreview html={previewHtml(html)} background={PAPER_GREY} maxZoom={full ? 1.5 : 1.2} /> : photos && !chosen.length ? (
+        <View style={{ flex: 1, justifyContent: 'center', padding: 18 }}>
+          <EmptyState icon="check-square" title="Nothing ticked" body={`Tick the ${noun}s to put in the catalogue.`} action={<Button title={chooseTitle} icon="check-square" onPress={() => setChoosing(true)} />} />
+        </View>
+      ) : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={colors.primary} /></View>}
+    </View>
+  );
+  const linkButton = <Button title="Order link" icon="link" variant="outline" onPress={() => setLinkOpen(true)} testID="catalogue-link" />;
+  const pdfButton = <Button {...PDF_BUTTON} onPress={() => void share()} disabled={!html || busy} loading={busy} testID="catalogue-share" />;
+  /** In the website, on a computer: everything to choose beside the pages, which get the whole height. */
+  const beside = EMBEDDED && wide;
+
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
-      <ScreenHeader title={services ? 'Services catalogue' : 'Catalogue'} subtitle={subtitle} />
+      {full ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingVertical: 8, borderBottomWidth: 1, borderColor: colors.border, backgroundColor: colors.elevated }}>
+          <View style={{ flex: 1 }}>
+            <TextBlock size={15} weight="semibold" numberOfLines={1}>{title}</TextBlock>
+            <TextBlock size={11} color={colors.mutedForeground} numberOfLines={1}>{`${chosen.length} ${noun}${chosen.length === 1 ? '' : 's'}`}</TextBlock>
+          </View>
+          <Button {...PDF_BUTTON} size="sm" onPress={() => void share()} disabled={!html || busy} loading={busy} />
+          <Button title="Close" icon="minimize-2" variant="outline" size="sm" onPress={() => setFull(false)} testID="catalogue-full-close" />
+        </View>
+      ) : beside && all.length ? null : (
+        <ScreenHeader back={!EMBEDDED} title={title} subtitle={subtitle} right={EMBEDDED && html ? <IconButton icon="maximize-2" accessibilityLabel="Full screen" onPress={() => setFull(true)} /> : undefined} />
+      )}
       {!all.length ? (
         <View style={{ padding: 18 }}>
           <EmptyState icon="book-open" title={services ? 'No services yet' : 'No products yet'} body={`Add your ${noun}s first; the catalogue is made from them.`} action={<Button title="Go back" icon="arrow-left" variant="outline" onPress={() => router.back()} />} />
         </View>
+      ) : full ? paper : beside ? (
+        <View style={{ flex: 1, flexDirection: 'row' }}>
+          <View style={{ width: 340, borderRightWidth: 1, borderColor: colors.border }}>
+            <ScrollView contentContainerStyle={{ padding: 18, gap: 16 }}>
+              <View style={{ gap: 2 }}>
+                <TextBlock size={20} weight="bold">{title}</TextBlock>
+                <TextBlock size={12} color={colors.mutedForeground}>{subtitle}</TextBlock>
+              </View>
+              {notices}
+              {categories.length ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{chips}</View> : null}
+              {showRates}
+              {choose}
+            </ScrollView>
+            <View style={{ padding: 18, gap: 10, borderTopWidth: 1, borderColor: colors.border, backgroundColor: colors.elevated }}>
+              <Button title="Full screen" icon="maximize-2" variant="outline" onPress={() => setFull(true)} disabled={!html} testID="catalogue-full" />
+              {linkButton}
+              {pdfButton}
+            </View>
+          </View>
+          {paper}
+        </View>
       ) : (
         <>
           <View style={{ paddingHorizontal: 18, paddingTop: 10, paddingBottom: 10, gap: 10, borderBottomWidth: 1, borderColor: colors.border }}>
-            {categories.length ? (
-              <ChipRow>
-                <Chip label="All" count={included.length} selected={!category} onPress={() => setCategory('')} />
-                {categories.map((item) => <Chip key={item.key} label={item.name} icon="folder" count={item.count} selected={category === item.key} onPress={() => setCategory(item.key)} />)}
-              </ChipRow>
-            ) : null}
+            {categories.length ? <ChipRow>{chips}</ChipRow> : null}
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-              <View style={{ flex: 1 }}><Checkbox checked={rates} onToggle={() => setRates((value) => !value)} label="Show rates" testID="catalogue-rates" /></View>
-              <Button title={`${chooseTitle} · ${ticked.length} of ${all.length}`} icon="check-square" variant="outline" size="sm" onPress={() => setChoosing(true)} testID="catalogue-choose" />
+              <View style={{ flex: 1 }}>{showRates}</View>
+              {choose}
             </View>
-            {included.length < ticked.length ? <Notice tone="warning" title={`${included.length} of your ${ticked.length} ticked ${noun}s are in the catalogue`} body={`Your plan has a catalogue of ${included.length}. Tick off the ones you do not need, or take a bigger plan.`} action="See plans" onAction={() => router.push('/subscription')} /> : null}
-            {!logoFor(business, store.activeGstin) ? <Notice title="No business logo yet" body="Add it once and it prints on your catalogue and invoices." action="Add logo" onAction={() => router.push('/logo')} /> : null}
+            {notices}
           </View>
-          <View style={{ flex: 1, backgroundColor: PAPER_GREY }}>
-            {html ? <HtmlPreview html={previewHtml(html)} background={PAPER_GREY} /> : photos && !chosen.length ? (
-              <View style={{ flex: 1, justifyContent: 'center', padding: 18 }}>
-                <EmptyState icon="check-square" title="Nothing ticked" body={`Tick the ${noun}s to put in the catalogue.`} action={<Button title={chooseTitle} icon="check-square" onPress={() => setChoosing(true)} />} />
-              </View>
-            ) : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={colors.primary} /></View>}
-          </View>
+          {paper}
           <View style={{ paddingHorizontal: 18, paddingTop: 12, paddingBottom: insets.bottom + 12, borderTopWidth: 1, borderColor: colors.border, backgroundColor: colors.elevated }}>
-            <View style={{ flexDirection: 'row', gap: 10 }}>
-              <View style={{ flex: 1 }}><Button title="Order link" icon="link" variant="outline" onPress={() => setLinkOpen(true)} testID="catalogue-link" /></View>
-              <View style={{ flex: 1 }}><Button title="Share PDF" icon="share-2" onPress={() => void share()} disabled={!html || busy} loading={busy} testID="catalogue-share" /></View>
+            <View style={[{ flexDirection: 'row', gap: 10 }, wide && { width: 560, alignSelf: 'center' }]}>
+              <View style={{ flex: 1 }}>{linkButton}</View>
+              <View style={{ flex: 1 }}>{pdfButton}</View>
             </View>
           </View>
         </>
@@ -256,7 +322,8 @@ export default function CatalogueScreen() {
               {ordersBlock ? <Notice tone="warning" title={ordersBlock.title} body={ordersBlock.message} action="See plans" onAction={() => { setLinkOpen(false); router.push('/subscription'); }} /> : null}
               <Checkbox checked={link.rates} onToggle={() => void saveLink(!link.rates)} label="Show rates on the link" testID="catalogue-link-rates" />
               <WhoCanOrder value={link.orders ?? 'parties'} onChange={(orders) => void saveLink(link.rates, orders)} />
-              <Button title="Share link" icon="share-2" onPress={() => void shareLink()} disabled={linkBusy} loading={linkBusy} testID="catalogue-link-share" />
+              {Platform.OS === 'web' ? <Button title="Copy link" icon="copy" onPress={() => void copyLink()} testID="catalogue-link-copy" /> : null}
+              <Button title="Share link" icon="share-2" variant={Platform.OS === 'web' ? 'outline' : 'primary'} onPress={() => void shareLink()} disabled={linkBusy} loading={linkBusy} testID="catalogue-link-share" />
               <Button title="Customer orders" icon="shopping-bag" variant="outline" onPress={() => { setLinkOpen(false); router.push('/my-orders'); }} testID="catalogue-link-orders" />
               <Button title="Stop link" icon="slash" variant="ghost" onPress={() => void stopLink()} disabled={linkBusy} testID="catalogue-link-stop" />
             </>

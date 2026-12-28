@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Switch, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useColors } from '@/hooks/useColors';
+import { useWide } from '@/hooks/useWide';
 import { Button, Card, Divider, Field, Heading, ListRow, LoadMore, Notice, Page, SectionTitle, Sheet, StatusPill, TextBlock } from '@/components/AppUI';
 import { useLoadMore } from '@/hooks/useLoadMore';
 import { AccountButton } from '@/components/Brand';
@@ -23,6 +24,7 @@ const PAGE = 20;
 export default function EinvoiceScreen() {
   const params = useLocalSearchParams<{ gstin?: string; at?: string }>();
   const colors = useColors();
+  const wide = useWide();
   const store = useAppStore();
   const dialog = useDialog();
   const business = store.business;
@@ -149,6 +151,7 @@ export default function EinvoiceScreen() {
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={`${invoice.buyerName || 'Buyer'}, ${invoice.documentType || 'Tax invoice'} ${invoice.invoiceNumber}, ${formatInr(invoiceTotals(invoice).total)}`}
+      style={wide ? styles.half : undefined}
     >
       {({ pressed }) => (
         <Card style={[styles.card, pressed ? { opacity: 0.88, transform: [{ scale: 0.995 }] } : undefined] as never}>
@@ -272,7 +275,7 @@ export default function EinvoiceScreen() {
             <SectionTitle title="Waiting for e-invoice" count={waiting.length} />
             {waiting.length ? (
               <>
-                <View style={styles.cards}>
+                <View style={[styles.cards, wide && styles.cardsWide]}>
                   {waiting.slice(0, waitingList.limit).map((invoice) => row(invoice, () => router.push({ pathname: '/einvoice/[invoiceId]', params: { invoiceId: invoice.id } }), generateLink))}
                 </View>
                 <LoadMore remaining={waiting.length - waitingList.limit} loading={waitingList.loading} onPress={() => waitingList.more(waiting.length)} noun="more invoices" />
@@ -284,7 +287,7 @@ export default function EinvoiceScreen() {
         {made.length ? (
           <>
             <SectionTitle title="E-invoices generated" count={made.length} />
-            <View style={styles.cards}>
+            <View style={[styles.cards, wide && styles.cardsWide]}>
               {made.slice(0, madeList.limit).map((invoice) => row(invoice, () => router.push({ pathname: '/invoice/[id]', params: { id: invoice.id, view: '1' } }), einvoicePill(invoice)))}
             </View>
             <LoadMore remaining={made.length - madeList.limit} loading={madeList.loading} onPress={() => madeList.more(made.length)} noun="more e-invoices" />
@@ -328,6 +331,8 @@ const styles = StyleSheet.create({
   gstinRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingVertical: 14 },
   formHead: { borderRadius: 12, padding: 12, gap: 6 },
   cards: { gap: 10 },
+  cardsWide: { flexDirection: 'row', flexWrap: 'wrap' },
+  half: { flexBasis: '40%', flexGrow: 1, maxWidth: '49.6%' },
   card: { padding: 14, gap: 6, borderRadius: 18 },
   itemLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   dateRow: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 5 },

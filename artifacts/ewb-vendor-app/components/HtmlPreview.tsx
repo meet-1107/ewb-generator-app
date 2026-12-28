@@ -5,7 +5,7 @@ import { WebView } from 'react-native-webview';
  * A printable page shown on screen (lib/documents previewHtml): fitted to the screen's width, pinch to
  * zoom. No scripts run and it never navigates away. The web app uses HtmlPreview.web.tsx.
  */
-export function HtmlPreview({ html, background }: { html: string; background: string }) {
+export function HtmlPreview({ html, background }: { html: string; background: string; /** For the web only; on the phone it is pinched. */ maxZoom?: number }) {
   return (
     <WebView
       source={{ html }}

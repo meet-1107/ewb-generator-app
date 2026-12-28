@@ -3,6 +3,7 @@ import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import * as LegacyFS from 'expo-file-system/legacy';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { EMBEDDED } from '@/lib/embed';
 import { formatDate, formatInr, formatQuantity, isPurchase, logoFor, roundPaise, stateForGstin, type Business, type EwbRecord, type Invoice, type Product } from '@/lib/domain';
 import { renderCatalogue, type CatalogueOptions } from '@/lib/catalogue-pdf';
 import type { InvoiceBrand } from '@/lib/invoice-pdf/kit';
@@ -248,7 +249,36 @@ export function orderHtml(order: CatalogueOrder, firm: OrderFirm) {
   </body></html>`;
 }
 
-export async function printHtml(html: string) {
+/** Web: prints the document alone, from a hidden frame (the browser's own print would print the app's page). `fileLabel` names the PDF. */
+function printInFrame(html: string, fileLabel: string) {
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+  document.body.appendChild(frame);
+  const page = frame.contentWindow!;
+  page.document.open();
+  page.document.write(html);
+  page.document.close();
+  // Browsers name the PDF after the top page.
+  const top = EMBEDDED ? window.parent.document : document;
+  const title = top.title;
+  if (fileLabel) top.title = page.document.title = fileLabel;
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    top.title = title;
+    setTimeout(() => frame.remove(), 1000);
+  };
+  page.addEventListener('afterprint', finish, { once: true });
+  setTimeout(() => {
+    page.focus();
+    page.print();
+    setTimeout(finish, 60_000);
+  }, 300);
+}
+
+export async function printHtml(html: string, fileLabel = '') {
+  if (Platform.OS === 'web') return printInFrame(html, fileLabel);
   await Print.printAsync(landscape(html) ? { html, orientation: Print.Orientation.landscape } : { html });
 }
 
@@ -274,10 +304,13 @@ async function namedPdf(uri: string, fileLabel: string) {
   return target;
 }
 
+/** The button for it: a browser saves the PDF instead of sharing it. */
+export const PDF_BUTTON = Platform.OS === 'web' ? { title: 'Download PDF', icon: 'download' as const } : { title: 'Share PDF', icon: 'share-2' as const };
+
 /** Renders a PDF and opens the OS share sheet (web falls back to the print dialog). */
 export async function shareHtmlAsPdf(html: string, fileLabel: string) {
   if (Platform.OS === 'web') {
-    await printHtml(html);
+    await printHtml(html, fileLabel);
     return 'printed';
   }
   const { uri } = await Print.printToFileAsync(fileOptions(html));

@@ -21,6 +21,8 @@ import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColors } from '@/hooks/useColors';
 import { nearEnd } from '@/hooks/useLoadMore';
+import { useWide } from '@/hooks/useWide';
+import { EMBEDDED } from '@/lib/embed';
 import { KeyboardAvoidingViewCompat, KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { paiseToInput, parseRupees } from '@/lib/domain';
 import { tr, trChildren, useLanguage } from '@/lib/i18n';
@@ -37,7 +39,7 @@ export function Page({ children, contentStyle, onRefresh, refreshing = false, ta
       style={{ flex: 1, backgroundColor: colors.background }}
       contentContainerStyle={[
         styles.page,
-        { paddingTop: (Platform.OS === 'web' ? 24 : insets.top) + 12, paddingBottom: (tab ? 104 : 32) + (Platform.OS === 'web' ? 10 : insets.bottom) },
+        { paddingTop: (Platform.OS === 'web' ? 24 : insets.top) + 12, paddingBottom: (tab && !EMBEDDED ? 104 : 32) + (Platform.OS === 'web' ? 10 : insets.bottom) },
         contentStyle,
       ]}
       keyboardShouldPersistTaps="handled"
@@ -68,7 +70,7 @@ export function ScreenHeader({ title, subtitle, right, onBack, back = true }: { 
   const colors = useColors();
   const insets = useSafeAreaInsets();
   return (
-    <View style={[styles.screenHeader, { paddingTop: (Platform.OS === 'web' ? 14 : insets.top) + 6, backgroundColor: colors.background, borderBottomColor: colors.border }]}>
+    <View style={[styles.screenHeader, EMBEDDED && !back && { paddingLeft: 18 }, { paddingTop: (Platform.OS === 'web' ? 14 : insets.top) + 6, backgroundColor: colors.background, borderBottomColor: colors.border }]}>
       {back ? <IconButton icon="arrow-left" accessibilityLabel="Go back" onPress={onBack ?? (() => (router.canGoBack() ? router.back() : router.replace('/(tabs)')))} /> : null}
       <View style={{ flex: 1, gap: 2 }}>
         <TextBlock size={17} weight="semibold" numberOfLines={1}>{title}</TextBlock>
@@ -157,6 +159,56 @@ export function Card({ children, style, onPress, accessibilityLabel }: { childre
       {children}
     </Pressable>
   );
+}
+
+/** The width of a page's body on a computer: room for two columns. */
+export const WIDE_BODY: ViewStyle = { maxWidth: 1240, width: '100%', alignSelf: 'center' };
+
+/** Two groups of cards: side by side on a computer, one below the other on a phone. */
+export function Columns({ left, right }: { left: ReactNode; right: ReactNode }) {
+  const wide = useWide();
+  if (!wide) return <>{left}{right}</>;
+  return (
+    <View style={styles.columns}>
+      <View style={styles.column}>{left}</View>
+      <View style={styles.column}>{right}</View>
+    </View>
+  );
+}
+
+/**
+ * A balance, a total and the buttons (`side`) with the list they are about: on a computer the first in a narrower column
+ * that stays in view while the list scrolls, on a phone one below the other.
+ */
+export function SideBySide({ side, children }: { side: ReactNode; children: ReactNode }) {
+  const wide = useWide();
+  if (!wide) return <>{side}{children}</>;
+  return (
+    <View style={styles.columns}>
+      <View style={[styles.side, { position: 'sticky' as 'relative' }]}>{side}</View>
+      <View style={styles.column}>{children}</View>
+    </View>
+  );
+}
+
+/** Rows of a list, a line between them; on a computer two side by side. Goes in a Card without padding. */
+export function Rows({ children }: { children: ReactNode }) {
+  const colors = useColors();
+  const wide = useWide();
+  const rows = React.Children.toArray(children);
+  if (!wide || rows.length < 2) return <>{rows.map((row, index) => <React.Fragment key={index}>{index ? <Divider inset={64} /> : null}{row}</React.Fragment>)}</>;
+  return (
+    <View style={styles.rows}>
+      {rows.map((row, index) => <View key={index} style={[styles.rowsCell, { borderColor: colors.border }, index > 1 && { borderTopWidth: StyleSheet.hairlineWidth }, index % 2 === 1 && { borderLeftWidth: StyleSheet.hairlineWidth }]}>{row}</View>)}
+    </View>
+  );
+}
+
+/** Cards of a list: on a computer two side by side, on a phone one below the other. */
+export function Tiles({ children }: { children: ReactNode }) {
+  const wide = useWide();
+  if (!wide) return <>{children}</>;
+  return <View style={styles.tiles}>{React.Children.map(children, (card) => <View style={styles.tile}>{card}</View>)}</View>;
 }
 
 export function SectionTitle({ title, action, onPress, count }: { title: string; action?: string; onPress?: () => void; count?: number }) {
@@ -573,12 +625,14 @@ export function Skeleton({ height = 16, width = '100%', radius = 8 }: { height?:
 export function Sheet({ visible, onClose, title, subtitle, children, footer, scroll = true, tall = false, image, onEndReached }: { visible: boolean; onClose: () => void; title: string; subtitle?: string; children: ReactNode; footer?: ReactNode; scroll?: boolean; tall?: boolean; image?: string | null; /** Scrolled near the end: time to load more of a long list. */ onEndReached?: () => void }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  // On a computer it is a dialog in the middle of the page, not a sheet over its whole width.
+  const wide = useWide();
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent>
-      <KeyboardAvoidingViewCompat style={{ flex: 1, justifyContent: 'flex-end' }}>
+    <Modal visible={visible} transparent animationType={wide ? 'fade' : 'slide'} onRequestClose={onClose} statusBarTranslucent>
+      <KeyboardAvoidingViewCompat style={{ flex: 1, justifyContent: wide ? 'center' : 'flex-end' }}>
         <Pressable style={[StyleSheet.absoluteFill, { backgroundColor: colors.overlay }]} onPress={onClose} accessibilityLabel="Close sheet" />
-        <View style={[styles.sheet, tall && styles.sheetTall, { backgroundColor: colors.elevated, borderColor: colors.border, paddingBottom: insets.bottom + 14 }]} accessibilityViewIsModal>
-          <View style={[styles.grabber, { backgroundColor: colors.input }]} />
+        <View style={[styles.sheet, tall && styles.sheetTall, { backgroundColor: colors.elevated, borderColor: colors.border, paddingBottom: insets.bottom + 14 }, wide && styles.sheetWide]} accessibilityViewIsModal>
+          {wide ? null : <View style={[styles.grabber, { backgroundColor: colors.input }]} />}
           <View style={styles.sheetHeader}>
             {/* A product's photo, beside its name. */}
             {image ? <Image source={{ uri: image }} style={[styles.sheetImage, { backgroundColor: colors.muted }]} resizeMode="cover" accessibilityLabel={`Photo of ${title}`} /> : null}
@@ -712,6 +766,13 @@ const styles = StyleSheet.create({
   title: { letterSpacing: -0.7 },
   subtitle: { lineHeight: 21, marginTop: 1 },
   card: { borderWidth: 1, padding: 17, gap: 14 },
+  columns: { flexDirection: 'row', alignItems: 'flex-start', gap: 14 },
+  column: { flex: 1, minWidth: 0, gap: 14 },
+  side: { width: 380, gap: 14, top: 20 },
+  tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  tile: { width: 'calc(50% - 5px)' as '50%' },
+  rows: { flexDirection: 'row', flexWrap: 'wrap' },
+  rowsCell: { width: '50%' },
   sectionTitle: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 },
   count: { minWidth: 22, height: 22, borderRadius: 11, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
   fieldWrap: { gap: 7 },
@@ -756,6 +817,7 @@ const styles = StyleSheet.create({
   statIcon: { width: 32, height: 32, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
   sheetTall: { height: '88%' },
   sheet: { maxHeight: '88%', borderTopLeftRadius: 26, borderTopRightRadius: 26, borderWidth: 1, borderBottomWidth: 0, paddingTop: 8 },
+  sheetWide: { width: 640, maxWidth: '94%', maxHeight: '86%', alignSelf: 'center', borderRadius: 22, borderBottomWidth: 1, paddingTop: 16 },
   grabber: { width: 40, height: 5, borderRadius: 3, alignSelf: 'center', marginBottom: 6 },
   sheetHeader: { flexDirection: 'row', alignItems: 'center', paddingLeft: 20, paddingRight: 8, paddingBottom: 10 },
   sheetImage: { width: 72, height: 72, borderRadius: 14, marginRight: 14 },

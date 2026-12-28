@@ -30,6 +30,8 @@ module.exports = ({ config }) => {
   }
   return {
     ...config,
+    // The web app inside the website is served from a folder of it (the website's scripts/build-app-view.mjs sets this).
+    ...(process.env.WEB_BASE_URL ? { experiments: { ...config.experiments, baseUrl: process.env.WEB_BASE_URL } } : {}),
     android: { ...config.android, googleServicesFile },
     extra: { ...config.extra, googleWebClientId: webClientId },
   };

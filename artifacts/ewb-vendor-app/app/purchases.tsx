@@ -3,13 +3,15 @@ import { StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { useColors } from '@/hooks/useColors';
 import { useLoadMore } from '@/hooks/useLoadMore';
+import { useWide } from '@/hooks/useWide';
 import { useDeleteInvoice } from '@/hooks/useDeleteInvoice';
 import { formatRupees, invoiceTotals, type Invoice } from '@/lib/domain';
 import { invoiceHtml, invoicePdfLabel, printHtml, shareHtmlAsPdf } from '@/lib/documents';
 import { inPeriod } from '@/lib/ledger';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
 import { useFinancialYear } from '@/state/financial-year';
-import { Button, Card, Chip, ChipRow, EmptyState, Heading, IconButton, LoadMore, Page, SearchBar, SectionTitle, SelectSheet, TextBlock, TotalBanner } from '@/components/AppUI';
+import { Button, Card, Chip, ChipRow, EmptyState, Heading, LoadMore, Page, SearchBar, SectionTitle, SelectSheet, SideBySide, TextBlock, Tiles, TotalBanner, WIDE_BODY } from '@/components/AppUI';
+import { BookTop, SALES_PURCHASE, YearChip } from '@/components/BookTop';
 import { useDialog } from '@/components/Dialog';
 import InvoiceCard from '@/components/InvoiceCard';
 
@@ -31,6 +33,7 @@ export default function PurchasesScreen() {
   const [partyPicker, setPartyPicker] = useState(false);
   const list = useLoadMore(PAGE);
   const deleteInvoice = useDeleteInvoice();
+  const wide = useWide();
 
   const parties = useMemo(() => {
     const byName = new Map<string, { name: string; count: number; total: number }>();
@@ -80,15 +83,15 @@ export default function PurchasesScreen() {
   };
 
   return (
-    <Page contentStyle={styles.page} tab={false} onRefresh={() => void store.syncNow()} refreshing={store.syncState === 'syncing'} onEndReached={() => list.more(filtered.length)}>
-      <View style={styles.top}>
-        <IconButton icon="arrow-left" accessibilityLabel="Go back" onPress={() => (router.canGoBack() ? router.back() : router.replace('/account'))} />
-      </View>
+    <Page contentStyle={wide ? { ...styles.page, ...WIDE_BODY } : styles.page} tab={false} onRefresh={() => void store.syncNow()} refreshing={store.syncState === 'syncing'} onEndReached={() => list.more(filtered.length)}>
+      <BookTop tabs={SALES_PURCHASE} />
       <Heading
         eyebrow="My business"
         title="Purchase"
         subtitle={`${allYears ? 'All years' : fy.range.label} · ${purchases.length} purchase bill${purchases.length === 1 ? '' : 's'}`}
+        right={<YearChip />}
       />
+      <SideBySide side={<>
       <TotalBanner
         label="Total purchase"
         amount={formatRupees(saved.reduce((sum, purchase) => sum + invoiceTotals(purchase).total, 0))}
@@ -106,14 +109,14 @@ export default function PurchasesScreen() {
       <View style={styles.quickActions}>
         <Button title="Add purchase" icon="plus" onPress={addPurchase} style={{ flex: 1 }} testID="purchase-new" />
       </View>
-
+      </>}>
       <SectionTitle title={party ? `Purchases from ${party}` : search ? 'Matching purchases' : 'All purchases'} count={filtered.length} />
       {filtered.length ? (
         <View style={{ gap: 10 }}>
           {party ? <TextBlock size={12} color={colors.mutedForeground}>{filtered.length} bill{filtered.length === 1 ? '' : 's'} · {formatRupees(total)}</TextBlock> : null}
-          {filtered.slice(0, list.limit).map((purchase) => (
+          <Tiles>{filtered.slice(0, list.limit).map((purchase) => (
             <InvoiceCard key={purchase.id} invoice={purchase} onPress={() => openPurchase(purchase)} onLongPress={() => void actions(purchase)} onMore={() => void actions(purchase)} />
-          ))}
+          ))}</Tiles>
           <LoadMore remaining={filtered.length - list.limit} loading={list.loading} onPress={() => list.more(filtered.length)} noun="more purchases" />
         </View>
       ) : (
@@ -128,6 +131,7 @@ export default function PurchasesScreen() {
           />
         </Card>
       )}
+      </SideBySide>
 
       <SelectSheet
         visible={partyPicker}
@@ -144,6 +148,5 @@ export default function PurchasesScreen() {
 
 const styles = StyleSheet.create({
   page: { gap: 16 },
-  top: { flexDirection: 'row' },
   quickActions: { flexDirection: 'row', gap: 10 },
 });

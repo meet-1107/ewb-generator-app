@@ -14,14 +14,12 @@ const FAQ = [
   { q: 'How long is an e-way bill valid?', a: 'One day for every 200 km (or part of it) for regular cargo, and one day per 20 km for over-dimensional cargo. Validity ends at midnight of the last day.' },
   { q: 'Can I change a bill after generating it?', a: 'You can update the vehicle (Part-B) while the bill is valid, extend validity within 8 hours of expiry, or cancel within 24 hours of generation. Other details cannot be changed — cancel and generate a new bill instead.' },
   { q: 'What does “Ready to generate” mean?', a: 'The invoice passed our checks and is waiting for your review. Nothing is sent until you confirm on the review screen.' },
-  { q: 'Is PDF import accurate?', a: 'It reads the text in your PDF and suggests values with a confidence tag. Always check each field — scanned images without selectable text cannot be read.' },
   { q: 'Why do I see “Sandbox”?', a: 'The app is connected to a test provider. Bills it returns are not valid for moving goods. Your administrator connects a licensed GSP for live use.' },
 ];
 
 const PRIVACY = [
   ['Your account', 'Sign-in is handled by Firebase Authentication. We never see or store your password.'],
   ['Your business data', 'Invoices and saved details are stored on your device and synced to your private workspace. Other users cannot read them.'],
-  ['PDF imports', 'PDFs are processed in memory on our server to suggest values and are not stored.'],
   ['Government portals', 'We never ask for your GST or e-way bill portal password or OTP. Provider credentials stay on our servers.'],
   ['Deletion & export', 'Export everything from Account › Backup & security › Save backup file. Request deletion from Account; records the law requires us to keep are retained only for that period.'],
 ];

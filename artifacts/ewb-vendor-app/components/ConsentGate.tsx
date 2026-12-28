@@ -100,7 +100,7 @@ function ConsentScreen({ onAccepted, onSignOut }: { onAccepted: () => void; onSi
         {[
           'We use your business, invoice and e-way bill details only to run the app for you.',
           'Your e-way bill portal login is stored encrypted and used only to file bills you ask for.',
-          'Payments are handled by Razorpay; we never see your card or UPI PIN.',
+          'Google Play takes the payment for a plan; we never see your card or UPI PIN.',
           'You can export your data or ask us to delete your account at any time.',
         ].map((line) => (
           <View key={line} style={styles.point}>

@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Button, Card, Chip, ChipRow, Divider, EmptyState, ListRow, ScreenHeader, SearchBar, StatusPill, TextBlock, type Tone } from '@/components/AppUI';
+import { Button, Card, Chip, ChipRow, EmptyState, ListRow, Rows, ScreenHeader, SearchBar, StatusPill, TextBlock, WIDE_BODY, type Tone } from '@/components/AppUI';
 import { AccountButton } from '@/components/Brand';
 import { useColors } from '@/hooks/useColors';
+import { useWide } from '@/hooks/useWide';
+import { EMBEDDED } from '@/lib/embed';
 import { formatInr, relativeTime } from '@/lib/domain';
 import { orderBuyer, orderState, orderTotals, orderUnitsText, type CatalogueOrder, type OrderState } from '@/lib/orders';
 import { useAppStore } from '@/state/app-store';
@@ -36,6 +38,7 @@ export const ORDER_PILL: Record<OrderState, { label: string; tone: Tone }> = {
 export default function OrderList({ tab = false }: { tab?: boolean }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const wide = useWide();
   const store = useAppStore();
   const [filter, setFilter] = useState<Filter>('open');
   const [query, setQuery] = useState('');
@@ -70,7 +73,7 @@ export default function OrderList({ tab = false }: { tab?: boolean }) {
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <ScreenHeader back={!tab} title="Customer orders" subtitle={fresh ? `${fresh} new · from your catalogue link` : 'From your catalogue link'} right={tab ? <AccountButton /> : undefined} />
       <ScrollView
-        contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + (tab ? 120 : 40) }]}
+        contentContainerStyle={[styles.body, wide && WIDE_BODY, { paddingBottom: insets.bottom + (tab && !EMBEDDED ? 120 : 40) }]}
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={colors.primary} colors={[colors.primary]} />}
       >
@@ -87,12 +90,7 @@ export default function OrderList({ tab = false }: { tab?: boolean }) {
             ) : null}
             {shown.length ? (
               <Card style={styles.flush}>
-                {shown.map(({ order, state }, index) => (
-                  <React.Fragment key={order.id}>
-                    {index ? <Divider inset={64} /> : null}
-                    <OrderRow order={order} state={state} />
-                  </React.Fragment>
-                ))}
+                <Rows>{shown.map(({ order, state }) => <OrderRow key={order.id} order={order} state={state} />)}</Rows>
               </Card>
             ) : (
               <Card><EmptyState icon="shopping-bag" title={query ? 'No matches' : filter === 'open' ? 'No open orders' : 'Nothing here'} body={query ? 'Try another search.' : filter === 'open' ? 'Orders you have not converted or rejected show here.' : 'Orders show here as you work on them.'} /></Card>

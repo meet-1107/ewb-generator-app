@@ -4,9 +4,11 @@ import { router } from 'expo-router';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Button, Card, Divider, EmptyState, Field, IconButton, ListRow, LoadMore, MoneyField, ScreenHeader, SearchBar, Segmented, SelectField, Sheet, StatusPill, TextBlock } from '@/components/AppUI';
+import { Button, Card, Divider, EmptyState, Field, IconButton, ListRow, LoadMore, MoneyField, Rows, ScreenHeader, SearchBar, Segmented, SelectField, Sheet, StatusPill, TextBlock, WIDE_BODY } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { useColors } from '@/hooks/useColors';
+import { useWide } from '@/hooks/useWide';
+import { EMBEDDED } from '@/lib/embed';
 import { useGstinVerify } from '@/hooks/useGstinVerify';
 import { usePlan } from '@/hooks/usePlan';
 import { useTransporterLookup } from '@/hooks/useTransporterLookup';
@@ -51,6 +53,7 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
   const dialog = useDialog();
   const [query, setQuery] = useState('');
   const list = useLoadMore(20);
+  const wide = useWide();
   const tabs = TABS[kind];
   const [side, setSide] = useState(0);
   const label = tabs?.[side]?.label ?? meta.title;
@@ -210,8 +213,13 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
-      <ScreenHeader back={!tab} title={meta.title} subtitle={kind === 'products' && manyFirms && firmName ? `${firmName} · ${items.length} saved` : `${items.length} saved · synced to your account`} right={tab ? <AccountButton /> : undefined} />
-      <KeyboardAwareScrollViewCompat contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + (tab ? 180 : 100) }]} keyboardShouldPersistTaps="handled" onScroll={(event) => { if (nearEnd(event.nativeEvent)) list.more(listed); }} scrollEventThrottle={120}>
+      <ScreenHeader back={!tab} title={meta.title} subtitle={kind === 'products' && manyFirms && firmName ? `${firmName} · ${items.length} saved` : `${items.length} saved · synced to your account`} right={EMBEDDED ? (
+        <View style={styles.headButtons}>
+          {wide && kind === 'products' ? <Button title="Bulk upload (CSV)" icon="upload" size="sm" variant="outline" onPress={() => router.push('/import-products')} testID="head-import" /> : null}
+          <Button title={`Add ${singular}`} icon="plus" size="sm" onPress={() => void add()} testID={`add-${meta.singular}`} />
+        </View>
+      ) : tab ? <AccountButton /> : undefined} />
+      <KeyboardAwareScrollViewCompat contentContainerStyle={[styles.body, wide && WIDE_BODY, { paddingBottom: EMBEDDED ? 32 : insets.bottom + (tab ? 180 : 100) }]} keyboardShouldPersistTaps="handled" onScroll={(event) => { if (nearEnd(event.nativeEvent)) list.more(listed); }} scrollEventThrottle={120}>
         {tabs ? <Segmented options={tabs.map((tab, which) => ({ value: String(which), label: `${tab.label} · ${counts[which]}` }))} value={String(side)} onChange={(value) => { setSide(Number(value)); setQuery(''); list.reset(); }} /> : null}
         {kind === 'products' ? (
           <Card style={{ padding: 0, gap: 0 }}>
@@ -219,7 +227,7 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
               <ListRow icon="book-open" title={side ? 'Services catalogue' : 'Catalogue'} detail="A PDF with your logo, photos and rates, to share on WhatsApp" onPress={() => router.push({ pathname: '/catalogue', params: { kind: side ? 'service' : 'goods' } })} testID="open-catalogue" />
               <Divider inset={64} />
             </> : null}
-            <ListRow icon="upload" title="Import from a CSV file" detail="Many products at once: rate, HSN, stock, SKU and variants" onPress={() => router.push('/import-products')} testID="open-import" />
+            <ListRow icon="upload" title="Bulk upload (CSV file)" detail="Many products at once: rate, HSN, stock, SKU and variants" onPress={() => router.push('/import-products')} testID="open-import" />
           </Card>
         ) : null}
         {items.length > 5 ? <SearchBar value={query} onChangeText={(value) => { setQuery(value); list.reset(); }} placeholder={`Search ${label.toLowerCase()}`} /> : null}
@@ -227,9 +235,8 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
           <ProductGroups groups={groups} shown={list.limit} stockOn={stockOn} closed={hiddenGroups} onToggle={searching ? undefined : setClosed} render={(product) => <ProductRow product={product} icon={icon} scope={store.photoScope} grouped onPress={() => openProduct(product)} onStock={stockOn ? () => setStocking(product.id) : undefined} />} />
         ) : filtered.length ? (
           <Card style={{ padding: 0, gap: 0 }}>
-            {filtered.slice(0, list.limit).map((item, index) => (
+            <Rows>{filtered.slice(0, list.limit).map((item) => (
               <React.Fragment key={item.id}>
-                {index ? <Divider inset={64} /> : null}
                 {kind === 'products' ? (
                   <ProductRow product={item as Product} icon={icon} scope={store.photoScope} onPress={() => openProduct(item as Product)} onStock={stockOn ? () => setStocking(item.id) : undefined} />
                 ) : <ListRow
@@ -240,7 +247,7 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
                   onPress={() => { setErrors({}); setDraft({ ...(item as unknown as Draft) }); }}
                 />}
               </React.Fragment>
-            ))}
+            ))}</Rows>
           </Card>
         ) : null}
         {filtered.length ? <LoadMore remaining={listed - list.limit} loading={list.loading} onPress={() => list.more(listed)} noun={`more ${label.toLowerCase()}`} /> : (
@@ -248,7 +255,7 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
         )}
       </KeyboardAwareScrollViewCompat>
 
-      <Pressable
+      {EMBEDDED ? null : <Pressable
         onPress={() => void add()}
         accessibilityRole="button"
         accessibilityLabel={`Add ${singular}`}
@@ -257,7 +264,7 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
       >
         <Feather name="plus" size={20} color={colors.primaryForeground} />
         <TextBlock size={15} weight="bold" color={colors.primaryForeground}>{`Add ${singular}`}</TextBlock>
-      </Pressable>
+      </Pressable>}
 
       <Sheet visible={addChoice} onClose={() => setAddChoice(false)} title={`Add ${singular} to ${firmName}`}>
         <View style={{ paddingHorizontal: 18, paddingBottom: 8, gap: 10 }}>
@@ -351,6 +358,7 @@ export default function SavedDetails({ kind, tab = false }: { kind: Kind; tab?: 
 const styles = StyleSheet.create({
   fab: { position: 'absolute', right: 18, height: 52, borderRadius: 26, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center', gap: 8, shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 },
   body: { padding: 16, gap: 14, maxWidth: 720, width: '100%', alignSelf: 'center' },
+  headButtons: { flexDirection: 'row', gap: 8, paddingRight: 8 },
   owner: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9 },
   rates: { borderWidth: 1, borderRadius: 12, overflow: 'hidden' },
   stockRow: { flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10 },
@@ -457,12 +465,7 @@ function ProductGroups({ groups, shown, stockOn, closed, onToggle, render }: { g
                         {arrow(subClosed)}
                       </Pressable>
                     ) : null}
-                    {visible.map((product, index) => (
-                      <React.Fragment key={product.id}>
-                        {index ? <Divider inset={64} /> : null}
-                        {render(product)}
-                      </React.Fragment>
-                    ))}
+                    <Rows>{visible.map((product) => <React.Fragment key={product.id}>{render(product)}</React.Fragment>)}</Rows>
                   </React.Fragment>
                 ))}
               </Card>
@@ -508,7 +511,7 @@ function stockAfter(current: number, mode: StockMode, text: string) {
  * Adjust a product's stock from the list: add what came in, take off what went out, or set what was counted.
  * A product with variants is adjusted variant by variant. Stock never goes below 0.
  */
-function StockSheet({ product, moves, onClose }: { product: Product | undefined; moves: Map<string, number>; onClose: () => void }) {
+export function StockSheet({ product, moves, onClose }: { product: Product | undefined; moves: Map<string, number>; onClose: () => void }) {
   const colors = useColors();
   const store = useAppStore();
   const dialog = useDialog();
@@ -637,7 +640,7 @@ function VariantRates({ product, scope, onClose, onEdit, onStock }: { product: P
 }
 
 /** A saved product: its photo when it has one, item code, HSN, GST and rate, then its category and variants, and its stock with `onStock` (absent while Stock is turned off). */
-function ProductRow({ product, icon, scope, grouped, onPress, onStock }: { product: Product; icon: 'package' | 'briefcase' | 'users' | 'truck'; scope: string | null; grouped?: boolean; onPress: () => void; onStock?: () => void }) {
+export function ProductRow({ product, icon, scope, grouped, onPress, onStock }: { product: Product; icon: 'package' | 'briefcase' | 'users' | 'truck'; scope: string | null; grouped?: boolean; onPress: () => void; onStock?: () => void }) {
   const colors = useColors();
   const photo = usePhoto(scope, product.id, product.photoAt);
   const service = isServiceProduct(product);

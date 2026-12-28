@@ -8,6 +8,7 @@ import {
   Button,
   Card,
   Checkbox,
+  Columns,
   Field,
   IconButton,
   KeyValue,
@@ -20,13 +21,16 @@ import {
   Sheet,
   StatusPill,
   TextBlock,
+  WIDE_BODY,
 } from '@/components/AppUI';
 import { useDialog } from '@/components/Dialog';
 import { DateField } from '@/components/DateField';
 import { InvoicePreview } from '@/components/InvoicePreview';
 import { InvoiceProducts } from '@/components/InvoiceProducts';
 import { InvoiceCharges } from '@/components/InvoiceCharges';
+import { OpensOnWebsite } from '@/components/WebsiteBridge';
 import { api } from '@/lib/api';
+import { EMBEDDED } from '@/lib/embed';
 import { useColors } from '@/hooks/useColors';
 import { useGstinVerify } from '@/hooks/useGstinVerify';
 import { useTransporterLookup } from '@/hooks/useTransporterLookup';
@@ -35,6 +39,7 @@ import { useAskStock } from '@/hooks/useAskStock';
 import { usePlan } from '@/hooks/usePlan';
 import { isGstInvoice } from '@/lib/plan';
 import { useStockOn } from '@/state/stock';
+import { useWide } from '@/hooks/useWide';
 import {
   expectedSupplyType,
   financialYear,
@@ -78,7 +83,7 @@ import {
 } from '@/lib/domain';
 import { invoiceBrand, invoiceHtml, invoicePdfLabel, printHtml, shareHtmlAsPdf } from '@/lib/documents';
 import { currentEinvoice, einvoiceApplies, einvoiceLocks, hasEinvoice } from '@/lib/einvoice';
-import { useAppStore } from '@/state/app-store';
+import { useAppSelector, useAppStore } from '@/state/app-store';
 
 const stateOptions = STATES.map((state) => ({ value: state.name, label: state.name, detail: `Code ${state.code}` }));
 const sectionOrder = (invoice: Invoice): Section[] =>
@@ -98,7 +103,14 @@ const toSide = (side: Side, details: PartyDetails): Partial<Invoice> => ({
   [`${side}Name`]: details.name, [`${side}Gstin`]: details.gstin, [`${side}Address`]: details.address, [`${side}State`]: details.state, [`${side}Pincode`]: details.pincode,
 });
 
-export default function InvoiceEditorScreen() {
+export default function InvoiceScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  // The website has its own page for an invoice, but none for a purchase bill.
+  const purchase = useAppSelector((store) => store.invoices.some((item) => item.id === id && isPurchase(item)));
+  return EMBEDDED && !purchase ? <OpensOnWebsite /> : <InvoiceEditor />;
+}
+
+function InvoiceEditor() {
   // view=1: opened from the invoice list, so show the saved invoice as a preview first.
   const { id, view } = useLocalSearchParams<{ id: string; view?: string }>();
   const colors = useColors();
@@ -110,6 +122,7 @@ export default function InvoiceEditorScreen() {
   const banks = store.business?.bankAccounts ?? [];
   const dialog = useDialog();
   const deleteInvoice = useDeleteInvoice();
+  const wide = useWide();
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [open, setOpen] = useState<Record<Section, boolean>>({ seller: false, buyer: true, invoice: true, items: true, charges: false, transport: false });
   const [attempted, setAttempted] = useState(false);
@@ -1075,16 +1088,22 @@ export default function InvoiceEditorScreen() {
     ),
   };
 
+  const order = sectionOrder(invoice);
+  /** On a computer: who, number and date on the left; the products and what follows on the right. */
+  const besides: Section[] = ['seller', 'buyer', 'invoice'];
+
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       {header}
-      <KeyboardAwareScrollViewCompat style={{ flex: 1 }} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" bottomOffset={110}>
+      <KeyboardAwareScrollViewCompat style={{ flex: 1 }} contentContainerStyle={[styles.body, wide && WIDE_BODY]} keyboardShouldPersistTaps="handled" bottomOffset={110}>
         {purchase ? null : <ProgressSteps steps={['Invoice', 'Review EWB', 'Generated']} current={0} />}
         {irnLocked ? <Notice tone="warning" title="This invoice has an e-invoice" body="Change only the transport details for the e-way bill. Other changes would not match the IRN." /> : null}
         {invoice.extraction && !invoice.extraction.confirmed ? (
           <Notice tone="warning" title="Check the values read from your PDF" body={`From ${invoice.sourceFileName ?? 'your PDF'}. Fields tagged “Please check” or “Uncertain” need a careful look — nothing is used until you review it.`} />
         ) : null}
-        {sectionOrder(invoice).map((section) => sections[section])}
+        {wide
+          ? <Columns left={order.filter((section) => besides.includes(section)).map((section) => sections[section])} right={order.filter((section) => !besides.includes(section)).map((section) => sections[section])} />
+          : order.map((section) => sections[section])}
         {/* Bank details are where your buyers pay you: not on a purchase. */}
         {purchase ? null : banks.length ? (
           <SelectField

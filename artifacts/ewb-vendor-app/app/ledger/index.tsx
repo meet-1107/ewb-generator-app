@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
-import { Card, Chip, ChipRow, EmptyState, Heading, IconButton, LoadMore, Page, SearchBar, SectionTitle } from '@/components/AppUI';
+import { Card, Chip, ChipRow, EmptyState, Heading, LoadMore, Page, SearchBar, SectionTitle, SideBySide, WIDE_BODY } from '@/components/AppUI';
+import { BookTop, YearChip } from '@/components/BookTop';
 import { BalanceHero, MoneyRow, RowsCard } from '@/components/LedgerUI';
 import { useLoadMore } from '@/hooks/useLoadMore';
+import { useWide } from '@/hooks/useWide';
 import { formatDate, formatInr, today } from '@/lib/domain';
 import { partySummaries, scopedEntries } from '@/lib/ledger';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
@@ -20,6 +22,7 @@ export default function PartyLedgerScreen() {
   const [filter, setFilter] = useState<Filter>('all');
   const list = useLoadMore(PAGE);
   const fy = useFinancialYear();
+  const wide = useWide();
   // Balances as at the end of the selected year (today, for the current year): each closing is the next year's opening.
   const asOf = fy.isCurrent ? today() : fy.range.to;
 
@@ -35,9 +38,10 @@ export default function PartyLedgerScreen() {
   });
 
   return (
-    <Page contentStyle={styles.page} tab={false} onRefresh={() => void store.syncNow()} refreshing={store.syncState === 'syncing'} onEndReached={() => list.more(shown.length)}>
-      <View style={styles.top}><IconButton icon="arrow-left" accessibilityLabel="Go back" onPress={() => (router.canGoBack() ? router.back() : router.replace('/account'))} /></View>
-      <Heading eyebrow="My business" title="Party ledger" subtitle={`${fy.range.label} · ${parties.length} part${parties.length === 1 ? 'y' : 'ies'}`} />
+    <Page contentStyle={wide ? { ...styles.page, ...WIDE_BODY } : styles.page} tab={false} onRefresh={() => void store.syncNow()} refreshing={store.syncState === 'syncing'} onEndReached={() => list.more(shown.length)}>
+      <BookTop />
+      <Heading eyebrow="My business" title="Party ledger" subtitle={`${fy.range.label} · ${parties.length} part${parties.length === 1 ? 'y' : 'ies'}`} right={<YearChip />} />
+      <SideBySide side={<>
       <BalanceHero label={`Outstanding · as on ${formatDate(asOf)}`} split={[{ label: 'To receive', value: formatInr(toReceive) }, { label: 'To pay', value: formatInr(toPay) }]} testID="ledger-total" />
       <SearchBar value={search} onChangeText={(value) => { setSearch(value); list.reset(); }} placeholder="Party name or GSTIN" testID="ledger-search" />
       <ChipRow>
@@ -45,6 +49,7 @@ export default function PartyLedgerScreen() {
           <Chip key={value} label={label} selected={filter === value} onPress={() => { setFilter(value); list.reset(); }} />
         ))}
       </ChipRow>
+      </>}>
       <SectionTitle title={filter === 'all' ? 'All parties' : filter === 'receive' ? 'To receive' : filter === 'pay' ? 'To pay' : 'Settled'} count={shown.length} />
       {shown.length ? (
         <View style={{ gap: 8 }}>
@@ -70,11 +75,11 @@ export default function PartyLedgerScreen() {
           <EmptyState icon="book-open" title={parties.length ? 'No matching parties' : 'No parties yet'} body="The ledger fills in by itself: sales invoices are amounts to receive, purchase bills amounts to pay, and payments in Bank or Cash entry clear them." />
         </Card>
       )}
+      </SideBySide>
     </Page>
   );
 }
 
 const styles = StyleSheet.create({
   page: { gap: 14 },
-  top: { flexDirection: 'row' },
 });

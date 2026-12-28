@@ -1,15 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { Pressable, Share, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, Share, StyleSheet, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Button, Card, EmptyState, IconButton, MoneyField, Page, Segmented, Sheet, TextBlock } from '@/components/AppUI';
+import { Button, Card, EmptyState, IconButton, MoneyField, Page, Segmented, Sheet, SideBySide, TextBlock, WIDE_BODY } from '@/components/AppUI';
 import { useLoadMore } from '@/hooks/useLoadMore';
 import { DateField } from '@/components/DateField';
 import { useDialog } from '@/components/Dialog';
 import { draftFromEntry, EntrySheet, newDraft, type EntryDraft } from '@/components/EntrySheet';
 import { BalanceHero } from '@/components/LedgerUI';
 import { useColors } from '@/hooks/useColors';
+import { useWide } from '@/hooks/useWide';
 import { businessForGstin, formatDate, formatInr, today } from '@/lib/domain';
-import { shareHtmlAsPdf } from '@/lib/documents';
+import { PDF_BUTTON, shareHtmlAsPdf } from '@/lib/documents';
 import { CASH, drCr, partyKey, partyStatement, partyStatementForRange, scopedEntries } from '@/lib/ledger';
 import { usePlan } from '@/hooks/usePlan';
 import { useAppStore, useScopedRecords } from '@/state/app-store';
@@ -36,6 +37,8 @@ export default function PartyStatementScreen() {
   /** The latest lines first come into view; older ones load on request (the PDF always has every line). */
   const list = useLoadMore(30);
   const [opening, setOpening] = useState<{ id?: string; createdAt?: string; amountPaise: number; side: 'receive' | 'pay'; date: string } | null>(null);
+  const plan = usePlan();
+  const wide = useWide();
   const back = () => (router.canGoBack() ? router.back() : router.replace('/ledger'));
 
   if (!statement) {
@@ -62,7 +65,6 @@ export default function PartyStatementScreen() {
     setDraft(draftFromEntry(entry));
   };
 
-  const plan = usePlan();
   const saveOpening = async () => {
     if (!opening) return;
     await store.saveEntry({ id: opening.id, createdAt: opening.createdAt, kind: 'opening', account: '', amountPaise: opening.side === 'pay' ? -opening.amountPaise : opening.amountPaise, date: opening.date, partyName: statement.name, partyGstin: statement.gstin || undefined, gstin: store.activeGstin || undefined });
@@ -100,21 +102,40 @@ export default function PartyStatementScreen() {
     const message = balance > 0
       ? `Dear ${statement.name},\nYour balance with ${business?.name ?? 'us'} is ${formatInr(balance)} as on ${formatDate(asOf)}. Kindly arrange the payment at the earliest.\nThank you.`
       : `Dear ${statement.name},\nAs per our books, ${formatInr(Math.abs(balance))} is payable by ${business?.name ?? 'us'} as on ${formatDate(asOf)}.`;
-    try { await Share.share({ message }); } catch { dialog.toast('Could not open the share options', 'danger'); }
+    try {
+      // Many computers have no share window: the message is copied to paste in WhatsApp or an email.
+      if (Platform.OS === 'web' && !navigator.share) {
+        await navigator.clipboard.writeText(message);
+        dialog.toast('Reminder copied. Paste it in WhatsApp or an email.', 'success');
+      } else await Share.share({ message });
+    } catch (error) {
+      if ((error as Error).name !== 'AbortError') dialog.toast('Could not open the share options', 'danger');
+    }
   };
 
+  const buttons = (
+    <>
+      <View style={{ flexDirection: 'row', gap: 10 }}>
+        <Button title="Record payment" icon={balance < 0 ? 'arrow-up-right' : 'arrow-down-left'} onPress={recordPayment} style={{ flex: 1.3 }} testID="ledger-record" />
+        <Button title="Remind" icon="message-circle" variant="outline" onPress={() => void remind()} style={{ flex: 1 }} />
+      </View>
+      <Button title={Platform.OS === 'web' ? 'Download statement PDF' : 'Share statement PDF'} icon={Platform.OS === 'web' ? PDF_BUTTON.icon : 'file-text'} variant="outline" onPress={() => void sharePdf()} />
+    </>
+  );
+
   return (
-    <Page contentStyle={styles.page} tab={false} onRefresh={() => void store.syncNow()} refreshing={store.syncState === 'syncing'}>
+    <Page contentStyle={wide ? { ...styles.page, ...WIDE_BODY } : styles.page} tab={false} onRefresh={() => void store.syncNow()} refreshing={store.syncState === 'syncing'}>
       <View style={styles.top}>
         <IconButton icon="arrow-left" accessibilityLabel="Go back" onPress={back} />
         <View style={{ flex: 1 }} />
-        <IconButton icon="share-2" accessibilityLabel="Share statement PDF" onPress={() => void sharePdf()} />
+        <IconButton icon={PDF_BUTTON.icon} accessibilityLabel="Share statement PDF" onPress={() => void sharePdf()} />
       </View>
       <View>
         <TextBlock size={11} weight="bold" color={colors.mutedForeground} style={{ letterSpacing: 1 }}>PARTY LEDGER</TextBlock>
         <TextBlock size={22} weight="bold">{statement.name}</TextBlock>
         {statement.gstin ? <TextBlock size={12} color={colors.mutedForeground}>{statement.gstin}</TextBlock> : null}
       </View>
+      <SideBySide side={<>
       <BalanceHero
         label={balance > 0 ? 'Balance · to receive' : balance < 0 ? 'Balance · to pay' : 'Balance · settled'}
         amount={`${formatInr(Math.abs(balance))} ${drCr(balance)}`}
@@ -123,6 +144,8 @@ export default function PartyStatementScreen() {
         onAction={() => void plan.allow('document').then((ok) => { if (ok) setOpening({ amountPaise: 0, side: 'receive', date: fy.range.from }); })}
       />
 
+      {wide ? buttons : null}
+      </>}>
       <View style={[styles.table, { backgroundColor: colors.card, borderColor: colors.border }]}>
         <View style={[styles.tr, { backgroundColor: colors.muted }]}>
           <TextBlock size={10} weight="bold" color={colors.mutedForeground} style={styles.left}>DATE · DETAILS</TextBlock>
@@ -164,12 +187,8 @@ export default function PartyStatementScreen() {
         </View>
       </View>
       <TextBlock size={11} color={colors.mutedForeground}>Dr = amount to receive (sales). Cr = payments received, or purchases from this party. Bal = running balance.</TextBlock>
-
-      <View style={{ flexDirection: 'row', gap: 10 }}>
-        <Button title="Record payment" icon={balance < 0 ? 'arrow-up-right' : 'arrow-down-left'} onPress={recordPayment} style={{ flex: 1.3 }} testID="ledger-record" />
-        <Button title="Remind" icon="message-circle" variant="outline" onPress={() => void remind()} style={{ flex: 1 }} />
-      </View>
-      <Button title="Share statement PDF" icon="file-text" variant="outline" onPress={() => void sharePdf()} />
+      </SideBySide>
+      {wide ? null : buttons}
 
       <EntrySheet draft={draft} onClose={() => setDraft(null)} chooseAccount />
 

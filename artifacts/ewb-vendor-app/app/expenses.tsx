@@ -2,13 +2,15 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
-import { Button, Card, Chip, ChipRow, EmptyState, Field, Heading, IconButton, LoadMore, MoneyField, Page, SectionTitle, Segmented, SelectField, Sheet, TextBlock } from '@/components/AppUI';
+import { Button, Card, Chip, ChipRow, EmptyState, Field, Heading, LoadMore, MoneyField, Page, SectionTitle, Segmented, SelectField, Sheet, SideBySide, TextBlock, WIDE_BODY } from '@/components/AppUI';
+import { BookTop, YearChip } from '@/components/BookTop';
 import { DateField } from '@/components/DateField';
 import { useDialog } from '@/components/Dialog';
 import { BalanceHero, MoneyRow, RowsCard } from '@/components/LedgerUI';
 import { useColors } from '@/hooks/useColors';
 import { usePlan } from '@/hooks/usePlan';
 import { useLoadMore } from '@/hooks/useLoadMore';
+import { useWide } from '@/hooks/useWide';
 import { formatDate, formatInr } from '@/lib/domain';
 import { accountLabel, CASH, categoryIcon, EXPENSE_CATEGORIES, gstIncluded, inPeriod, periodRange, PERIODS, scopedEntries, type Entry, type Period } from '@/lib/ledger';
 import { useAppStore } from '@/state/app-store';
@@ -44,6 +46,7 @@ export default function ExpensesScreen() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const list = useLoadMore(PAGE);
+  const wide = useWide();
 
   const expenses = useMemo(() => scopedEntries(store.entries, store.activeGstin).filter((entry) => entry.kind === 'expense').sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)), [store.entries, store.activeGstin]);
   const range = period === 'fy' ? fy.range : periodRange(period);
@@ -125,9 +128,10 @@ export default function ExpensesScreen() {
   };
 
   return (
-    <Page contentStyle={styles.page} tab={false} onRefresh={() => void store.syncNow()} refreshing={store.syncState === 'syncing'} onEndReached={() => list.more(shown.length)}>
-      <View style={styles.top}><IconButton icon="arrow-left" accessibilityLabel="Go back" onPress={() => (router.canGoBack() ? router.back() : router.replace('/account'))} /></View>
-      <Heading eyebrow="My business" title="Expenses" />
+    <Page contentStyle={wide ? { ...styles.page, ...WIDE_BODY } : styles.page} tab={false} onRefresh={() => void store.syncNow()} refreshing={store.syncState === 'syncing'} onEndReached={() => list.more(shown.length)}>
+      <BookTop />
+      <Heading eyebrow="My business" title="Expenses" right={<YearChip />} />
+      <SideBySide side={<>
       <BalanceHero label={`Expenses · ${range.label}`} amount={formatInr(total)} detail={`${inRange.length} entr${inRange.length === 1 ? 'y' : 'ies'}${gst ? ` · GST input ${formatInr(gst)}` : ''}`} testID="expense-total" />
       <ChipRow>{PERIODS.map((item) => <Chip key={item.value} label={item.value === 'fy' ? fy.range.label : item.label} selected={period === item.value} onPress={() => { setPeriod(item.value); setCategory(''); list.reset(); }} />)}</ChipRow>
 
@@ -152,7 +156,7 @@ export default function ExpensesScreen() {
       ) : null}
 
       <Button title="Add expense" icon="plus" onPress={openNew} testID="expense-add" />
-
+      </>}>
       <SectionTitle title={category ? `${category} · ${range.label}` : range.label} count={shown.length} />
       {shown.length ? (
         <View style={{ gap: 8 }}>
@@ -175,6 +179,7 @@ export default function ExpensesScreen() {
       ) : (
         <Card><EmptyState icon="file-minus" title={expenses.length ? `No expenses in ${range.label}` : 'No expenses yet'} body="Record rent, salary, transport and other spending. Paid by cash, it comes out of Cash entry; paid by bank, out of that bank." /></Card>
       )}
+      </SideBySide>
 
       <Sheet
         visible={Boolean(draft) && !away}
@@ -244,7 +249,6 @@ export default function ExpensesScreen() {
 
 const styles = StyleSheet.create({
   page: { gap: 14 },
-  top: { flexDirection: 'row' },
   bar: { height: 9, borderRadius: 9, overflow: 'hidden', flexDirection: 'row' },
   legend: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 3, paddingHorizontal: 6, borderRadius: 8 },
