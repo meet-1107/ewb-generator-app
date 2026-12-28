@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Keyboard, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Keyboard, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 /**
  * Drops focus from the invoice field typed in last (e.g. the invoice number) before a sheet
@@ -7,6 +7,11 @@ import { Keyboard, Pressable, StyleSheet, TextInput, View } from 'react-native';
  * up to that field, away from the products the user was adding.
  */
 function releaseFocus() {
+  // The browser build has no currentlyFocusedInput; there the field with the cursor is the page's active element.
+  if (Platform.OS === 'web') {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    return;
+  }
   const focused = TextInput.State.currentlyFocusedInput();
   if (focused) TextInput.State.blurTextInput(focused);
   Keyboard.dismiss();
