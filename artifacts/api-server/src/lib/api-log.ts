@@ -25,6 +25,8 @@ export type ApiCall = {
   invoiceId?: string;
   /** The e-way bill number the call returned, for generate calls. */
   ewbNumber?: string;
+  /** Our credits left at gstinapi.in after the call, when its answer says. */
+  creditsRemaining?: number;
 };
 
 export function outcomeFor(status: number): ApiOutcome {

@@ -168,12 +168,16 @@ All settings:
 | Generate e-way bill | `POST /v1/ewaybill` | 3 | 7 credits = ₹7 |
 | Part-B / vehicle | `POST /v1/ewaybill/update-vehicle` | 3 | 5 = ₹5 |
 | Consolidated e-way bill | `POST /v1/ewaybill/consolidated` | 3 | 5 = ₹5 |
-| Cancel | `POST /v1/ewaybill/cancel` | 3 | 5 = ₹5 |
+| Cancel | `POST /v1/ewaybill/cancel` | 2 | 5 = ₹5 |
 | Extend validity | `POST /v1/ewaybill/extend-validity` | 3 | 5 = ₹5 |
+| E-invoice (IRN), with its e-way bill | `POST /v1/einvoice` | 3 | see Plans |
+| Cancel an e-invoice | `POST /v1/einvoice/cancel` | 2 | see Plans |
+| Check e-invoice login | `POST /v1/einvoice/credentials/test` | free | free |
 
 How credits work:
 - Credits are held before each call and charged only if the action succeeds.
-- A rejection or outage refunds them automatically. gstinapi.in doesn't charge for rejections either.
+- A rejection or outage refunds them automatically. gstinapi.in charges nothing for an outage or a refused login; a document the portal refuses costs 1 credit there since 26 December 2026.
+- The admin panel's Analysis page turns these credits into rupees with `API_CREDIT_COST_PAISE` (what one gstinapi.in credit costs you; 50 = ₹0.50 if not set).
 - A generate that times out can be retried safely: gstinapi.in returns the original bill (`already_existed`), so a second bill is never created.
 
 ### Going live with e-way bills

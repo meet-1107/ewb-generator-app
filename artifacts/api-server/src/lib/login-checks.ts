@@ -27,19 +27,36 @@ export type LoginAttempt = {
 
 const MAX_KEPT = 40;
 
+/**
+ * A try of an e-invoice API login, kept apart from the e-way bill ones (the hints, verdicts and help emails for
+ * those never read it). `source`: the GSTIN's own e-invoice login, or its e-way bill login tried for e-invoices.
+ * `via`: saving a login, asking whether the e-way bill login works, or making or cancelling an e-invoice.
+ */
+export type EinvoiceLoginAttempt = LoginAttempt & { source: "einvoice" | "ewb"; via: "save" | "check" | "einvoice" };
+
 const fieldHash = (gstin: string, field: string, value: string) => loginFingerprint(gstin, `field:${field}`, value).slice(0, 16);
 
 export function passwordShape(password: string) {
   return { length: password.length, upper: /[A-Z]/.test(password), lower: /[a-z]/.test(password), digit: /\d/.test(password), special: /[^A-Za-z0-9]/.test(password) };
 }
 
+type AttemptInput = { gstin: string; username: string; password: string; outcome: string; portal?: string };
+
 /** Adds the attempt to the account (last 40) and to the admin log. Call inside withWorkspace. */
-export function noteAttempt(workspace: Workspace & { loginAttempts?: LoginAttempt[] }, input: { gstin: string; username: string; password: string; outcome: string; portal?: string }): LoginAttempt {
-  const list = (workspace.loginAttempts ??= []);
+export function noteAttempt(workspace: Workspace & { loginAttempts?: LoginAttempt[] }, input: AttemptInput): LoginAttempt {
+  return addAttempt((workspace.loginAttempts ??= []), input);
+}
+
+/** Adds a try of an e-invoice API login to the account (last 40). Call inside withWorkspace. */
+export function noteEinvoiceAttempt(workspace: Workspace, input: AttemptInput & Pick<EinvoiceLoginAttempt, "source" | "via">) {
+  return addAttempt((workspace.einvLoginAttempts ??= []), input, { source: input.source, via: input.via });
+}
+
+function addAttempt<T extends LoginAttempt>(list: T[], input: AttemptInput, extra?: Omit<T, keyof LoginAttempt>): T {
   const userHash = fieldHash(input.gstin, "user", input.username);
   const passHash = fieldHash(input.gstin, "pass", input.password);
   const previous = [...list].reverse().find((item) => item.gstin === input.gstin);
-  const attempt: LoginAttempt = {
+  const attempt = {
     at: new Date().toISOString(),
     gstin: input.gstin,
     username: input.username,
@@ -49,7 +66,8 @@ export function noteAttempt(workspace: Workspace & { loginAttempts?: LoginAttemp
     outcome: input.outcome,
     ...(input.portal ? { portal: input.portal.slice(0, 200) } : {}),
     ...(previous ? { changed: { username: previous.userHash !== userHash, password: previous.passHash !== passHash } } : {}),
-  };
+    ...extra,
+  } as T;
   list.push(attempt);
   if (list.length > MAX_KEPT) list.splice(0, list.length - MAX_KEPT);
   return attempt;

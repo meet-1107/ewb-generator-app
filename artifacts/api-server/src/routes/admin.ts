@@ -14,6 +14,9 @@ import { distanceConfigured } from "../lib/distance";
 import { gstinApiConfigured, gstinApiTestMode } from "../lib/gstinapi";
 import { creditPacks, creditPricePaise, fetchPaymentLink, razorpayConfigured } from "../lib/payments";
 import { givePlan, planView } from "../lib/account-plan";
+import { analysis, API_PRICES } from "../lib/admin-analysis";
+import { einvoiceLoginsOf, einvoiceRows, einvoicesOf, einvoiceSummary, einvoiceTriesOf, type EinvoiceLoginRow, type EinvoiceRow, type EinvoiceTryRow } from "../lib/admin-einvoices";
+import { ordersOf, productsOf, shopData, shopRowOf, shopSummary, type OrderRow, type ShopRow } from "../lib/admin-shop";
 import { boughtText, filterSubscriptions, planPaymentsOf, subscriptionRows, subscriptionSummary, type SubscriptionRow } from "../lib/admin-plans";
 import { planState } from "../lib/plan-facts";
 import { playBillingEnabled } from "../lib/play-billing";
@@ -373,7 +376,7 @@ router.get("/users/:uid", allow("users"), async (req, res) => {
   if (await metricsReady()) {
     // Only this account: its row is built from its own data.
     const uid = param(req, "uid");
-    const [account, loaded, suspended] = await Promise.all([directory().get(uid).catch(() => null), peekWorkspace(uid, { ewbs: true, requests: true, syncKeys: ["business/profile"], syncNames: ["invoices"] }), suspendedAccounts()]);
+    const [account, loaded, suspended] = await Promise.all([directory().get(uid).catch(() => null), peekWorkspace(uid, { ewbs: true, requests: true, einvoices: true, syncKeys: ["business/profile"], syncNames: ["invoices"] }), suspendedAccounts()]);
     if (!account && !loaded) return res.status(404).json({ error: "not_found", message: "No such user." });
     const result = rowFor(uid, account ?? undefined, loaded ?? undefined, suspended);
     user = result.row;
@@ -384,7 +387,7 @@ router.get("/users/:uid", allow("users"), async (req, res) => {
     const found = full.users.find((item) => item.uid === param(req, "uid"));
     if (!found) return res.status(404).json({ error: "not_found", message: "No such user." });
     user = found;
-    workspace = await peekWorkspace(user.uid, { ewbs: true, requests: true, syncKeys: ["business/profile"] });
+    workspace = await peekWorkspace(user.uid, { ewbs: true, requests: true, einvoices: true, syncKeys: ["business/profile"] });
     snap = full;
   }
   const calls = can(admin, "api") ? (await queryLogs("api_calls", { from: new Date(Date.now() - 90 * 86_400_000).toISOString(), limit: 20_000 })).filter((call) => call["workspaceId"] === user.uid) : null;
@@ -416,6 +419,9 @@ router.get("/users/:uid", allow("users"), async (req, res) => {
     api: calls ? { ...summarizeApi(calls), recent: calls.slice(0, 50) } : null,
     portalLogins: Object.values(workspace?.ewbCredentials ?? {}).map((credential) => ({ gstin: can(admin, "pii") ? credential.gstin : maskGstin(credential.gstin), updatedAt: credential.updatedAt })),
     loginAttempts: attemptsView(admin, workspace?.loginAttempts ?? []),
+    einvoices: workspace ? einvoicesOf(user.uid, workspace).map((row) => einvoiceView(admin, row, users)) : [],
+    einvoiceLogins: workspace ? einvoiceLoginsOf(user.uid, workspace).map((row) => einvoiceLoginView(admin, row, users)) : [],
+    einvoiceTries: workspace ? einvoiceTriesOf(user.uid, workspace).map((row) => einvoiceLoginView(admin, row, users)) : [],
     audit: can(admin, "audit") ? { workspace: [...(workspace?.audit ?? [])].reverse().slice(0, 100), admin: (await queryLogs("admin_audit", { limit: 5000 })).filter((event) => event["target"] === user.uid).slice(0, 100) } : null,
   });
 });
@@ -572,6 +578,181 @@ router.get("/ewbs/:uid/:id", allow("ewbs"), async (req, res) => {
     ledger: can(admin, "credits") ? workspace.wallet.ledger.filter((entry) => entry.targetId === ewb.id || entry.ewbNumber === ewb.ewbNumber) : null,
     apiCalls: calls,
   });
+});
+
+/* ---------- E-invoices (IRN) and their API logins ---------- */
+
+/** Who the account is, for lists of its records. */
+function ownerOf(admin: AdminIdentity, uid: string, users: Map<string, UserRow>) {
+  const user = users.get(uid);
+  return { userEmail: can(admin, "pii") ? user?.email ?? null : maskEmail(user?.email ?? null), businessName: user?.businessName ?? null };
+}
+
+function einvoiceView(admin: AdminIdentity, row: EinvoiceRow, users: Map<string, UserRow>) {
+  const owner = ownerOf(admin, row.uid, users);
+  if (can(admin, "pii")) return { ...row, ...owner };
+  return { ...row, ...owner, sellerGstin: maskGstin(row.sellerGstin), buyerGstin: maskGstin(row.buyerGstin), buyerName: "•••" };
+}
+
+function einvoiceLoginView<T extends EinvoiceLoginRow | EinvoiceTryRow>(admin: AdminIdentity, row: T, users: Map<string, UserRow>) {
+  const owner = ownerOf(admin, row.uid, users);
+  if (can(admin, "pii")) return { ...row, ...owner };
+  return { ...row, ...owner, gstin: maskGstin(row.gstin), username: row.username ? `${row.username.slice(0, 2)}•••` : null };
+}
+
+function filterEinvoices(req: Request, rows: EinvoiceRow[], users: Map<string, UserRow>) {
+  const q = text(req, "q").toLowerCase();
+  const state = text(req, "state");
+  const kind = text(req, "kind");
+  const range = rangeOf(req);
+  return rows.filter((row) => {
+    if (!inRange(row.at, range)) return false;
+    if (kind === "real" ? row.testMode : kind === "test" ? !row.testMode : false) return false;
+    if (state && row.state !== state) return false;
+    if (!q) return true;
+    const user = users.get(row.uid);
+    return [row.irn, row.ackNo, row.ewbNumber, row.invoiceNumber, row.buyerName, row.buyerGstin, row.sellerGstin, user?.email, user?.businessName].some((value) => value?.toLowerCase().includes(q));
+  });
+}
+
+router.get("/einvoices", allow("ewbs"), async (req, res) => {
+  const snap = await snapshot(req.query["fresh"] === "1");
+  const users = userIndex(snap.users);
+  const all = einvoiceRows(snap);
+  const result = page(req, filterEinvoices(req, all, users));
+  res.json({ ...result, items: result.items.map((row) => einvoiceView(req.admin!, row, users)), summary: einvoiceSummary(all, rangeOf(req)), builtAt: snap.builtAt });
+});
+
+router.get("/einvoices/:uid/:id", allow("ewbs"), async (req, res) => {
+  const admin = req.admin!;
+  const uid = param(req, "uid");
+  const [workspace, account] = await Promise.all([peekWorkspace(uid, { einvoices: true, ewbs: true }), directory().get(uid).catch(() => null)]);
+  const row = workspace ? einvoicesOf(uid, workspace).find((item) => item.id === param(req, "id")) : undefined;
+  if (!workspace || !row) return res.status(404).json({ error: "not_found", message: "No such e-invoice." });
+  const day = Date.parse(row.at) - 86_400_000;
+  const calls = can(admin, "api") ? (await queryLogs("api_calls", { from: new Date(day).toISOString(), limit: 20_000 })).filter((call) => call["workspaceId"] === uid && call["invoiceId"] === row.invoiceId && String(call["operation"]).startsWith("einv_")) : null;
+  const pii = can(admin, "pii");
+  return res.json({
+    einvoice: { ...einvoiceView(admin, row, new Map()), userEmail: pii ? account?.email ?? null : maskEmail(account?.email ?? null), businessName: workspace.profile?.businessName ?? null },
+    // The e-way bill made with it, when it is one of the account's bills.
+    ewbId: row.ewbNumber ? Object.values(workspace.ewbs).find((ewb) => ewb.ewbNumber === row.ewbNumber)?.id ?? null : null,
+    ledger: can(admin, "credits") ? workspace.wallet.ledger.filter((entry) => entry.targetId === row.invoiceId && (entry.kind === "einvoice" || entry.kind === "einvoice_cancel")) : null,
+    apiCalls: calls,
+  });
+});
+
+/** Each account's e-invoice API login now, and every try of one in the last `days`. */
+router.get("/einvoice-logins", allow("users"), async (req, res) => {
+  const admin = req.admin!;
+  const days = Math.min(180, Math.max(1, Number(req.query["days"]) || 30));
+  const since = new Date(Date.now() - days * 86_400_000).toISOString();
+  const snap = await snapshot(req.query["fresh"] === "1");
+  const users = userIndex(snap.users);
+  const accounts = [...snap.workspaces].map(([uid, workspace]) => ({ logins: einvoiceLoginsOf(uid, workspace), tries: einvoiceTriesOf(uid, workspace) }));
+  const tries = accounts.flatMap((account) => account.tries).filter((row) => row.at >= since).sort((a, b) => b.at.localeCompare(a.at));
+  const refused = (row: EinvoiceTryRow) => row.outcome.startsWith("refused");
+  const logins = accounts.flatMap(({ logins, tries: all }) => logins.map((login) => {
+    const own = all.filter((row) => row.gstin === login.gstin);
+    return { ...login, tries: own.length, refused: own.filter(refused).length, lastTryAt: own[0]?.at ?? null };
+  })).sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
+  const working = new Set(logins.filter((login) => login.status === "verified").map((login) => login.uid));
+  // Tried, and has no login that works.
+  const stuck = new Set([...tries.filter(refused), ...logins.filter((login) => login.status === "refused")].map((row) => row.uid).filter((uid) => !working.has(uid)));
+  res.json({
+    days,
+    summary: { working: working.size, own: logins.filter((login) => login.status === "verified" && login.source === "einvoice").length, shared: logins.filter((login) => login.status === "verified" && login.source === "ewb").length, stuck: stuck.size, tries: tries.length, refused: tries.filter(refused).length },
+    logins: logins.map((row) => einvoiceLoginView(admin, row, users)),
+    rows: tries.slice(0, 1000).map((row) => einvoiceLoginView(admin, row, users)),
+    builtAt: snap.builtAt,
+  });
+});
+
+/* ---------- Products, catalogue links and customers' orders ---------- */
+
+function shopView(admin: AdminIdentity, row: ShopRow, users: Map<string, UserRow>) {
+  const user = users.get(row.uid);
+  const pii = can(admin, "pii");
+  return { ...row, ...ownerOf(admin, row.uid, users), name: pii ? user?.name ?? null : user?.name ? `${user.name.slice(0, 1)}•••` : null, links: pii ? row.links : row.links.map((link) => ({ ...link, firmGstin: maskGstin(link.firmGstin) })) };
+}
+
+function orderView(admin: AdminIdentity, row: OrderRow, users: Map<string, UserRow>) {
+  const owner = ownerOf(admin, row.uid, users);
+  if (can(admin, "pii")) return { ...row, ...owner };
+  return { ...row, ...owner, firmGstin: maskGstin(row.firmGstin), customerName: "•••", customerFirm: "", customerMobile: "•••", customerGstin: maskGstin(row.customerGstin), customerPlace: "", note: "" };
+}
+
+const SHOP_SORT: Record<string, (row: ShopRow) => string | number | null> = {
+  products: (row) => row.products + row.services, orders: (row) => row.orders, value: (row) => row.ordersPaise, lastOrderAt: (row) => row.lastOrderAt, lastProductAt: (row) => row.lastProductAt, firstLinkAt: (row) => row.firstLinkAt,
+};
+
+function filterShops(req: Request, rows: ShopRow[], users: Map<string, UserRow>) {
+  const q = text(req, "q").toLowerCase();
+  const has = text(req, "has");
+  const kept = rows.filter((row) => {
+    if (has === "products" ? !(row.products + row.services) : has === "link" ? !row.links.length : has === "nolink" ? row.links.length || !(row.products + row.services) : has === "orders" ? !row.orders : false) return false;
+    const user = users.get(row.uid);
+    return !q || [row.uid, user?.email, user?.name, user?.businessName, user?.gstin].some((value) => value?.toLowerCase().includes(q));
+  });
+  return sortBy(kept, SHOP_SORT[text(req, "sort")] ?? SHOP_SORT["products"]!, "desc");
+}
+
+router.get("/catalogues", allow("users"), async (req, res) => {
+  const [data, snap] = await Promise.all([shopData(req.query["fresh"] === "1"), snapshot()]);
+  const users = userIndex(snap.users);
+  const result = page(req, filterShops(req, data.rows, users));
+  res.json({ ...result, items: result.items.map((row) => shopView(req.admin!, row, users)), summary: shopSummary(data, snap.users), builtAt: data.builtAt });
+});
+
+function filterOrders(req: Request, rows: OrderRow[], users: Map<string, UserRow>) {
+  const q = text(req, "q").toLowerCase();
+  const status = text(req, "status");
+  const range = rangeOf(req);
+  return rows.filter((row) => {
+    if (!inRange(row.createdAt, range) || (status && row.status !== status)) return false;
+    const user = users.get(row.uid);
+    return !q || [`#${row.number}`, row.customerName, row.customerFirm, row.customerMobile, row.customerGstin, user?.email, user?.businessName, ...row.lines.map((line) => line.name)].some((value) => value?.toLowerCase().includes(q));
+  });
+}
+
+router.get("/orders", allow("users"), async (req, res) => {
+  const [data, snap] = await Promise.all([shopData(req.query["fresh"] === "1"), snapshot()]);
+  const users = userIndex(snap.users);
+  const rows = filterOrders(req, data.orders, users);
+  const result = page(req, rows);
+  const kept = rows.filter((row) => row.status !== "rejected");
+  res.json({
+    ...result,
+    items: result.items.map((row) => ({ ...orderView(req.admin!, row, users), lines: undefined })),
+    summary: { orders: rows.length, sellers: new Set(rows.map((row) => row.uid)).size, valuePaise: kept.reduce((sum, row) => sum + row.totalPaise, 0), new: rows.filter((row) => row.status === "new").length, converted: rows.filter((row) => row.status === "converted").length, rejected: rows.length - kept.length },
+    builtAt: data.builtAt,
+  });
+});
+
+router.get("/orders/:uid/:id", allow("users"), async (req, res) => {
+  const uid = param(req, "uid");
+  const id = param(req, "id");
+  const [workspace, account] = await Promise.all([/^[\w-]{1,100}$/.test(id) ? peekWorkspace(uid, { syncKeys: [`orders/${id}`] }) : null, directory().get(uid).catch(() => null)]);
+  const order = workspace ? ordersOf(uid, workspace).find((row) => row.id === id) : undefined;
+  if (!workspace || !order) return res.status(404).json({ error: "not_found", message: "No such order." });
+  const pii = can(req.admin!, "pii");
+  return res.json({ order: { ...orderView(req.admin!, order, new Map()), userEmail: pii ? account?.email ?? null : maskEmail(account?.email ?? null), businessName: workspace.profile?.businessName ?? null } });
+});
+
+/** One account's products, links and orders (its page's own tab, read when it is opened). */
+router.get("/users/:uid/shop", allow("users"), async (req, res) => {
+  const uid = param(req, "uid");
+  const workspace = await peekWorkspace(uid, { syncNames: ["products", "orders"] });
+  const none = new Map<string, UserRow>();
+  if (!workspace) return res.json({ shop: null, products: [], orders: [] });
+  return res.json({ shop: shopView(req.admin!, shopRowOf(uid, workspace), none), products: productsOf(workspace), orders: ordersOf(uid, workspace).map((row) => ({ ...orderView(req.admin!, row, none), lines: undefined })) });
+});
+
+/* ---------- Analysis: API credits used, money received and profit, day by day ---------- */
+
+router.get("/analysis", allow("payments"), allow("bi.revenue"), async (req, res) => {
+  const range = rangeOf(req);
+  const [data, quota] = await Promise.all([snapshot(req.query["fresh"] === "1").then((snap) => analysis(range, snap)), providerQuota()]);
+  res.json({ range, ...data, prices: API_PRICES, quota });
 });
 
 /* ---------- API usage ---------- */
@@ -969,6 +1150,27 @@ router.get("/export/:report", allow("export"), async (req, res) => {
     }));
   } else if (report === "ewbs") {
     rows = snap.ewbs.filter((ewb) => inRange(ewb.generatedAt, range)).map((ewb) => ({ ewbNumber: ewb.ewbNumber, generatedAt: ewb.generatedAt, status: ewb.status, provider: ewb.provider, invoiceNumber: ewb.invoiceNumber, invoiceDate: ewb.invoiceDate, totalRupees: (ewb.totalPaise / 100).toFixed(2), creditsCharged: ewb.creditsCharged, userEmail: email(ewb.uid), sellerGstin: ewb.sellerGstin, buyerName: ewb.buyerName }));
+  } else if (report === "einvoices") {
+    rows = filterEinvoices(req, einvoiceRows(snap), users).map((row) => ({
+      irn: row.irn ?? "", ackNo: row.ackNo ?? "", ackDate: row.ackDate ?? "", at: row.at, state: row.state, test: row.testMode, invoiceNumber: row.invoiceNumber, invoiceDate: row.invoiceDate, type: row.docType,
+      sellerGstin: row.sellerGstin, buyer: row.buyerName, buyerGstin: row.buyerGstin, totalRupees: (row.totalPaise / 100).toFixed(2), ewbNumber: row.ewbNumber ?? "", cancelledAt: row.cancelledAt ?? "", error: row.errorMessage ?? "", userEmail: email(row.uid),
+    }));
+  } else if (report === "catalogues") {
+    rows = filterShops(req, (await shopData(true)).rows, users).map((row) => ({
+      uid: row.uid, email: email(row.uid), business: users.get(row.uid)?.businessName ?? "", products: row.products, services: row.services, variants: row.variants, withPhoto: row.withPhoto, inCatalogue: row.inCatalogue,
+      catalogueLinks: row.links.length, linkOpen: row.linkOpen, firstLinkAt: row.firstLinkAt ?? "", orders: row.orders, ordersNew: row.ordersNew, ordersConverted: row.ordersConverted, ordersRejected: row.ordersRejected, ordersRupees: (row.ordersPaise / 100).toFixed(2), lastOrderAt: row.lastOrderAt ?? "",
+    }));
+  } else if (report === "orders") {
+    rows = filterOrders(req, (await shopData(true)).orders, users).map((row) => ({
+      number: row.number, at: row.createdAt, status: row.status, seller: users.get(row.uid)?.businessName ?? "", sellerEmail: email(row.uid), customer: row.customerFirm || row.customerName, contact: row.customerName, mobile: row.customerMobile, gstin: row.customerGstin,
+      place: row.customerPlace, items: row.lines.map((line) => `${line.name}${line.variant ? ` (${line.variant})` : ""} x ${line.quantity} ${line.unit}`).join("; "), totalRupees: (row.totalPaise / 100).toFixed(2), madeInto: row.documentType,
+    }));
+  } else if (report === "analysis") {
+    if (!can(req.admin!, "payments") || !can(req.admin!, "bi.revenue")) return res.status(403).json({ error: "forbidden", message: "Your admin role cannot do this." });
+    const rupees = (paise: number | null) => (paise === null ? "" : (paise / 100).toFixed(2));
+    rows = (await analysis(range, snap)).days.map((day) => ({
+      day: day.day, creditsUsed: day.credits ?? "", apiCostRupees: rupees(day.costPaise), planPayments: day.subscriptions, subscriptionRupees: rupees(day.subscriptionPaise), oldCreditSalesRupees: rupees(day.creditSalesPaise), profitRupees: rupees(day.profitPaise), creditsLeft: day.balance ?? "",
+    }));
   } else if (report === "payments") {
     rows = snap.purchases.filter((purchase) => inRange(purchase.paidAt ?? purchase.createdAt, range)).map((purchase) => ({ id: purchase.id, provider: purchase.provider, status: purchase.status, for: boughtText(purchase), planStart: purchase.plan?.from ?? "", planEnd: purchase.plan?.to ?? "", credits: purchase.credits, amountRupees: (purchase.amountPaise / 100).toFixed(2), amountIsListPrice: purchase.amountSource === "list", invoiceNumber: purchase.invoiceNumber ?? "", createdAt: purchase.createdAt, paidAt: purchase.paidAt ?? "", paymentId: purchase.paymentId ?? "", userEmail: email(purchase.uid) }));
   } else if (report === "ledger") {

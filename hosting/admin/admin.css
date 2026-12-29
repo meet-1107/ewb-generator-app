@@ -86,6 +86,9 @@ h3 { font-size: 13px; margin: 0 0 8px; color: var(--text-2); text-transform: upp
 .tile .label { color: var(--muted); font-size: 12.5px; }
 .tile .value { font-size: 22px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
 .tile .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+/* Money made and lost: the sign says it too. */
+.gain { color: var(--good); font-weight: 650; }
+.loss-text { color: var(--bad); font-weight: 650; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; overflow-wrap: anywhere; }
@@ -127,7 +130,9 @@ tbody tr.link:hover { background: var(--surface-2); }
 .chart .bar { fill: var(--chart); }
 .chart .bar-hit { fill: transparent; cursor: default; }
 .chart .bar-hit:hover + .bar, .chart .bar.active { fill: var(--primary); }
+.chart .bar.loss, .chart .bar-hit:hover + .bar.loss { fill: var(--bad); }
 .chart .gridline { stroke: var(--grid); stroke-width: 1; }
+.chart .gridline.zero { stroke: var(--muted); }
 .chart .tick { fill: var(--muted); font-size: 11px; }
 .tooltip { position: absolute; pointer-events: none; background: var(--text); color: var(--bg); font-size: 12px; padding: 5px 8px; border-radius: 7px; white-space: nowrap; transform: translate(-50%, -110%); opacity: 0; transition: opacity .08s; }
 

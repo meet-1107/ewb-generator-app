@@ -18,10 +18,11 @@ Removing an email from `SUPER_ADMIN_EMAILS` (and deploying) removes that super a
 
 | Permission | Super | Finance | Support | Technical |
 | --- | --- | --- | --- | --- |
-| Overview, users, e-way bills | ✓ | ✓ | ✓ | ✓ |
-| Names, emails, full GSTINs | ✓ | ✓ | ✓ | masked |
+| Overview, users, e-way bills, e-invoices, login checks, products, customer orders | ✓ | ✓ | ✓ | ✓ |
+| Names, emails, full GSTINs, users' customers | ✓ | ✓ | ✓ | masked |
 | Subscriptions, payments, old credit ledger | ✓ | ✓ | ✓ | – |
 | Give a plan, adjust credits, re-check payments | ✓ | ✓ | – | – |
+| Analysis (daily API cost, money received, profit), Revenue | ✓ | ✓ | – | – |
 | API usage and provider quota | ✓ | – | – | ✓ |
 | Reconciliation, settings and health | ✓ | ✓ | – | ✓ |
 | Audit log, CSV exports | ✓ | ✓ | – | – |
@@ -45,6 +46,11 @@ High-risk changes (giving a plan, credit adjustments, suspensions, role changes)
 | Credits bought / welcome / adjusted / consumed | Wallet ledger entries in the period: `topup`, `grant`, `adjust`, and `charged` charges. Holds returned after a failed or unknown call count as "returned on failures", never as consumed. |
 | Outstanding credits | Sum of current wallet balances |
 | Payments, collected | Plan payments (Google Play, each renewal on its own) and older credit purchases with status `paid`, by paid time. A plan's amount is the order total Google reports, with discounts and taxes. When Google does not tell it, our list price is used and marked "our list price"; the service account then most likely lacks the Play Console permission to see orders. Gateway fees are not recorded, so this is not profit. Test purchases are excluded. |
+| Products, catalogue links, customers' orders | The app's synced records (`products`, `orders`) and `workspace.catalogueLinks`, read when one of these pages is opened and kept for 5 minutes. The link itself is never shown. A catalogue PDF is made on the phone and is not known to the server. An order's value is worked out at the rates it was sent with, GST included. |
+| E-invoices | `workspaces/{uid}` e-invoice records, by the time of the last answer. Counts are real IRNs only; those made in test mode are listed apart. |
+| E-invoice login checks | `workspace.einvLoginAttempts` (last 40 tries of each account: saving a login, trying the e-way bill login, and logins refused or first accepted while an e-invoice was made). Older tries come from the account's audit trail, without the username. Passwords are never kept, only their length and kinds of characters. |
+| Analysis: API credits used | Counted from `api_calls` with gstinapi.in's published prices (`API_PRICES` in `lib/admin-analysis.ts`): e-way bill, Part-B, extension, consolidated bill and e-invoice 3, cancel 2, GSTIN lookup 1, a document the portal refuses 1 (from 26 Dec 2026). Login checks, test mode, time-outs and repeats of the same e-way bill are free. A finished day's count is kept in `api_days/{day}`. If gstinapi.in changes its prices, change `API_PRICES` and raise `VERSION`. |
+| Analysis: cost, money, profit | Cost = credits × `API_CREDIT_COST_PAISE` (50 = ₹0.50). Money = plan payments and older credit sales by paid time, as customers paid them: Google Play's fee and GST are not taken off. Profit = money − cost. A day whose calls are no longer in the log shows no cost and no profit, and is left out of the totals. |
 | Webhook deliveries | `payment_events` log: every verified Razorpay delivery, plus refused signatures. Plan payments are logged there too (`plan.paid`), for the list of latest payments. |
 
 Totals are built from all records at most once a minute and shared by all admin screens ("data as of" on each page). When the counters are built (Settings & health), the Overview and Users pages read the user index instead. After a release that adds fields to it (plans did), press **Rebuild counters** once; until then the Overview says how many accounts are not counted yet.
@@ -106,6 +112,8 @@ Each record has the admin, role, target, outcome, reason, correlation ID and IP 
 | Admin multi-factor sign-in | Not enforced | Firebase Identity Platform (MFA); then require it in `requireAdmin` |
 | Gateway fees, GST split of payments | Not recorded | Razorpay settlement data |
 | API calls before this release | Not logged | Counting starts at deploy |
+| Google Play's fee, ads, Firebase and Google Maps in the profit | Not in the Analysis page | Google Play's earnings reports, and the bills of the others |
+| Catalogue PDFs made in the app | Not known to the server | The app telling the server when one is made |
 
 ## Scale
 

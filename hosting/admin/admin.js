@@ -268,28 +268,33 @@
     const height = 180;
     const pad = { top: 12, right: 6, bottom: 22, left: 40 };
     const max = Math.max(1, ...points.map((point) => point.value));
-    const step = niceStep(max / 3);
+    const low = Math.min(0, ...points.map((point) => point.value));
+    const step = niceStep(Math.max(max, -low) / 3);
     const top = Math.ceil(max / step) * step;
+    // Below zero only when a day is (a loss).
+    const bottom = low < 0 ? -Math.ceil(-low / step) * step : 0;
     const plotW = width - pad.left - pad.right;
     const plotH = height - pad.top - pad.bottom;
     const slot = plotW / Math.max(1, points.length);
     const barW = Math.min(24, Math.max(2, slot - 2));
-    const y = (value) => pad.top + plotH - (value / top) * plotH;
+    const y = (value) => pad.top + plotH - ((value - bottom) / (top - bottom)) * plotH;
     const tip = h("div", { class: "tooltip" });
     const node = svg("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": title });
-    for (let value = 0; value <= top; value += step) {
-      node.append(svg("line", { class: "gridline", x1: pad.left, x2: width - pad.right, y1: y(value), y2: y(value) }));
+    for (let value = bottom; value <= top; value += step) {
+      node.append(svg("line", { class: bottom < 0 && value === 0 ? "gridline zero" : "gridline", x1: pad.left, x2: width - pad.right, y1: y(value), y2: y(value) }));
       node.append(svg("text", { class: "tick", x: pad.left - 6, y: y(value) + 4, "text-anchor": "end" }, compact(value, format)));
     }
     const labelEvery = Math.ceil(points.length / 5);
     points.forEach((point, index) => {
       const x = pad.left + index * slot + (slot - barW) / 2;
-      const barH = Math.max(0, y(0) - y(point.value));
+      const down = point.value < 0;
+      const barH = Math.abs(y(0) - y(point.value));
       const r = Math.min(4, barW / 2, barH);
+      const inward = down ? -r : r;
       // Rounded at the data end only, square at the baseline.
-      const d = barH > 0 ? `M${x},${y(0)} V${y(point.value) + r} Q${x},${y(point.value)} ${x + r},${y(point.value)} H${x + barW - r} Q${x + barW},${y(point.value)} ${x + barW},${y(point.value) + r} V${y(0)} Z` : "";
+      const d = barH > 0 ? `M${x},${y(0)} V${y(point.value) + inward} Q${x},${y(point.value)} ${x + r},${y(point.value)} H${x + barW - r} Q${x + barW},${y(point.value)} ${x + barW},${y(point.value) + inward} V${y(0)} Z` : "";
       const hit = svg("rect", { class: "bar-hit", x: pad.left + index * slot, y: pad.top, width: slot, height: plotH });
-      const bar = svg("path", { class: "bar", d });
+      const bar = svg("path", { class: down ? "bar loss" : "bar", d });
       hit.addEventListener("mouseenter", () => {
         bar.classList.add("active");
         tip.textContent = `${day(startOf(point.day))}: ${format ? format(point.value) : num(point.value)}`;
@@ -312,6 +317,7 @@
     return [1, 2, 5, 10].map((m) => m * power).find((value) => value >= raw) || power * 10;
   }
   function compact(value, format) {
+    if (value < 0) return `-${compact(-value, format)}`;
     if (format === inr) value = value / 100;
     const prefix = format === inr ? "₹" : "";
     return value >= 100000 ? `${prefix}${(value / 100000).toFixed(1)}L` : value >= 1000 ? `${prefix}${(value / 1000).toFixed(value >= 10000 ? 0 : 1)}K` : `${prefix}${value}`;
@@ -331,10 +337,15 @@
     { id: "daily", label: "Documents per day", permission: "users" },
     { id: "users", label: "Users & businesses", permission: "users" },
     { id: "support", label: "Support", permission: "support" },
-    { id: "logins", label: "Portal login checks", permission: "users" },
+    { id: "logins", label: "E-way bill login checks", permission: "users" },
     { id: "ewbs", label: "E-way bills", permission: "ewbs" },
+    { id: "einvoice-logins", label: "E-invoice login checks", permission: "users" },
+    { id: "einvoices", label: "E-invoices", permission: "ewbs" },
+    { id: "catalogues", label: "Products & catalogues", permission: "users" },
+    { id: "orders", label: "Customer orders", permission: "users" },
     { id: "api", label: "API usage & quota", permission: "api" },
     { group: "Money" },
+    { id: "analysis", label: "Analysis (daily profit)", permission: ["payments", "bi.revenue"] },
     { id: "subscriptions", label: "Subscriptions", permission: "payments" },
     { id: "payments", label: "Payments", permission: "payments" },
     { id: "upi", label: "UPI payments", permission: "payments" },
@@ -368,7 +379,205 @@
     { label: "What was wrong", wrap: true, render: (r) => r.verdict || (r.outcome.startsWith("refused") ? "not known yet (portal does not say; shows once a later login works)" : "") },
   ];
 
+  /* ---------- E-invoices, their logins, products and orders: words, badges and columns ---------- */
+
+  const EINV_STATES = { generated: ["Generated", "good"], cancelled: ["Cancelled", ""], rejected: ["Refused", "bad"], unknown: ["Not confirmed", "warn"], pending: ["Running", "warn"] };
+  const einvBadge = (r) => h("div", { class: "filters", style: "margin:0;gap:4px" }, h("span", { class: `badge ${(EINV_STATES[r.state] || [])[1] ?? ""}` }, (EINV_STATES[r.state] || [r.state])[0]), r.testMode ? h("span", { class: "badge info", title: "Made in test mode: not sent to the government portal" }, "Test") : null);
+  const DOC_TYPES = { INV: "Invoice", CRN: "Credit note", DBN: "Debit note" };
+  const ownerCell = (r) => h("div", {}, h("div", { style: "font-weight:600" }, r.businessName || "—"), h("div", { class: "note", style: "margin:0" }, r.userEmail || r.uid.slice(0, 10)));
+  const einvoiceColumns = (withUser) => [
+    { label: "Invoice", render: (r) => h("div", {}, h("div", { style: "font-weight:600" }, r.invoiceNumber), h("div", { class: "note", style: "margin:0" }, `${DOC_TYPES[r.docType] || r.docType} · ${day(r.invoiceDate)}`)) },
+    ...(withUser ? [{ label: "User", wrap: true, render: ownerCell }] : []),
+    { label: "Buyer", wrap: true, render: (r) => h("div", {}, r.buyerName || "—", h("div", { class: "note mono", style: "margin:0" }, r.buyerGstin || "")) },
+    { label: "Value", num: true, render: (r) => inr(r.totalPaise) },
+    { label: "Status", render: einvBadge },
+    { label: "Made", render: (r) => when(r.at) },
+    { label: "IRN and e-way bill", render: (r) => h("div", {}, h("div", { class: "mono", title: r.irn || "" }, r.irn ? `${r.irn.slice(0, 12)}…` : "—"), r.ewbNumber ? h("div", { class: "note mono", style: "margin:0" }, r.ewbNumber) : r.withEwb ? h("div", { class: "note", style: "margin:0" }, "no e-way bill") : null) },
+  ];
+
+  const LOGIN_STATES = { verified: ["Working", "good"], refused: ["Refused", "bad"], unchecked: ["Not checked yet", "warn"] };
+  const LOGIN_SOURCES = { einvoice: "Own e-invoice login", ewb: "E-way bill login" };
+  const einvoiceLoginColumns = (withUser) => [
+    ...(withUser ? [{ label: "User", wrap: true, render: ownerCell }] : []),
+    { label: "GSTIN", mono: true, key: "gstin" },
+    { label: "API username", mono: true, key: "username" },
+    { label: "Login used", render: (r) => LOGIN_SOURCES[r.source] },
+    { label: "Status", render: (r) => h("span", { class: `badge ${LOGIN_STATES[r.status][1]}` }, LOGIN_STATES[r.status][0]) },
+    { label: "Checked", render: (r) => when(r.at) },
+    ...(withUser ? [{ label: "Tries", num: true, render: (r) => h("div", {}, num(r.tries), r.refused ? h("div", { class: "note", style: "margin:0" }, `${num(r.refused)} refused`) : null) }] : []),
+  ];
+  const TRY_VIA = { save: "Saving the login", check: "Trying the e-way bill login", einvoice: "Making an e-invoice" };
+  // What the e-way bill login checks show, and which login it was.
+  const einvoiceTryColumns = (withUser) => [
+    { label: "Time", render: (r) => when(r.at) },
+    ...(withUser ? [{ label: "User", wrap: true, render: ownerCell }] : []),
+    { label: "API username and GSTIN", render: (r) => h("div", {}, r.username ? h("div", { class: "mono", style: "font-weight:600" }, r.username) : h("div", { class: "note", style: "margin:0", title: "Usernames of refused tries are kept from this version of the server on" }, "username not kept then"), h("div", { class: "note mono", style: "margin:0" }, r.gstin)) },
+    { label: "Result", wrap: true, render: (r) => h("div", {}, badge(r.outcome === "valid" ? "active" : r.outcome.startsWith("refused") ? "suspended" : "unknown", r.outcome), r.portal ? h("div", { class: "note", style: "margin:2px 0 0" }, `Portal said: ${r.portal}`) : null, r.outcome.startsWith("refused") && r.password ? h("div", { class: "note", style: "margin:0" }, `What was wrong: ${r.verdict || "not known yet"}`) : null) },
+    { label: "Login used", wrap: true, render: (r) => h("div", {}, LOGIN_SOURCES[r.source], h("div", { class: "note", style: "margin:0" }, TRY_VIA[r.via] || ""),
+      r.password ? [h("div", { class: "note", style: "margin:0" }, `Password: ${passwordShape(r.password)}`), h("div", { class: "note", style: "margin:0" }, r.changed ? `Since the try before: ${changedText(r.changed)}` : "First try")] : null) },
+  ];
+
+  const ORDER_STATES = { new: ["New", "info"], seen: ["Opened", "warn"], done: ["Done", "good"], converted: ["Made into a document", "good"], rejected: ["Rejected", "bad"] };
+  const orderBadge = (r) => h("span", { class: `badge ${(ORDER_STATES[r.status] || [])[1] ?? ""}` }, r.status === "converted" && r.documentType ? `→ ${r.documentType}` : (ORDER_STATES[r.status] || [r.status])[0]);
+  const orderColumns = (withUser) => [
+    { label: "Order", render: (r) => `#${r.number}` },
+    { label: "Received", render: (r) => when(r.createdAt) },
+    ...(withUser ? [{ label: "Seller (our user)", wrap: true, render: ownerCell }] : []),
+    { label: "Customer", wrap: true, render: (r) => h("div", {}, h("div", { style: "font-weight:600" }, r.customerFirm || r.customerName || "—"), h("div", { class: "note", style: "margin:0" }, [r.customerFirm ? r.customerName : "", r.customerMobile].filter(Boolean).join(" · "))) },
+    { label: "Items", num: true, render: (r) => num(r.items) },
+    { label: "Value with GST", num: true, render: (r) => inr(r.totalPaise) },
+    { label: "Status", render: orderBadge },
+  ];
+  /** A row of tiles: [label, value, note]. */
+  const tiles = (...items) => h("div", { class: "grid kpis" }, items.filter(Boolean).map(([label, value, sub]) => tile(label, value, sub)));
+  const gain = (paise) => (paise === null || paise === undefined ? "—" : h("span", { class: paise > 0 ? "gain" : paise < 0 ? "loss-text" : "" }, `${paise > 0 ? "+" : ""}${inr(paise)}`));
+  const exportButton = (path, name) => (canDo("export") ? h("button", { class: "btn", onclick: () => download(path, name) }, "Export CSV") : null);
+
   const pages = {
+    async einvoices(view, params) {
+      if (params[0]) return einvoiceDetail(view, params[0], params[1]);
+      const state = { q: "", state: "", kind: "real", page: 1, ...(pages.einvoices.state || {}) };
+      pages.einvoices.state = state;
+      view.append(head("E-invoices", "Every e-invoice (IRN) our users made or tried to make. Read-only: they are made and cancelled only from the app.", h("div", { class: "filters", style: "margin:0" }, rangePicker(render), exportButton(`/export/einvoices?${rangeQuery()}&${filterQuery(state)}`, "einvoices.csv"))));
+      const top = h("div", {});
+      const list = h("div", {}, loading());
+      const reload = () => { state.page = 1; load(); };
+      view.append(top, h("div", { class: "filters section" },
+        h("input", { class: "input", type: "search", placeholder: "Search invoice no., IRN, buyer, GSTIN, user email", value: state.q, "aria-label": "Search e-invoices", onchange: (e) => { state.q = e.target.value; reload(); } }),
+        select("Status", state.state, [["", "Any status"], ...Object.entries(EINV_STATES).map(([key, [label]]) => [key, label])], (v) => { state.state = v; reload(); }),
+        select("Kind", state.kind, [["real", "Real"], ["test", "Test mode"], ["", "Real and test"]], (v) => { state.kind = v; reload(); })), list);
+      async function load() {
+        put(list, loading());
+        try {
+          const result = await api(`/einvoices?${rangeQuery()}&${filterQuery(state)}&page=${state.page}`);
+          const s = result.summary;
+          put(top, tiles(["E-invoices in period", num(s.generated), `${num(s.today)} today · ${num(s.allTime)} all time`], ["Users making them", num(s.users), "in period"], ["Value", inr(s.valuePaise), "cancelled ones left out"], ["With an e-way bill", num(s.withEwb), "made in the same step"],
+            ["Cancelled", num(s.cancelled)], ["Refused", num(s.refused), s.unknown ? `${num(s.unknown)} not confirmed` : "by the portal, or a wrong login"], s.test ? ["Test mode", num(s.test), "not counted above"] : null));
+          put(list, table(einvoiceColumns(true), result.items, { onRow: (r) => go(`einvoices/${encodeURIComponent(r.uid)}/${encodeURIComponent(r.id)}`), empty: "No e-invoices in this period." }), pager(result, (p) => { state.page = p; load(); }));
+        } catch (error) { put(list, errorBox(error, load)); }
+      }
+      await load();
+    },
+
+    async "einvoice-logins"(view) {
+      const state = biState("einvoice-logins", { days: "30" });
+      view.append(head("E-invoice login checks", "The API username each user uses for e-invoices, and every try of it. Passwords are never kept, only their length and kinds of characters.",
+        select("Period", state.days, [["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"], ["180", "Last 180 days"]], (v) => { state.days = v; render(); })));
+      const body = h("div", {}, loading());
+      view.append(body);
+      const d = await api(`/einvoice-logins?days=${state.days}`);
+      const s = d.summary;
+      const openUser = { onRow: (r) => go(`users/${encodeURIComponent(r.uid)}`) };
+      put(body,
+        tiles(["Users with a working login", num(s.working), "can make e-invoices"], ["Own e-invoice login", num(s.own), "GSTINs"], ["E-way bill login works", num(s.shared), "GSTINs, nothing more to set up"], ["Users stuck", num(s.stuck), "refused, and none works yet"], ["Tries in period", num(s.tries), `${num(s.refused)} refused`]),
+        h("div", { class: "card section" }, h("h2", {}, "Each user's e-invoice login now"), table(einvoiceLoginColumns(true), d.logins, { ...openUser, empty: "No user has an e-invoice login yet." })),
+        h("div", { class: "card section" }, h("h2", {}, `Every try in the last ${d.days} days`),
+          h("p", { class: "note", style: "margin-top:0" }, "Older tries show the GSTIN and the result only: usernames, the portal's answer and password shapes are kept from this version of the server on. The portal never says which field is wrong; \"What was wrong\" is worked out once the same GSTIN logs in."),
+          table(einvoiceTryColumns(true), d.rows, { ...openUser, empty: "No tries in this period." })));
+    },
+
+    async catalogues(view) {
+      const state = { q: "", has: "", sort: "products", page: 1, ...(pages.catalogues.state || {}) };
+      pages.catalogues.state = state;
+      view.append(head("Products & catalogues", "Which users added products, which of them share a catalogue link, and the orders they get through it.", exportButton(`/export/catalogues?${filterQuery(state)}`, "catalogues.csv")));
+      const top = h("div", {});
+      const list = h("div", {}, loading());
+      const reload = () => { state.page = 1; load(); };
+      view.append(top, h("div", { class: "filters section" },
+        h("input", { class: "input", type: "search", placeholder: "Search business, email, GSTIN", value: state.q, "aria-label": "Search users", onchange: (e) => { state.q = e.target.value; reload(); } }),
+        select("Show", state.has, [["", "Everyone with any of these"], ["products", "Added products"], ["link", "Shares a catalogue link"], ["nolink", "Products, but no link"], ["orders", "Got orders"]], (v) => { state.has = v; reload(); }),
+        select("Sort", state.sort, [["products", "Most products"], ["orders", "Most orders"], ["value", "Highest order value"], ["lastOrderAt", "Latest order"], ["lastProductAt", "Latest product change"], ["firstLinkAt", "Newest link"]], (v) => { state.sort = v; reload(); })), list);
+      async function load() {
+        put(list, loading());
+        try {
+          const result = await api(`/catalogues?${filterQuery(state)}&page=${state.page}`);
+          const s = result.summary;
+          put(top, tiles(["Users with products", num(s.withProducts), `of ${num(s.accounts)} users`], ["Products added", num(s.products), "services included"], ["Users with a catalogue link", num(s.withLink), `${num(s.linksOpen)} open now`], ["Users who got orders", num(s.withOrders)], ["Orders received", num(s.orders), `${num(s.ordersNew)} not opened yet`], ["Order value", inr(s.ordersPaise), "with GST, rejected left out"]));
+          put(list, table([
+            { label: "User", wrap: true, render: (r) => h("div", {}, h("div", { style: "font-weight:600" }, r.businessName || r.name || "—"), h("div", { class: "note", style: "margin:0" }, r.userEmail || r.uid.slice(0, 10))) },
+            { label: "Products", num: true, render: (r) => h("div", {}, num(r.products + r.services), r.variants || r.services ? h("div", { class: "note", style: "margin:0" }, [r.variants ? `${num(r.variants)} variants` : "", r.services ? `${num(r.services)} services` : ""].filter(Boolean).join(" · ")) : null) },
+            { label: "With photo", num: true, render: (r) => num(r.withPhoto) },
+            { label: "In catalogue", num: true, render: (r) => h("div", {}, num(r.catalogueLimit === null ? r.inCatalogue : Math.min(r.inCatalogue, r.catalogueLimit)), r.catalogueLimit !== null && r.inCatalogue > r.catalogueLimit ? h("div", { class: "note", style: "margin:0" }, `plan limit, ${num(r.inCatalogue)} ticked`) : null) },
+            { label: "Catalogue link", render: (r) => (r.links.length ? h("div", {}, h("span", { class: `badge ${r.linkOpen ? "good" : "warn"}` }, r.linkOpen ? "Open" : "Closed by plan"), h("div", { class: "note", style: "margin:0" }, `since ${day(r.firstLinkAt)}${r.links.length > 1 ? ` · ${r.links.length} firms` : ""}`)) : "—") },
+            { label: "Orders", num: true, render: (r) => h("div", {}, num(r.orders), r.ordersNew ? h("div", { class: "note", style: "margin:0" }, `${num(r.ordersNew)} new`) : null) },
+            { label: "Order value", num: true, render: (r) => (r.orders ? inr(r.ordersPaise) : "—") },
+            { label: "Last order", render: (r) => day(r.lastOrderAt) },
+            { label: "Last product change", render: (r) => day(r.lastProductAt) },
+          ], result.items, { onRow: (r) => go(`users/${encodeURIComponent(r.uid)}/shop`), empty: "No users match." }), pager(result, (p) => { state.page = p; load(); }),
+            h("div", { class: "note" }, `Data as of ${when(result.builtAt)} (refreshed every 5 minutes). A catalogue PDF is made on the phone and never reaches the server, so only shared links are counted.`));
+        } catch (error) { put(list, errorBox(error, load)); }
+      }
+      await load();
+    },
+
+    async orders(view, params) {
+      if (params[0]) return orderDetail(view, params[0], params[1]);
+      const state = { q: "", status: "", page: 1, ...(pages.orders.state || {}) };
+      pages.orders.state = state;
+      view.append(head("Customer orders", "Orders our users received from their customers through catalogue links.", h("div", { class: "filters", style: "margin:0" }, rangePicker(render), exportButton(`/export/orders?${rangeQuery()}&${filterQuery(state)}`, "orders.csv"))));
+      const top = h("div", {});
+      const list = h("div", {}, loading());
+      const reload = () => { state.page = 1; load(); };
+      view.append(top, h("div", { class: "filters section" },
+        h("input", { class: "input", type: "search", placeholder: "Search seller, customer, mobile, GSTIN, product", value: state.q, "aria-label": "Search orders", onchange: (e) => { state.q = e.target.value; reload(); } }),
+        select("Status", state.status, [["", "Any status"], ...Object.entries(ORDER_STATES).map(([key, [label]]) => [key, label])], (v) => { state.status = v; reload(); })), list);
+      async function load() {
+        put(list, loading());
+        try {
+          const result = await api(`/orders?${rangeQuery()}&${filterQuery(state)}&page=${state.page}`);
+          const s = result.summary;
+          put(top, tiles(["Orders in period", num(s.orders)], ["Users who got them", num(s.sellers)], ["Order value", inr(s.valuePaise), "with GST, rejected left out"], ["Not opened yet", num(s.new)], ["Made into a document", num(s.converted), "invoice or challan"], ["Rejected", num(s.rejected)]));
+          put(list, table(orderColumns(true), result.items, { onRow: (r) => go(`orders/${encodeURIComponent(r.uid)}/${encodeURIComponent(r.id)}`), empty: "No orders in this period." }), pager(result, (p) => { state.page = p; load(); }));
+        } catch (error) { put(list, errorBox(error, load)); }
+      }
+      await load();
+    },
+
+    async analysis(view) {
+      view.append(head("Analysis", "API credits used, money received and profit, day by day (India time).", h("div", { class: "filters", style: "margin:0" }, rangePicker(render), exportButton(`/export/analysis?${rangeQuery()}`, "analysis.csv"))));
+      const body = h("div", {}, loading());
+      view.append(body);
+      const d = await api(`/analysis?${rangeQuery()}`);
+      const t = d.totals;
+      const days = [...d.days].reverse();
+      const today = d.days.find((r) => r.day === istDate());
+      const dayName = (value) => day(`${value}T12:00:00+05:30`);
+      const rate = inr(d.creditPaise);
+      const oldSales = t.creditSales > 0;
+      const chart = (title, value, format) => dayChart(title, d.days.map((r) => ({ day: r.day, value: value(r) ?? 0 })), format);
+      put(body,
+        h("div", { class: "note", style: "margin:-8px 0 12px" }, `${rangeText()} · 1 credit = ${rate} · profit = money received − credits × ${rate}`),
+        t.capped ? h("div", { class: "notice warn" }, "A day in this period has more than 20,000 API calls; its credits are counted from the latest 20,000.") : null,
+        t.unknownDays ? h("div", { class: "notice warn" }, `${num(t.unknownDays)} days are older than the API call log (120 days), so their credits and profit are not known and not in the totals.`) : null,
+        tiles(["Profit in period", gain(t.profitPaise), today ? `today ${inr(today.profitPaise)}` : null], ["Subscription money", inr(t.subscriptionPaise), `${num(t.subscriptions)} payment${t.subscriptions === 1 ? "" : "s"}${today ? ` · today ${inr(today.subscriptionPaise)}` : ""}`],
+          oldSales ? ["Old credit sales", inr(t.creditSalesPaise), `${num(t.creditSales)} payment${t.creditSales === 1 ? "" : "s"}, before plans`] : null,
+          ["API credits used", num(t.credits), today ? `today ${num(today.credits)}` : null], ["API cost", inr(t.costPaise), `${num(t.credits)} × ${rate}`],
+          ["gstinapi.in credits left", d.quota ? num(d.quota.creditsRemaining) : "Not reported", d.quota ? `worth ${inr(d.quota.creditsRemaining * d.creditPaise)} · ${when(d.quota.reportedAt)}` : "shown after the provider reports it"]),
+        h("div", { class: "grid three section" }, chart("Profit per day", (r) => r.profitPaise, inr), chart("Money received per day", (r) => r.moneyPaise, inr), chart("API credits used per day", (r) => r.credits)),
+        h("div", { class: "card section" }, h("h2", {}, "Day by day"), table([
+          { label: "Date", render: (r) => dayName(r.day) },
+          { label: "Credits used", num: true, render: (r) => num(r.credits) },
+          { label: `API cost (× ${rate})`, num: true, render: (r) => inr(r.costPaise) },
+          { label: "Subscriptions", num: true, render: (r) => h("div", {}, r.subscriptions ? inr(r.subscriptionPaise) : "—", r.subscriptions ? h("div", { class: "note", style: "margin:0" }, `${num(r.subscriptions)} payment${r.subscriptions === 1 ? "" : "s"}`) : null) },
+          ...(oldSales ? [{ label: "Old credit sales", num: true, render: (r) => (r.creditSales ? inr(r.creditSalesPaise) : "—") }] : []),
+          { label: "Profit", num: true, render: (r) => gain(r.profitPaise) },
+          { label: "Credits left that day", num: true, render: (r) => num(r.balance) },
+        ], days, { empty: "No days in this period." })),
+        h("div", { class: "grid two section" },
+          h("div", { class: "card" }, h("h2", {}, "What used the credits"), table([
+            { label: "For", wrap: true, render: (r) => h("div", {}, r.label, h("div", { class: "note", style: "margin:0" }, `${num(r.paid)} × ${r.price}${r.refused ? ` + ${num(r.refused)} refused × ${d.refusedCredits}` : ""}`)) },
+            { label: "Credits", num: true, render: (r) => num(r.credits) }, { label: "Cost", num: true, render: (r) => inr(r.costPaise) },
+          ], d.operations, { empty: "No credits used in this period." })),
+          h("div", { class: "card" }, h("h2", {}, "Plans sold"), table([{ label: "Plan", key: "plan" }, { label: "Period", key: "period" }, { label: "Payments", num: true, render: (r) => num(r.count) }, { label: "Money", num: true, render: (r) => inr(r.paise) }], d.plans, { empty: "No plan payments in this period." }))),
+        h("div", { class: "bi-footer section" }, h("div", {}, "How this is worked out"), h("ul", {},
+          h("li", {}, "Money received is what customers paid: Google Play's fee and GST are not taken off. Free trials, plans given by an admin and test purchases are not in it."),
+          t.listPriced ? h("li", {}, `${num(t.listPriced)} payment${t.listPriced === 1 ? " is" : "s are"} at our list price, because Google did not tell the amount.`) : null,
+          h("li", {}, `Credits are counted from our log of calls with gstinapi.in's published prices: e-way bill or e-invoice 3, cancel 2, GSTIN lookup 1, a document the portal refuses ${d.refusedCredits} (from 26 Dec 2026), login checks free. Test mode is free.`),
+          h("li", {}, "\"Credits left that day\" is gstinapi.in's own figure after the day's last call, kept from this version of the server on: compare it with the day before to check the count."),
+          h("li", {}, "Other costs (Google Maps distances, Firebase, ads) are not in it."))),
+      );
+    },
+
     /* ---------- Intelligence (docs/admin-intelligence) ---------- */
 
     async "bi-overview"(view) {
@@ -516,7 +725,7 @@
     },
 
     async logins(view) {
-      view.append(head("Portal login checks", "Every e-way bill API login check, newest first. The portal answers every wrong login with code 108 and never names the field; \"What was wrong\" is worked out once the same GSTIN logs in successfully."));
+      view.append(head("E-way bill login checks", "Every e-way bill API login check, newest first. The portal answers every wrong login with code 108 and never names the field; \"What was wrong\" is worked out once the same GSTIN logs in successfully."));
       const body = h("div", {}, loading());
       view.append(body);
       const d = await api("/login-checks?days=30");
@@ -755,7 +964,7 @@
     },
 
     async users(view, params) {
-      if (params[0]) return userDetail(view, params[0]);
+      if (params[0]) return userDetail(view, params[0], params[1]);
       const state = { q: "", client: "", status: "", verified: "", paid: "", bills: "", invoices: "", plan: "", sort: "createdAt", page: 1, ...(pages.users.state || {}) };
       pages.users.state = state;
       view.append(head("Users & businesses", "Every registered account, with its business, plan, bills and payments.", canDo("export") ? h("button", { class: "btn", onclick: () => download(`/export/users?${filterQuery(state)}`, "users.csv") }, "Export CSV") : null));
@@ -862,7 +1071,7 @@
               h("div", { class: "card" }, h("h2", {}, "By operation"), table([{ label: "Operation", key: "name", mono: true }, { label: "Requests", num: true, render: (r) => num(r.total) }, { label: "Failed", num: true, render: (r) => num(r.failed) }, { label: "Avg time", num: true, render: (r) => ms(r.avgMs) }], s.byOperation)),
               h("div", { class: "card" }, h("h2", {}, "By provider"), table([{ label: "Provider", key: "name" }, { label: "Requests", num: true, render: (r) => num(r.total) }, { label: "Failed", num: true, render: (r) => num(r.failed) }, { label: "Avg time", num: true, render: (r) => ms(r.avgMs) }], s.byProvider))),
             h("div", { class: "filters section" },
-              select("Operation", state.operation, [["", "All operations"], ...["ewb_generate", "ewb_cancel", "ewb_part_b", "ewb_extend", "ewb_consolidate", "gstin_lookup", "credentials_test", "distance"].map((op) => [op, op])], (v) => { state.operation = v; state.page = 1; load(); }),
+              select("Operation", state.operation, [["", "All operations"], ...["ewb_generate", "ewb_cancel", "ewb_part_b", "ewb_extend", "ewb_consolidate", "einv_generate", "einv_cancel", "gstin_lookup", "credentials_test", "einv_credentials_test", "distance"].map((op) => [op, op])], (v) => { state.operation = v; state.page = 1; load(); }),
               select("Outcome", state.outcome, [["", "All outcomes"], ["ok", "Succeeded"], ["failed", "Failed (any)"], ["rejected", "Rejected"], ["timeout", "Timeout"], ["rate_limited", "Rate-limited"], ["auth", "Auth failure"], ["provider_down", "Provider down"]], (v) => { state.outcome = v; state.page = 1; load(); })),
             table([
               { label: "Time", render: (r) => when(r.at) }, { label: "Provider", key: "provider" }, { label: "Operation", mono: true, key: "operation" }, { label: "Outcome", render: (r) => badge(r.outcome) },
@@ -1042,7 +1251,11 @@
       const reports = [
         ["users", "Users", "Every account with business, plan (start, end, autopay), bills and payments (all time; filters from the Users page apply there)."],
         ...(canDo("payments") ? [["subscriptions", "Subscriptions", "Every account with a plan or free trial: start and end date, days left, autopay, renewal amount and payments (now; the period does not matter)."]] : []),
+        ...(canDo(["payments", "bi.revenue"]) ? [["analysis", "Analysis (daily profit)", "One row per day: API credits used and their cost, money received, and profit."]] : []),
         ["ewbs", "E-way bills", "Bills generated in the period, with value, status and credits charged."],
+        ["einvoices", "E-invoices", "Every e-invoice made or tried in the period, with IRN, state and what the portal said (test ones are marked)."],
+        ["catalogues", "Products & catalogues", "Every user with products, a catalogue link or orders, and how many (now; the period does not matter)."],
+        ["orders", "Customer orders", "Orders received through catalogue links in the period, with customer and items."],
         ["payments", "Payments", "Plan payments and older credit purchases created or paid in the period, with the days each plan payment covers."],
         ["ledger", "Old credit ledger", "Every credit movement in the period: bought, granted, adjusted, consumed."],
         ["api-calls", "API calls", "Every provider request in the period with outcome and timing."],
@@ -1351,7 +1564,7 @@
 
   /* ---------- Detail pages ---------- */
 
-  async function userDetail(view, uid) {
+  async function userDetail(view, uid, openTab) {
     view.append(h("p", {}, h("a", { href: "#/users" }, "← All users")));
     const body = h("div", {}, loading());
     view.append(body);
@@ -1386,7 +1599,10 @@
       ["Usage", () => h("div", {}, h("div", { class: "grid kpis" }, tile("Sales invoices", num(u.invoiceCount), `${num(u.invoicesLast30)} in last 30 days · last ${day(u.lastInvoiceAt)}`), tile("Purchase bills", num(u.purchaseCount), `${num(u.draftCount)} drafts`), tile("Bills generated", num(u.ewbTotal), `${num(u.ewbActive)} active · ${num(u.ewbCancelled)} cancelled`), tile("Submissions rejected", num(d.attempts.rejected)), tile("Outcome unknown", num(d.attempts.unknown)), tile("Still pending", num(d.attempts.pending)),
         d.api ? tile("API calls (90 days)", num(d.api.total), `${num(d.api.failed)} failed`) : null, tile("Last activity", day(u.lastActivityAt))),
         d.api ? h("div", { class: "card section" }, h("h2", {}, "API calls by operation (90 days)"), table([{ label: "Operation", key: "name", mono: true }, { label: "Requests", num: true, key: "total" }, { label: "Failed", num: true, key: "failed" }, { label: "Avg time", num: true, render: (r) => ms(r.avgMs) }], d.api.byOperation, { empty: "No API calls." })) : null)],
-      d.loginAttempts ? ["Login checks", () => h("div", { class: "card" }, h("p", { class: "note" }, "The portal answers every wrong login with code 108 and never names the field. \"What was wrong\" appears once a later login for the same GSTIN works."), table(loginColumns(false), d.loginAttempts, { empty: "No portal login checks yet." }))] : null,
+      d.loginAttempts ? ["E-way bill logins", () => h("div", { class: "card" }, h("p", { class: "note" }, "The portal answers every wrong login with code 108 and never names the field. \"What was wrong\" appears once a later login for the same GSTIN works."), table(loginColumns(false), d.loginAttempts, { empty: "No portal login checks yet." }))] : null,
+      d.einvoiceTries ? ["E-invoice logins", () => h("div", {},
+        h("div", { class: "card" }, h("h2", {}, "Login now"), table(einvoiceLoginColumns(false), d.einvoiceLogins, { empty: "No e-invoice login yet." })),
+        h("div", { class: "card section" }, h("h2", {}, "Every try"), table(einvoiceTryColumns(false), d.einvoiceTries, { empty: "No e-invoice login tries yet." })))] : null,
       d.wallet ? ["Old credits", () => h("div", {}, h("div", { class: "filters" }, h("p", { class: "note", style: "margin:0;flex:1 1 260px" }, "Credits from before subscription plans. With a plan, bought credits pay (5 for each bill) only when the plan has no room or is over. An entry of 0 credits was part of the plan."), canDo("credits.adjust") ? h("button", { class: "btn", onclick: adjust }, "Adjust credits") : null), h("div", { class: "grid kpis" }, tile("Balance", num(d.wallet.balance)), tile("Bought", num(u.purchasedCredits)), tile("Welcome", num(u.grantedCredits)), tile("Adjusted", num(u.adjustedCredits)), tile("Consumed", num(u.consumedCredits)), tile("Held now", num(u.heldCredits))),
         h("div", { class: "section" }, table([{ label: "Time", render: (r) => when(r.at) }, { label: "Type", key: "kind" }, { label: "Credits", num: true, render: (r) => (r.credits > 0 ? `+${r.credits}` : r.credits) }, { label: "State", render: (r) => badge(r.status) }, { label: "Bill / purchase", mono: true, render: (r) => r.ewbNumber || r.targetId || "" }, { label: "Note", wrap: true, render: (r) => [r.note, r.actor ? ` · by ${r.actor}` : ""].join("") }, { label: "Entry ID", mono: true, key: "id" }], d.wallet.ledger, { empty: "No credit movements." })))] : null,
       d.purchases ? ["Payments", () => table([{ label: "Paid", render: (r) => when(r.paidAt) }, { label: "For", render: boughtCell }, { label: "Amount", num: true, render: amountCell }, { label: "Status", render: (r) => badge(r.status) }, { label: "Invoice", mono: true, render: (r) => r.invoiceNumber || "—" }, { label: "Order / payment ID", mono: true, render: (r) => r.paymentId || r.id }, { label: "Gateway", render: (r) => PLAN_SOURCES[r.provider] || r.provider }], d.purchases, { onRow: (r) => go(`payments/${uid}/${r.id}`), empty: "No payments." })] : null,
@@ -1406,12 +1622,20 @@
         return h("div", {}, h("p", { class: "note", style: "margin-top:0" }, "An invoice for every payment: each plan, each renewal, and older credit purchases, with the amount really paid. Download PDF opens the print dialog: choose “Save as PDF”."), box);
       }] : null,
       ["E-way bills", () => table([{ label: "E-way bill", mono: true, key: "ewbNumber" }, { label: "Invoice", render: (r) => r.invoiceNumber }, { label: "Generated", render: (r) => when(r.generatedAt) }, { label: "Value", num: true, render: (r) => inr(r.totalPaise) }, { label: "Credits", num: true, key: "creditsCharged" }, { label: "Status", render: (r) => badge(r.status) }], d.ewbs, { onRow: (r) => go(`ewbs/${uid}/${r.id}`), empty: "No e-way bills." })],
+      d.einvoices ? ["E-invoices", () => table(einvoiceColumns(false), d.einvoices, { onRow: (r) => go(`einvoices/${encodeURIComponent(uid)}/${encodeURIComponent(r.id)}`), empty: "No e-invoices." })] : null,
+      ["Products & orders", () => {
+        const box = h("div", {}, loading());
+        api(`/users/${encodeURIComponent(uid)}/shop`).then((s) => put(box, shopPanel(uid, s))).catch((error) => put(box, errorBox(error)));
+        return box;
+      }, "shop"],
       d.audit ? ["Audit", () => h("div", {}, h("div", { class: "card" }, h("h2", {}, "Admin actions on this account"), auditTable(d.audit.admin)), h("div", { class: "card section" }, h("h2", {}, "Account events"), table([{ label: "Time", render: (r) => when(r.at) }, { label: "Action", mono: true, key: "action" }, { label: "Target", mono: true, key: "targetId" }, { label: "Outcome", key: "outcome" }], d.audit.workspace, { empty: "No events." })))] : null,
     ].filter(Boolean);
     const tabBar = h("div", { class: "tabs", role: "tablist" });
     const panel = h("div", { role: "tabpanel" });
-    tabs.forEach(([label, make], index) => tabBar.append(h("button", { role: "tab", "aria-selected": index === 0 ? "true" : "false", onclick: (e) => { for (const button of tabBar.children) button.setAttribute("aria-selected", "false"); e.target.setAttribute("aria-selected", "true"); put(panel, make()); } }, label)));
-    put(panel, tabs[0][1]());
+    // Opened from another page at one of the tabs (users/<uid>/shop).
+    const first = Math.max(0, tabs.findIndex((tab) => openTab && tab[2] === openTab));
+    tabs.forEach(([label, make], index) => tabBar.append(h("button", { role: "tab", "aria-selected": index === first ? "true" : "false", onclick: (e) => { for (const button of tabBar.children) button.setAttribute("aria-selected", "false"); e.target.setAttribute("aria-selected", "true"); put(panel, make()); } }, label)));
+    put(panel, tabs[first][1]());
     put(body, h("div", { class: "page-head" }, h("div", {}, h("h1", {}, u.name || u.email || u.uid), h("p", {}, [u.email, u.businessName, d.plan ? `${d.plan.plan.name} ${d.plan.state === "ended" ? "ended" : d.plan.renews ? "renews" : "until"} ${day(d.plan.endsAt)}` : ""].filter(Boolean).join(" · "))), actions), tabBar, panel);
 
     async function givePlan() {
@@ -1509,6 +1733,55 @@
       if (!win.closed) win.close();
       toast(error.message);
     }
+  }
+
+  /** A user's products, catalogue links and orders (a tab of the user's page). */
+  function shopPanel(uid, { shop, products, orders }) {
+    if (!shop) return h("p", { class: "note" }, "This account has no data yet.");
+    const shown = products.slice(0, 200);
+    return h("div", {},
+      tiles(["Products", num(shop.products), shop.variants ? `${num(shop.variants)} variants` : null], shop.services ? ["Services", num(shop.services)] : null, ["Ticked for the catalogue", num(shop.inCatalogue), shop.catalogueLimit === null ? "no plan limit" : `the plan shows up to ${num(shop.catalogueLimit)}`], ["Orders received", num(shop.orders), `${num(shop.ordersNew)} new · ${num(shop.ordersConverted)} made into documents`], ["Order value", inr(shop.ordersPaise), "with GST, rejected left out"]),
+      h("div", { class: "card section" }, h("h2", {}, "Catalogue links"), table([
+        { label: "Firm", mono: true, render: (r) => r.firmGstin || "main firm" }, { label: "Made", render: (r) => when(r.createdAt) }, { label: "Changed", render: (r) => when(r.updatedAt) }, { label: "Rates shown", render: (r) => (r.rates ? "yes" : "no") },
+        { label: "Who can order", render: (r) => (r.orders === "anyone" ? "Anyone" : "Saved parties") }, { label: "Now", render: () => h("span", { class: `badge ${shop.linkOpen ? "good" : "warn"}` }, shop.linkOpen ? "Open" : "Closed by plan") },
+      ], shop.links, { empty: "No catalogue link. (A catalogue PDF is made on the phone and is not known here.)" })),
+      h("div", { class: "card section" }, h("h2", {}, "Orders"), table(orderColumns(false), orders, { onRow: (r) => go(`orders/${encodeURIComponent(uid)}/${encodeURIComponent(r.id)}`), empty: "No orders yet." })),
+      h("div", { class: "card section" }, h("h2", {}, "Products"), products.length > shown.length ? h("p", { class: "note", style: "margin-top:0" }, `The ${shown.length} changed last, of ${num(products.length)}.`) : null, table([
+        { label: "Name", wrap: true, render: (r) => h("div", {}, h("div", { style: "font-weight:600" }, r.name), r.category || r.service ? h("div", { class: "note", style: "margin:0" }, [r.category, r.service ? "service" : ""].filter(Boolean).join(" · ")) : null) },
+        { label: "HSN / SAC", mono: true, render: (r) => r.hsn || "—" }, { label: "Rate", num: true, render: (r) => h("div", {}, r.ratePaise ? `${inr(r.ratePaise)} / ${r.unit}` : "—", r.ratePaise ? h("div", { class: "note", style: "margin:0" }, r.rateIncludesTax ? "inclusive GST" : "exclusive GST") : null) }, { label: "GST", num: true, render: (r) => `${r.taxRate}%` },
+        { label: "Variants", num: true, render: (r) => (r.variants ? num(r.variants) : "—") }, { label: "Photo", render: (r) => (r.photo ? "yes" : "—") }, { label: "In catalogue", render: (r) => (r.inCatalogue ? "yes" : "no") }, { label: "Changed", render: (r) => day(r.changedAt) },
+      ], shown, { empty: "No products yet." })));
+  }
+
+  async function orderDetail(view, uid, id) {
+    view.append(h("p", {}, h("a", { href: "#/orders" }, "← All customer orders")));
+    const { order: o } = await api(`/orders/${encodeURIComponent(uid)}/${encodeURIComponent(id)}`);
+    const VIA = { party: "a saved customer", personal: "their own order link", link: "anyone with the link" };
+    view.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, `Order #${o.number} · ${inr(o.totalPaise)}`), h("p", {}, `Received ${when(o.createdAt)}`)), orderBadge(o)),
+      h("div", { class: "grid two" },
+        h("div", { class: "card" }, h("h2", {}, "Customer"), h("dl", { class: "kv" }, h("dt", {}, "Firm"), h("dd", {}, o.customerFirm || "—"), h("dt", {}, "Name"), h("dd", {}, o.customerName || "—"), h("dt", {}, "Mobile"), h("dd", {}, o.customerMobile || "—"), h("dt", {}, "GSTIN"), h("dd", { class: "mono" }, o.customerGstin || "—"), h("dt", {}, "Address"), h("dd", {}, o.customerPlace || "—"), h("dt", {}, "Came through"), h("dd", {}, VIA[o.via] || o.via), o.note ? [h("dt", {}, "Note"), h("dd", {}, o.note)] : null)),
+        h("div", { class: "card" }, h("h2", {}, "Seller (our user)"), h("dl", { class: "kv" }, h("dt", {}, "Business"), h("dd", {}, h("a", { href: `#/users/${encodeURIComponent(uid)}/shop` }, o.businessName || uid)), h("dt", {}, "Email"), h("dd", {}, o.userEmail || "—"), h("dt", {}, "Firm GSTIN"), h("dd", { class: "mono" }, o.firmGstin || "main firm"), h("dt", {}, "Customer saw rates"), h("dd", {}, o.ratesShown ? "yes" : "no")))),
+      h("div", { class: "card section" }, h("h2", {}, "Items"), table([
+        { label: "Item", wrap: true, render: (r) => h("div", {}, h("div", { style: "font-weight:600" }, r.name, r.variant ? ` · ${r.variant}` : ""), r.itemCode ? h("div", { class: "note mono", style: "margin:0" }, r.itemCode) : null) }, { label: "HSN", mono: true, render: (r) => r.hsn || "—" },
+        { label: "Ordered", num: true, render: (r) => (r.pack ? `${num(r.count)} ${r.pack} (${num(r.quantity)} ${r.unit})` : `${num(r.quantity)} ${r.unit}`) },
+        { label: "Rate", num: true, render: (r) => h("div", {}, inr(r.ratePaise), h("div", { class: "note", style: "margin:0" }, r.rateIncludesTax ? "inclusive GST" : "exclusive GST")) }, { label: "GST", num: true, render: (r) => `${r.taxRate}%` }, { label: "Amount", num: true, render: (r) => inr(Math.round(r.quantity * r.ratePaise)) },
+      ], o.lines, { empty: "No items." }), h("p", { class: "note" }, `Total with GST: ${inr(o.totalPaise)}, at the rates of the order. The seller's invoice is worked out again.`)));
+  }
+
+  async function einvoiceDetail(view, uid, id) {
+    view.append(h("p", {}, h("a", { href: "#/einvoices" }, "← All e-invoices")));
+    const d = await api(`/einvoices/${encodeURIComponent(uid)}/${encodeURIComponent(id)}`);
+    const e = d.einvoice;
+    const REASONS = { 1: "Duplicate", 2: "Data entry mistake", 3: "Order cancelled", 4: "Others" };
+    view.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, `${DOC_TYPES[e.docType] || e.docType} ${e.invoiceNumber}`), h("p", {}, `${inr(e.totalPaise)} · ${e.buyerName}`)), einvBadge(e)),
+      e.errorMessage && !["generated", "cancelled"].includes(e.state) ? h("div", { class: "notice bad" }, e.errorMessage, e.errorCode ? ` (${e.errorCode})` : "") : null,
+      h("div", { class: "grid two" },
+        h("div", { class: "card" }, h("h2", {}, "E-invoice"), h("dl", { class: "kv" }, h("dt", {}, "IRN"), h("dd", { class: "mono" }, e.irn || "—"), h("dt", {}, "Ack. number"), h("dd", { class: "mono" }, e.ackNo || "—"), h("dt", {}, "Ack. date"), h("dd", {}, e.ackDate || "—"), h("dt", {}, "Last changed"), h("dd", {}, when(e.at)),
+          h("dt", {}, "E-way bill"), h("dd", {}, e.ewbNumber ? (d.ewbId ? h("a", { class: "mono", href: `#/ewbs/${encodeURIComponent(uid)}/${encodeURIComponent(d.ewbId)}` }, e.ewbNumber) : h("span", { class: "mono" }, e.ewbNumber)) : e.withEwb ? `Not made${e.ewbError ? `: ${e.ewbError}` : ""}` : "Not asked for"),
+          e.cancelledAt ? [h("dt", {}, "Cancelled"), h("dd", {}, `${when(e.cancelledAt)}${e.cancelReason ? ` · ${REASONS[e.cancelReason] || e.cancelReason}` : ""}`)] : null)),
+        h("div", { class: "card" }, h("h2", {}, "Invoice"), h("dl", { class: "kv" }, h("dt", {}, "User"), h("dd", {}, h("a", { href: `#/users/${encodeURIComponent(uid)}` }, e.businessName || e.userEmail || uid)), h("dt", {}, "Email"), h("dd", {}, e.userEmail || "—"), h("dt", {}, "Seller GSTIN"), h("dd", { class: "mono" }, e.sellerGstin), h("dt", {}, "Buyer"), h("dd", {}, e.buyerName), h("dt", {}, "Buyer GSTIN"), h("dd", { class: "mono" }, e.buyerGstin || "—"), h("dt", {}, "Invoice date"), h("dd", {}, day(e.invoiceDate)), h("dt", {}, "Value"), h("dd", {}, inr(e.totalPaise))))),
+      d.ledger ? h("div", { class: "card section" }, h("h2", {}, "Plan and credit entries"), table([{ label: "Time", render: (r) => when(r.at) }, { label: "Type", key: "kind" }, { label: "Credits", num: true, key: "credits" }, { label: "State", render: (r) => badge(r.status) }, { label: "Note", wrap: true, render: (r) => r.note || "" }], d.ledger, { empty: "No entries for this e-invoice." })) : null,
+      d.apiCalls ? h("div", { class: "card section" }, h("h2", {}, "Provider calls"), table([{ label: "Time", render: (r) => when(r.at) }, { label: "Operation", mono: true, key: "operation" }, { label: "Outcome", render: (r) => badge(r.outcome) }, { label: "Portal said", wrap: true, render: (r) => r.errorMessage || "" }, { label: "Time taken", num: true, render: (r) => ms(r.durationMs) }, { label: "Try", num: true, key: "attempt" }], d.apiCalls, { empty: "No calls logged." })) : null);
   }
 
   async function ewbDetail(view, uid, id) {

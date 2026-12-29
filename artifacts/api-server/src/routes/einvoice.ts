@@ -6,6 +6,7 @@ import { placeOf, testCredentials, transactionTypeOf } from "../providers/gstina
 import { buildEinvoicePayload, cancelEinvoice, EINVOICE_CANCEL_REASONS, EINVOICE_LOGIN_INVALID, EWB_LOGIN_NOT_FOR_EINVOICE, einvoiceDocType, einvoiceIssues, generateEinvoice, type EinvoiceCancelResult, type EinvoiceInput, type EinvoiceResult } from "../providers/gstinapi-einvoice";
 import { einvoiceTestMode } from "../lib/gstinapi";
 import { currentContext } from "../lib/context";
+import { noteEinvoiceAttempt } from "../lib/login-checks";
 import { audit, withWorkspace, type EinvoiceRecord, type EwbRecord, type Workspace } from "../lib/store";
 import { decryptSecret, encryptSecret, secretsConfigured } from "../lib/secrets";
 import { creditCosts, holdCredits, refundCredits, settleCredits, walletSummary } from "../lib/wallet";
@@ -91,6 +92,21 @@ function noteLogin(workspace: Workspace, login: EinvoiceLogin, verdict: "verifie
   if (ewb && ewb.username === login.username) ewb.einvoice = { status: verdict, at: now };
 }
 
+/**
+ * The same while an e-invoice is made or cancelled, where a login that was not checked before meets the portal:
+ * its first acceptance and every refusal also go on the list of login tries the admin panel shows.
+ */
+function noteLoginUsed(workspace: Workspace, login: EinvoiceLogin, verdict: "verified" | "refused", said?: string) {
+  const before = login.source === "einvoice" ? workspace.einvCredentials?.[login.gstin]?.status : workspace.ewbCredentials[login.gstin]?.einvoice?.status;
+  if (verdict === "refused" || before !== "verified") {
+    noteEinvoiceAttempt(workspace, { ...login, outcome: verdict === "verified" ? "valid" : "refused", portal: /\(Portal: ([\s\S]*)\)$/.exec(said ?? "")?.[1], via: "einvoice" });
+  }
+  noteLogin(workspace, login, verdict);
+}
+
+/** A login check's result in the words of the login tries (lib/login-checks.ts). */
+const outcomeOf = (check: { valid: boolean | null; rateLimited?: boolean }) => (check.valid === true ? "valid" : check.valid === false ? "refused" : check.rateLimited ? "rate_limited" : "unchecked");
+
 /** Why a GSTIN has no e-invoice login, for the 428 answer. */
 function missingLoginMessage(workspace: Workspace, gstin: string) {
   const ewb = workspace.ewbCredentials[gstin];
@@ -144,14 +160,19 @@ router.put("/einvoice-credentials", async (req, res) => {
   }
   const portal = (check.detail ?? "").slice(0, 200);
   const testMode = einvoiceTestMode();
+  const attempt = { gstin, username, password, outcome: outcomeOf(check), portal, source: "einvoice", via: "save" } as const;
   if (check.valid === false && !testMode) {
-    await withWorkspace(req.workspaceId, (workspace) => audit(workspace, req.actor, "einvoice.credentials.save", gstin, "refused"));
+    await withWorkspace(req.workspaceId, (workspace) => {
+      noteEinvoiceAttempt(workspace, attempt);
+      audit(workspace, req.actor, "einvoice.credentials.save", gstin, "refused");
+    });
     return res.status(400).json({ error: "credentials_invalid", portal, message: `${portal ? `Portal said: "${portal}". ` : ""}${EINVOICE_LOGIN_INVALID}` });
   }
   const status = check.valid === true ? ("verified" as const) : check.valid === false ? ("refused" as const) : ("unchecked" as const);
   const saved = await withWorkspace(req.workspaceId, (workspace) => {
     const now = new Date().toISOString();
     (workspace.einvCredentials ??= {})[gstin] = { gstin, username, passwordEnc: encryptSecret(password), updatedAt: now, status, ...(status === "verified" ? { verifiedAt: now } : {}) };
+    noteEinvoiceAttempt(workspace, attempt);
     audit(workspace, req.actor, "einvoice.credentials.save", gstin, status);
     return { gstin, username, updatedAt: now, status, verifiedAt: status === "verified" ? now : null };
   });
@@ -192,7 +213,10 @@ router.post("/einvoice-credentials/check-ewb", async (req, res) => {
     check = { valid: null, message: "" };
   }
   if (check.valid !== null) await withWorkspace(req.workspaceId, (workspace) => noteLogin(workspace, found.login, check.valid ? "verified" : "refused"));
-  await withWorkspace(req.workspaceId, (workspace) => audit(workspace, req.actor, "einvoice.credentials.check_ewb", gstin, check.valid === true ? "verified" : check.valid === false ? "refused" : "unchecked"));
+  await withWorkspace(req.workspaceId, (workspace) => {
+    noteEinvoiceAttempt(workspace, { ...found.login, outcome: outcomeOf(check), portal: check.detail, via: "check" });
+    audit(workspace, req.actor, "einvoice.credentials.check_ewb", gstin, check.valid === true ? "verified" : check.valid === false ? "refused" : "unchecked");
+  });
   if (check.valid === true) return res.json({ status: "verified", message: "Your e-way bill API login works for e-invoices too. Nothing more to set up." });
   if (check.valid === false) {
     const portal = (check.detail ?? "").slice(0, 200);
@@ -332,8 +356,8 @@ router.post("/einvoice/generate", async (req, res) => {
     const now = new Date().toISOString();
     record.completedAt = now;
     // A test IRN proves nothing about the login.
-    if (result.ok && !result.testMode) noteLogin(workspace, claim.login, "verified");
-    if (!result.ok && result.code === "LOGIN_INVALID") noteLogin(workspace, claim.login, "refused");
+    if (result.ok && !result.testMode) noteLoginUsed(workspace, claim.login, "verified");
+    if (!result.ok && result.code === "LOGIN_INVALID") noteLoginUsed(workspace, claim.login, "refused", result.message);
     const refundAll = (note: string) => {
       refundCredits(workspace, claim.holdId, note);
       refundCredits(workspace, claim.ewbHoldId, note);
@@ -491,7 +515,7 @@ router.post("/einvoice/cancel", async (req, res) => {
     if (!result.ok) {
       refundCredits(workspace, claim.holdId, `Cancel refused: ${result.code}`);
       const refusedLogin = claim.login && !claim.test && result.code === "LOGIN_INVALID";
-      if (refusedLogin) noteLogin(workspace, claim.login!, "refused");
+      if (refusedLogin) noteLoginUsed(workspace, claim.login!, "refused", result.message);
       audit(workspace, req.actor, "einvoice.cancel", record.invoiceId, `refused:${result.code}`);
       return { ok: false as const, code: result.code, message: refusedLogin && claim.login!.source === "ewb" ? EWB_LOGIN_NOT_FOR_EINVOICE(gstin) : result.message };
     }

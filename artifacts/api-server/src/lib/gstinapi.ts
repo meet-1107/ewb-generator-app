@@ -71,8 +71,9 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown, { t
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const started = Date.now();
     const testMode = Boolean((body as { test_mode?: boolean } | undefined)?.test_mode);
+    let remaining: unknown;
     const log = (httpStatus: number, outcome: ReturnType<typeof outcomeFor>, errorCode?: string, ewbNumber?: string, errorMessage?: string) =>
-      recordApiCall({ provider: "gstinapi", operation: operationOf(path), outcome, httpStatus, durationMs: Date.now() - started, attempt: attempt + 1, ...(testMode ? { testMode } : {}), ...(errorCode ? { errorCode } : {}), ...(ewbNumber ? { ewbNumber } : {}), ...(errorMessage ? { errorMessage: errorMessage.slice(0, 300) } : {}) });
+      recordApiCall({ provider: "gstinapi", operation: operationOf(path), outcome, httpStatus, durationMs: Date.now() - started, attempt: attempt + 1, ...(testMode ? { testMode } : {}), ...(errorCode ? { errorCode } : {}), ...(ewbNumber ? { ewbNumber } : {}), ...(typeof remaining === "number" ? { creditsRemaining: remaining } : {}), ...(errorMessage ? { errorMessage: errorMessage.slice(0, 300) } : {}) });
     let response: Response;
     let json: Record<string, unknown> = {};
     try {
@@ -91,7 +92,7 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown, { t
       clearTimeout(timer);
     }
     // gstinapi.in reports the account's remaining API credits on some responses.
-    const remaining = json["credits_remaining"] ?? (json["data"] as Record<string, unknown> | undefined)?.["credits_remaining"];
+    remaining = json["credits_remaining"] ?? (json["data"] as Record<string, unknown> | undefined)?.["credits_remaining"];
     if (typeof remaining === "number") await recordProviderQuota("gstinapi", remaining, operationOf(path));
     const providerCode = json["error_code"] !== undefined ? String(json["error_code"]) : undefined;
     if (response.ok && json["success"] !== false) {

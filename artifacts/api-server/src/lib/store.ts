@@ -321,6 +321,8 @@ export type Workspace = {
   credentialChecks?: Record<string, { at: string[]; blockedUntil?: string }>;
   /** The last portal login checks with what changed between them (lib/login-checks.ts). */
   loginAttempts?: import("./login-checks").LoginAttempt[];
+  /** The same for e-invoice API logins, for the admin panel. */
+  einvLoginAttempts?: import("./login-checks").EinvoiceLoginAttempt[];
   /** When reminders were sent to come back to the app (lib/nudges.ts), last 10. */
   nudges?: string[];
   /** Counts for the admin panel (lib/metrics.ts). */
