@@ -273,6 +273,26 @@ describe("e-invoices and their API logins in the admin panel", () => {
   });
 });
 
+describe("trial to paid in the admin panel", () => {
+  it("reads trials, payment steps, app opens and orders, and hides people and money from the roles that may not see them", async () => {
+    const trial = { startedAt: noon(-6), endsAt: noon(24), had: { parties: 0, products: 0 } };
+    for (const uid of ["shopaaa1", "shopbbb1"]) {
+      await store.withWorkspace(uid, (workspace) => { workspace.plan = { id: "trial", startedAt: trial.startedAt, endsAt: trial.endsAt, trial, usage: { period: "trial", ewb: 0, einvoice: 0, orders: 0 }, history: [] }; });
+    }
+    assert.equal((await call("POST", "/activity/payment", "shopaaa1", { step: "checkout_opened", note: "Google Play plan_standard monthly" })).status, 204);
+    const { status, body, text } = await call("GET", "/admin/bi/trials?fresh=1", "boss");
+    assert.equal(status, 200, text);
+    assert.deepEqual([body.kpis.trials, body.kpis.paid, body.kpis.paidPaise], [2, 1, 39_900]);
+    assert.equal(body.features.find((row: { label: string }) => /customer order/.test(row.label)).trials, 1, "orders are read for accounts with a link");
+    assert.deepEqual(body.calls.rows.map((row: Record<string, unknown>) => [row["uid"], row["phone"], row["reasons"], row["checkoutPlan"]]), [["shopaaa1", "9000000001", ["checkout"], "Standard"]]);
+    const masked = await call("GET", "/admin/bi/trials", "tec");
+    assert.equal(masked.status, 200, masked.text);
+    assert.equal(masked.body.calls.rows.length, 1);
+    for (const secret of ["9000000001", "Shree Traders", SELLER, "shopaaa1@example.com", "paidPaise"]) assert.ok(!masked.text.includes(secret), `shows ${secret} to a technical admin`);
+    assert.equal((await call("GET", "/admin/bi/trials", "shopaaa1")).status, 403);
+  });
+});
+
 describe("analysis: API credits, money and profit by day", () => {
   const range = () => `from=${encodeURIComponent(noon(-2))}&to=${encodeURIComponent(noon(0, 700))}`;
 

@@ -328,6 +328,7 @@
   const NAV = [
     { group: "Intelligence", feature: "bi" },
     { id: "bi-overview", label: "Business Overview", permission: "bi", feature: "bi" },
+    { id: "bi-trials", label: "Trial to Paid", permission: "bi", feature: "bi" },
     { id: "bi-api", label: "API Setup Conversion", permission: "bi", feature: "bi" },
     { id: "bi-repeat", label: "Repeat Customers", permission: "bi", feature: "bi" },
     { id: "bi-revenue", label: "Revenue Intelligence", permission: ["bi", "payments", "bi.revenue"], feature: "bi" },
@@ -654,6 +655,77 @@
           h("div", { class: "card" }, h("h2", {}, "Funnel"), funnelChart(d.funnel)),
           h("div", { class: "card" }, h("h2", {}, "Why logins were refused (in period)"), hbars(reasons), h("p", { class: "note" }, "One refused attempt can match several reasons."))),
         h("div", { class: "card section" }, h("h2", {}, "Who to help next"), tabBar, panel),
+        biFooter(d));
+    },
+
+    async "bi-trials"(view) {
+      const state = biState("bi-trials", { cohort: "all", who: "all", reason: "" });
+      view.append(head("Trial to Paid", "How many free trials become a paid plan, where the others stop, and whom to call today.",
+        h("div", { class: "filters", style: "margin:0" },
+          select("Users", state.who, [["all", "All users"], ["new", "New sign-ups"], ["old", "Older accounts"]], (value) => { state.who = value; render(); }),
+          select("Trials", state.cohort, [["all", "All trials"], ["range", "Started in period"]], (value) => { state.cohort = value; render(); }),
+          state.cohort === "range" ? rangePicker(render) : null)));
+      const body = h("div", {}, loading());
+      view.append(body);
+      const d = await api(`/bi/trials?${rangeQuery()}&cohort=${encodeURIComponent(state.cohort)}&who=${encodeURIComponent(state.who)}`);
+      const k = d.kpis;
+      const share = (part, whole) => (whole ? pct(part / whole) : "—");
+      const REASONS = {
+        checkout: ["Opened payment, did not pay", "bad"],
+        limit: ["Trial limit nearly used", "warn"],
+        ending: ["Trial ends in 7 days, uses the app", "info"],
+        ended: ["Trial over, had used it", ""],
+      };
+      const daysText = (r) => (r.daysLeft > 0 ? `${num(r.daysLeft)} day${r.daysLeft === 1 ? "" : "s"} left` : "over");
+      const chips = h("div", { class: "chips", role: "group", "aria-label": "Why to call" });
+      const list = h("div", {});
+      const paint = () => {
+        const rows = d.calls.rows.filter((r) => !state.reason || r.reasons.includes(state.reason));
+        put(chips, [["", `Everyone (${num(d.calls.total)})`], ...Object.entries(REASONS).map(([key, [label]]) => [key, `${label} (${num(d.calls.byReason[key])})`])].map(([value, label]) =>
+          h("button", { type: "button", class: "chip", "aria-pressed": state.reason === value ? "true" : "false", onclick: () => { state.reason = value; paint(); } }, label)));
+        const copy = d.pii && rows.length ? h("button", { class: "btn small", type: "button", onclick: () => {
+          const text = rows.map((r) => [r.businessName || "", r.phone || "", r.email || "", r.reasons.map((reason) => REASONS[reason][0]).join(", ")].join("\t")).join("\n");
+          navigator.clipboard?.writeText(text).then(() => toast(`${num(rows.length)} rows copied`), () => toast("Could not copy"));
+        } }, "Copy this list") : null;
+        put(list,
+          h("div", { class: "filters" }, h("span", { class: "note", style: "margin:0" }, `${num(d.calls.withPhone)} of ${num(d.calls.total)} have a phone number${d.calls.capped ? ` · the first ${num(d.calls.rows.length)} are listed` : ""}`), copy),
+          table([
+            { label: "Business", wrap: true, render: (r) => h("div", {}, h("div", { style: "font-weight:600" }, r.businessName || "—"), h("div", { class: "note", style: "margin:0" }, r.email || r.uid.slice(0, 10))) },
+            ...(d.pii ? [{ label: "Phone", mono: true, render: (r) => (r.phone ? h("a", { href: `tel:${r.phone.replace(/[^\d+]/g, "")}`, onclick: (e) => e.stopPropagation() }, r.phone) : "—") }] : []),
+            { label: "Why call", wrap: true, render: (r) => h("div", {}, r.reasons.map((reason) => h("div", { style: "margin-bottom:3px" }, h("span", { class: `badge ${REASONS[reason][1]}` }, REASONS[reason][0]))),
+              r.reasons.includes("checkout") ? h("div", { class: "note", style: "margin:0" }, `${r.checkoutPlan ? `${r.checkoutPlan} plan, ` : ""}${when(r.checkoutAt)}${r.checkoutTimes > 1 ? ` · ${num(r.checkoutTimes)} times` : ""}${r.checkoutError ? ` · ${r.checkoutError}` : ""}`) : null) },
+            { label: "Used in the trial", wrap: true, render: (r) => h("div", {}, r.used.length ? r.used.map((item) => h("div", {}, `${num(item.used)} of ${num(item.limit)} ${item.what}`)) : "—", r.credits ? h("div", { class: "note", style: "margin:0" }, `${num(r.credits)} bought credits left`) : null) },
+            { label: "Trial ends", render: (r) => h("div", {}, day(r.trialEndsAt), h("div", { class: "note", style: "margin:0" }, daysText(r))) },
+            { label: "App opened", render: (r) => h("div", {}, `${num(r.openDays)} of last 7 days`, h("div", { class: "note", style: "margin:0" }, r.lastOpenAt ? `last ${day(r.lastOpenAt)}` : "")) },
+          ], rows, { onRow: canDo("users") ? (r) => go(`users/${encodeURIComponent(r.uid)}`) : null, empty: "Nobody to call in this list today." }));
+      };
+      paint();
+      put(body,
+        h("div", { class: "grid kpis" },
+          tile("Free trials started", num(k.trials), `${num(k.running)} running · ${num(k.over)} over without a plan`),
+          tile("Became paid", num(k.paid), k.paidRate === null ? "" : `${pct(k.paidRate)} of the trials so far`),
+          tile("Final rate", k.finishedRate === null ? "—" : pct(k.finishedRate), k.finished ? `${num(k.finishedPaid)} of ${num(k.finished)} trials whose month is over` : k.firstEndsAt ? `the first trial ends on ${day(k.firstEndsAt)}` : "no trials yet"),
+          tile("Trial start → payment", k.medianDaysToPay === null ? "—" : k.medianDaysToPay < 1 ? "same day" : `${k.medianDaysToPay.toFixed(1)} days`, "median of those who paid"),
+          k.paisePerTrial === undefined ? null : tile("Money for each trial", k.paisePerTrial === null ? "—" : inr(k.paisePerTrial), `${inr(k.paidPaise)} from all of them so far`)),
+        h("div", { class: "card section" }, h("h2", {}, "Whom to call today"), h("p", { class: "note" }, "The most likely buyers first. Always about today, whatever is chosen at the top."), chips, list),
+        h("div", { class: "grid two section" },
+          h("div", { class: "card" }, h("h2", {}, "Where they stop"), funnelChart(d.funnel)),
+          h("div", { class: "card" }, h("h2", {}, "Plan taken first"), d.firstPlans.length ? hbars(d.firstPlans.map((r) => ({ label: r.plan, value: r.count, sub: `${share(r.count, k.paid)} of those who paid` }))) : h("div", { class: "empty" }, "Nobody has paid yet."))),
+        h("div", { class: "card section" }, h("h2", {}, "What the buyers did in their trial"), h("p", { class: "note" }, `Compare with all trials: ${k.paidRate === null ? "—" : pct(k.paidRate)} paid. Fewer than 10 users in a line says little.`), table([
+          { label: "In the trial they…", wrap: true, key: "label" },
+          { label: "Users", num: true, render: (r) => num(r.trials) },
+          { label: "Paid", num: true, render: (r) => num(r.paid) },
+          { label: "Became paid", num: true, render: (r) => h("span", { style: r.trials >= 10 ? "font-weight:650" : "" }, r.rate === null ? "—" : pct(r.rate)) },
+        ], d.features)),
+        h("div", { class: "card section" }, h("h2", {}, "Week by week"), h("p", { class: "note" }, "By the week the trial started. \"Paid in 7 days\" gives every week the same time, so it shows first whether a change in the app or the ads works."), table([
+          { label: "Week from", render: (r) => day(r.week) },
+          { label: "Trials", num: true, render: (r) => num(r.trials) },
+          { label: "Made a document", num: true, render: (r) => `${num(r.documents)} (${share(r.documents, r.trials)})` },
+          { label: "Opened payment", num: true, render: (r) => `${num(r.checkouts)} (${share(r.checkouts, r.trials)})` },
+          { label: "Paid in 7 days", num: true, render: (r) => (r.early === null ? "too early" : `${num(r.early)} (${pct(r.earlyRate)})`) },
+          { label: "Paid", num: true, render: (r) => `${num(r.paid)} (${pct(r.rate)})` },
+          { label: "Result", render: (r) => (r.final ? h("span", { class: "badge good" }, "final") : h("span", { class: "badge" }, "so far")) },
+        ], d.cohorts, { empty: "No trials." })),
         biFooter(d));
     },
 

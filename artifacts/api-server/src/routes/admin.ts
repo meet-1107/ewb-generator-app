@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Router, type IRouter, type Request, type Response } from "express";
 import { z } from "zod";
 import { adminAudit, ADMIN_ROLES, allow, bootstrapEmails, can, forgetRole, maskEmail, maskGstin, PERMISSIONS, recentSignIn, requireAdmin, ROLE_LABELS, type AdminIdentity } from "../lib/admin-auth";
-import { activity, dailyDocuments, rowFor, apiCalls, inRange, invalidateSnapshot, overview, paymentJourneys, paymentOutcome, providerQuota, reconcile, snapshot, summarizeApi, type EwbRow, type PaymentStepRow, type PurchaseRow, type Range, type UserRow } from "../lib/admin-data";
+import { activity, dailyDocuments, rowFor, apiCalls, inRange, invalidateSnapshot, OPENS_LOG_CAP, overview, paymentJourneys, paymentOutcome, providerQuota, reconcile, snapshot, summarizeApi, type EwbRow, type PaymentStepRow, type PurchaseRow, type Range, type UserRow } from "../lib/admin-data";
 import { directory } from "../lib/admin-directory";
 import { accountsFor, daysOf, indexQueryOf, metricsReady, overviewFromCounters, setMetricsReady, usersPage } from "../lib/admin-counters";
 import { rebuildPage } from "../lib/metrics-rebuild";
@@ -16,6 +16,7 @@ import { creditPacks, creditPricePaise, fetchPaymentLink, razorpayConfigured } f
 import { givePlan, planView } from "../lib/account-plan";
 import { analysis, API_PRICES } from "../lib/admin-analysis";
 import { einvoiceLoginsOf, einvoiceRows, einvoicesOf, einvoiceSummary, einvoiceTriesOf, type EinvoiceLoginRow, type EinvoiceRow, type EinvoiceTryRow } from "../lib/admin-einvoices";
+import { OPEN_DAYS, trialOrders, trialsToPaid } from "../lib/admin-trials";
 import { ordersOf, productsOf, shopData, shopRowOf, shopSummary, type OrderRow, type ShopRow } from "../lib/admin-shop";
 import { boughtText, filterSubscriptions, planPaymentsOf, subscriptionRows, subscriptionSummary, type SubscriptionRow } from "../lib/admin-plans";
 import { planState } from "../lib/plan-facts";
@@ -168,6 +169,23 @@ router.get("/bi/api-setup", allow("bi"), async (req, res) => {
   });
   const view = (list: typeof data.lists.gstinNoTry) => ({ ...list, rows: list.rows.map((row) => piiView(row, pii)) });
   res.json({ ...data, pii, lists: { gstinNoTry: view(data.lists.gstinNoTry), refusedNotRetried: view(data.lists.refusedNotRetried), verifiedNoEwb: view(data.lists.verifiedNoEwb) } });
+});
+
+/** Free trials that became a paid plan, where the others stop, and whom to call today. */
+router.get("/bi/trials", allow("bi"), async (req, res) => {
+  const range = biRange(req, res);
+  if (!range) return;
+  const cohort = text(req, "cohort") === "range" ? "range" : "all";
+  const who = (["new", "old"] as const).find((value) => value === text(req, "who")) ?? "all";
+  const pii = can(req.admin!, "pii");
+  const withMoney = can(req.admin!, "payments") && can(req.admin!, "bi.revenue");
+  const data = await biCached(req, `trials|${cohort === "range" ? `${range.from}|${range.to}` : "all"}|${who}|${withMoney}`, async () => {
+    const snap = await biData(req);
+    const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    const [steps, opens, orders] = await Promise.all([queryLogs("payment_steps", { from: ago(180), limit: 20_000 }), queryLogs("app_opens", { from: ago(OPEN_DAYS), limit: OPENS_LOG_CAP }), trialOrders(snap)]);
+    return trialsToPaid(snap, { range, cohort, who, steps, opens, orders, withMoney, adminEmails: bootstrapEmails });
+  });
+  res.json({ ...data, pii, calls: { ...data.calls, rows: data.calls.rows.map((row) => piiView(row, pii)) } });
 });
 
 router.get("/bi/repeat-customers", allow("bi"), async (req, res) => {
